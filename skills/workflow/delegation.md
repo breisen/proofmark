@@ -14,10 +14,13 @@ options ([models.md](models.md)), and goes in the ledger while it runs ([handoff
 a review round, `proofmark:verifier` for a batch of findings, `proofmark:check-runner` for a slow check. Name it as
 the agent type (`subagent_type` on the Agent tool, `agentType` in a Workflow script). Each carries its role prompt
 and the firm rules it needs in its own body, so its brief carries only the task: render it with the `brief` tool
-(`brief(role="implementer", task=<the issue, its Done when, base and branch>, repo=...)`), or
-`<this skill's folder>/scripts/brief --role <role> --task-file <file>`, and pass it as is. It fills in the base, the
-test command (only when the file is trusted), the project's firm rules and the report shape from config and trust
-state. When parallel agents of one role start together, start the first a few seconds ahead of the rest, so they
+(`brief(role="implementer", task=<the issue and its Done when>, repo=..., base=<full sha>, branch=<name>,
+trailer=<your Co-Authored-By line, as in land.md>)`), or `<this skill's folder>/scripts/brief --role <role>
+--task-file <file>`, and pass it as is. Give `base`, `branch` and `trailer` every time: without `base` the brief
+names the repository's HEAD, and without `trailer` the agent stops to ask before committing. The brief carries the
+task, the base and branch, the approved commands (only when the file is trusted) and the project's firm rules, from
+config and trust state; the role agent's own body carries the report shape. So the brief is no use alone in a
+general agent. When parallel agents of one role start together, start the first a few seconds ahead of the rest, so they
 share its cached prefix.
 
 Otherwise, and in any agent without plugin agents: brief a general agent with [lean-brief.md](lean-brief.md) for a

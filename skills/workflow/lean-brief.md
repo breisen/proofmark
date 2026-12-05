@@ -14,6 +14,11 @@ Put a command from `.proofmark.toml` (`tests.run_one`, `long_check.command`) in 
 says the file is trusted, or the owner has approved that command ([settings.md](settings.md), Trust). Otherwise say
 in the brief that there is no approved command and the agent reports which tests it would run.
 
+Fill `<this skill's folder>` with the absolute path of the folder this file is in: an agent can't guess it (in
+Claude Code it is in the plugin's cache, outside the worktree). Outside Claude Code the installed copy in
+`.agents/skills` is untracked, so give the main checkout's copy, or run
+`python bootstrap.py skills --repo <worktree>` from the proofmark repository first.
+
 ```
 TASK: <issue #N, its title>. Done when: <the issue's Done when, copied>.
 BASE: <full sha of the base>   BRANCH: <name>
@@ -22,13 +27,12 @@ SHARED FILES other agents also edit: <those in shared_files this task touches, a
   Keep your changes to them small and contiguous so the combine is easy.
 START FROM: <files and functions likely involved; what's already been ruled out>
 
-RULES: read build.md, self-check.md and verify.md in the proofmark workflow skill's folder (the
-proofmark:workflow skill in Claude Code, .agents/skills/proofmark elsewhere) and follow them: the firm rules in <rules.file> and <rules.extra, one per line>,
-prove-it for bugs (the test fails on BASE first), the self-check classes, revert proof for every fix and
-guard, and test-first for features: commit the failing test alone (test files only), then the code in later
-commits, and prove it with test_first. A pure refactor adds no test and keeps the existing ones green. If your worktree has no .agents/skills/proofmark, read it in the main checkout (the folder above
-`git rev-parse --git-common-dir`), or run `python bootstrap.py skills --repo <worktree>` from the
-proofmark repository.
+RULES: read build.md, self-check.md and verify.md in <this skill's folder, as an absolute path> and follow
+them: the firm rules in <rules.file> and <rules.extra, one per line>, prove-it for bugs (the test fails on BASE
+first), the self-check classes, revert proof for every fix and guard, and test-first for features: commit the
+failing test alone (test files only), then the code in later commits, and prove it with test_first. A pure
+refactor adds no test and keeps the existing ones green.
+- A slow command goes in the background and you wait for its notification: never sleep or poll in a loop.
 - Fictional data only. Don't read .env files or real user data.   (unless rules.fictional_data is false)
 - Run tests with: <tests.run_one>. Run only the tests your change touches, plus the ones select_tests adds.
 - Long check (only when the project sets long_check.command): run only your own new checks; don't run the

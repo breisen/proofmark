@@ -7,19 +7,22 @@ commands `long_check.run_pattern` matches) come from their transcripts on their 
 measured. Each record carries `project.name`, and reports show only this project unless asked for all. Each record
 also stores the `[experiments]` switches that were on when it was written. Two things only you can record, with
 `python3 <this skill's folder>/scripts/metrics` or the `metrics_*` tools:
-- **After sorting each review round:** `metrics round --change <branch or PR number> --round <n> --gating <n>
-  --other <n> --confirmed <n> --rejected <n> --unresolved <n> --fix-induced <n> --tests-added <n> --classes <ids>
-  --tier <none|light|standard|deep> --action <stop|re-review|escalate|tell-owner>`.
-  `--fix-induced` counts gating findings in code the previous round's fixes added. The tier and action are the
-  round's, as [review-rounds.md](review-rounds.md) gives them. Add how findings were verified: `--verified <n>`
+- **After each review round's fixes** (or after sorting, when nothing gates): `metrics round --change <branch or
+  PR number> --round <n> --gating <n> --other <n> --confirmed <n> --rejected <n> --unresolved <n> --fix-induced <n>
+  --fixed <n> --tests-added <n> --classes <ids> --tier <none|light|standard|deep>
+  --action <stop|re-review|escalate|tell-owner>`.
+  `--fix-induced` counts gating findings in code the previous round's fixes added; `--fixed` the round's gating
+  findings that were fixed and checked (with the `metrics_round` tool, mark each such finding `fixed`). The tier and
+  action are the round's, as [review-rounds.md](review-rounds.md) gives them: `stop` only on a round that found
+  nothing that gates. Add how findings were verified: `--verified <n>`
   (checked by a verifier), `--auto-accepted <n>` (accepted on an artifact, no verifier), `--audited <n>` and
   `--audit-rejected <n>` (the one-in-five backlog audit, with **Experiment `verify_plan`**). Add who reviewed, as
   the `models` tool picked it: `--role pr-review --model opus --effort high`. With the `metrics_round` tool, give
   `findings` with each one's `found_by` (the model or models that reported it, the second opinion included) and the
   per-model counts are worked out. The report's Models section then shows what each model found, and what only it
   found; reorder models.json from that, not from guesses.
-  `metrics_round` refuses a record that doesn't add up (more fix-induced findings than gating ones, a round out of
-  order or repeated, a tier lower than an earlier round's, `stop` with gating findings left unfixed): correct the
+  `metrics_round` refuses a record that doesn't add up (more fix-induced or fixed findings than gating ones, a round
+  out of order or repeated, a tier lower than an earlier round's, `stop` with gating findings left unfixed): correct the
   numbers, don't work around it.
 - **When a bug turns up in merged code:** `metrics escaped --change <the change it got through, or unknown>
   --found-by owner|dev|review|ci|user --class <id> --issue <n>`.

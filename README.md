@@ -256,7 +256,7 @@ proofmark itself.
 | `brief` | The task-only brief for a role agent, rendered from the project's settings, trust state and the task. |
 | `metrics_round` | Logs a review round's findings, with who reviewed, which model found each one, the round's tier and action, and how findings were verified. Refuses a record that doesn't add up. |
 | `metrics_escaped` | Logs a bug that got past review. |
-| `metrics_report` | Per agent and period, or `by="change"` for what each branch or pull request cost. |
+| `metrics_report` | Per agent and period, or `by="change"` for what each branch or pull request cost, with a weighted cost column and an experiments comparison: weighted cost per change and gating findings per round, by tier and by which switches were on. |
 | `metrics_next` | What §6 step 8 says to do now, from the project's round limits. |
 | `delegate_start`, `delegate_status`, `delegate_cancel` | Hand a brief or a review to the Antigravity CLI (`agy`), check on it, stop it. Off unless the project sets `delegate.enabled` and the file is trusted. See [Delegation to Antigravity](#delegation-to-antigravity). |
 | `models` | The model and effort for each role, and the `agent_options` to pass into the agent call. `size`, `risk` and `escalate` shift the pick for the job at hand. When delegation is on, it also checks which Antigravity models are available and their quota. |
@@ -570,7 +570,7 @@ again. `--repo` is remembered in `.proofmark-mcp/state.json`.
 | MCP tools | stdio, started by the plugin with uv | stdio, from a config setup writes here and in the project checkout | HTTP, from `.vscode/mcp.json` here; the HTTP server must be running |
 | Default project | none: agents pass `repo` | `PROOFMARK_REPO`, from `--repo` | `PROOFMARK_REPO`, from `--repo` |
 | Workflow skill | loaded as `proofmark:workflow` in a repository with a `.proofmark.toml`; the core, then each step's section file as it comes | copied to the checkout's `.agents/skills/proofmark`; Antigravity and Codex load it from there | copied the same way; tell the agent to read it (below) |
-| Role agents | `proofmark:implementer`, `fixer`, `reviewer`, `verifier`, `check-runner`, used with `experiments.role_agents` | none: briefs from [lean-brief.md](skills/workflow/lean-brief.md), or the `brief` tool's text given to a general agent | the same |
+| Role agents | `proofmark:implementer`, `fixer`, `reviewer`, `verifier`, `check-runner`, used with `experiments.role_agents` | none: briefs from [lean-brief.md](skills/workflow/lean-brief.md) (the `brief` tool's text is task-only, for the role agents) | the same |
 | Post-mortem | only where the project's instructions ask, or you ask | the same; copied beside the workflow skill | the same |
 | Token metrics | yes | no: metrics read Claude Code transcripts only | no |
 
@@ -651,7 +651,8 @@ python3 skills/workflow/scripts/metrics report --repo <project> --all-projects  
 The token figures:
 
 - **Peak** is the context at its largest.
-- **Fresh** is new input plus output. It's the cost that matters.
+- **Fresh** is new input plus output. It leaves out cache reads and writes, so a change that raises cache cost can
+  look like a saving: compare Weighted, below.
 - **Processed** adds the cached context re-read on every call.
 - **Weighted** prices each kind of token against fresh input: cache reads at 0.1, cache writes at 1.25, output at
   its model's output price ratio. Cache reads are most of the tokens and little of the cost, so this is the figure

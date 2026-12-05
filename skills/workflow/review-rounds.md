@@ -32,13 +32,14 @@ Part of the proofmark workflow ([SKILL.md](SKILL.md)). The prompts for reviewers
    entry, use the closest label `gh label list` shows, and say so. Findings bundled into one issue (a closing
    check's issue per area) take the most serious label of any of them (the first that applies in
    `github.severity_labels`), or those items get their own issue: the release bar reads labels. Requirements the
-   reviewer could not verify from the diff come back as their own list, and the lead settles each. Then log the
-   round with its tier and action ([measuring.md](measuring.md)).
+   reviewer could not verify from the diff come back as their own list, and the lead settles each. When nothing
+   gates, log the round now with its tier and action `stop` ([measuring.md](measuring.md)).
 6. **Fix with one agent** given the whole list of gating findings, not one agent per finding, on the `fix` role.
    With **Experiment `cheap_fix`**, the fixer gets only the gating findings (backlog findings go to issues, not to
    the fixer) and starts from each one's verifier output: the three cites (where the input enters, the harmful
-   operation, the missing defence) and the repro, so it doesn't search again. Then run one scoped re-review: each
-   fix checked, and the code it added attacked.
+   operation, the missing defence) and the repro, so it doesn't search again. Once the fixes are checked, log the
+   round with its tier, its action and `--fixed` ([measuring.md](measuring.md)). Then run one scoped re-review as
+   the next round: each fix checked, and the code it added attacked.
 7. **Make it a check:** for a confirmed gating bug, write a pattern that matches it and show that it hits the
    original. Widen it one step at a time, stopping when most matches are noise. Keep it as a test in `tests.dirs`.
    The same class turning up in two rounds always becomes a test.
@@ -55,8 +56,10 @@ Part of the proofmark workflow ([SKILL.md](SKILL.md)). The prompts for reviewers
 
 Every round ends in one action, logged with the round (`metrics_round`'s `action`), and `metrics_round` refuses a
 record that contradicts it:
-- `stop`: nothing gates, or every gating finding was fixed and the fixes passed their re-review.
-- `re-review`: gating findings were fixed; a scoped re-review follows.
+- `stop`: the round found nothing that gates. A round with gating findings never logs `stop`, even once they are
+  fixed: its re-review is the next round, and that round logs `stop` when it finds nothing.
+- `re-review`: the round's gating findings were fixed (give how many with `--fixed`); a scoped re-review follows as
+  the next round.
 - `escalate`: the same class failed two rounds in a row; the next round runs one step up the role's ladder.
 - `tell-owner`: round `review.tell_owner_round` still gates, `review.max_rounds` is reached, or the ladder is at
   its top.
@@ -90,14 +93,19 @@ round.
 
 **Experiment `verify_plan`**: once the reviewers have reported, call `verify_plan(findings, repo=...)`. Give each
 finding its `id`, `file`, `line`, `severity` (`gating` or `backlog`, from the reviewer's gates column), `category`
-(the class, e.g. `security`), `confidence` (`high` for 100, `medium` for 75, `low` for 50), `artifact` (the repro
-test, script or screenshot the reviewer left, if any) and `will_fix` (whether a fixer will act on it this round).
+(see below), `confidence` (`high` for 100, `medium` for 75, `low` for 50), `artifact` (the repro test, script or
+screenshot the reviewer left, if any) and `will_fix` (whether a fixer will act on it this round). Reviewers report a
+class id, not a category, so map it: `category`: `security` when the finding's class is in `review.risk_classes`
+(by default ACC, IN, OUT, NET, ENC), or is CFG; otherwise the class id as it is. Only `security` changes the plan.
 Then:
 - send each of its `batches` to one verifier (a gating, low-confidence security finding always comes alone);
 - take its `auto_accepted` findings as confirmed on their artifact; confidence alone never accepts one;
-- send its `audit` findings to a verifier as well, and leave its `skipped` backlog findings unverified, filed as
-  the reviewer gave them;
-- when `mode` is `full` (the audited rejection rate is above 10%), every finding is batched: verify them all.
+- send each of its `audit_batches` (the `audit` findings, at most 8 each) to one verifier as well, and leave its
+  `skipped` backlog findings unverified, filed as the reviewer gave them;
+- when `mode` is `full` (the audited rejection rate is above 10% over at least 10 audited findings), every finding
+  is batched: verify them all.
+
+Without the MCP server there is no `verify_plan`: verify every finding as step 4 says.
 
 Log `verified`, `auto_accepted`, `audited` and `audit_rejected` with the round ([measuring.md](measuring.md)). The
 audit is what shows whether skipping holds.

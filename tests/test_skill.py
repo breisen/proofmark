@@ -189,5 +189,57 @@ class EfficiencyBatch(unittest.TestCase):
         self.assertIn("read build.md, self-check.md and verify.md", text)
 
 
+class AgreesWithTheTools(unittest.TestCase):
+    """What the skill and the docs say about the batch's tools matches what those tools do."""
+
+    def test_rounds_log_fixed_and_stop_only_when_nothing_gates(self):
+        measuring = flat(read(SKILL_DIR / "measuring.md"))
+        self.assertIn("--fixed <n>", measuring)
+        rounds = flat(read(SKILL_DIR / "review-rounds.md"))
+        self.assertIn("`--fixed`", rounds)
+        self.assertIn("- `stop`: the round found nothing that gates", rounds)
+        self.assertNotIn("or every gating finding was fixed and the fixes passed their re-review", rounds)
+
+    def test_brief_is_task_only_and_documents_its_parameters(self):
+        text = flat(read(SKILL_DIR / "delegation.md"))
+        self.assertNotIn("and the report shape from config", text)
+        self.assertIn("the role agent's own body carries the report shape", text)
+        for param in ("base=", "branch=", "trailer="):
+            self.assertIn(param, text)
+        readme = flat(read(ROOT / "README.md"))
+        self.assertNotIn("the `brief` tool's text given to a general agent", readme)
+
+    def test_readme_compares_weighted_not_fresh(self):
+        readme = read(ROOT / "README.md")
+        self.assertNotIn("It's the cost that matters", flat(readme))
+        row = readme.split("| `metrics_report` |", 1)[1].split("\n", 1)[0].lower()
+        self.assertIn("weighted cost", row)
+        self.assertIn("experiments", row)
+
+    def test_contributing_lists_the_section_files(self):
+        text = read(ROOT / "CONTRIBUTING.md")
+        self.assertNotIn("SKILL.md), the whole workflow", text)
+        for p in section_files():
+            self.assertIn(p.name, text, f"CONTRIBUTING.md doesn't list {p.name}")
+
+    def test_lean_brief_names_the_skill_folder(self):
+        text = flat(read(SKILL_DIR / "lean-brief.md"))
+        self.assertIn("in <this skill's folder, as an absolute path>", text)
+
+    def test_briefed_agents_are_told_not_to_poll(self):
+        for name in ("lean-brief.md", "review-round.md"):
+            self.assertIn("never sleep or poll in a loop", flat(read(SKILL_DIR / name)), name)
+
+    def test_verifier_prompt_gives_what_the_fixer_starts_from(self):
+        text = flat(read(SKILL_DIR / "review-round.md"))
+        self.assertIn("fix from: file:line; repro:", text)
+
+    def test_verify_plan_inputs_and_outputs(self):
+        text = flat(read(SKILL_DIR / "review-rounds.md"))
+        self.assertIn("over at least 10 audited findings", text)
+        self.assertIn("`audit_batches`", text)
+        self.assertIn("`category`: `security` when the finding's class is in `review.risk_classes`", text)
+
+
 if __name__ == "__main__":
     unittest.main()

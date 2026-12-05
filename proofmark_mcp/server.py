@@ -136,6 +136,8 @@ def _register_workflow_tools(server: MCPServer) -> None:
     server.tool(annotations=KILLS_JOB)(d.delegate_cancel)
     server.tool(annotations=NETWORK)(m.models)
     server.tool(annotations=NETWORK)(gh.github_issues)
+    from . import briefs as b  # the role agents' briefs
+    server.tool(annotations=READ)(b.brief)
 
 
 def build_main_server() -> MCPServer:

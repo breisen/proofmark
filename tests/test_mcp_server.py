@@ -30,6 +30,7 @@ WORKFLOW = {"project_config", "review_package", "check_weakened", "select_tests"
             "check_coverage", "self_check",
             "verify_report", "metrics_round", "metrics_escaped", "metrics_report", "metrics_next",
             "delegate_start", "delegate_status", "delegate_cancel", "models", "github_issues"}
+WORKFLOW |= {"brief"}  # the role agents' briefs (tests/test_roles.py)
 
 # Answers the ten classes a project without ui.paths enables (no A11Y or DESIGN).
 GOOD_REPORT = """STATUS: done

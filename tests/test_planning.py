@@ -126,6 +126,13 @@ class VerifyPlan(unittest.TestCase):
         self.assertEqual(r["mode"], "targeted")
         self.assertIn("artifact", r["why"]["g2"])
 
+    def test_a_repro_of_none_is_no_artifact(self):
+        # review-round.md's repro column says `none` when there is no repro: that must not skip the verifier.
+        fs = [finding(f"g{i}", severity="gating", artifact=art) for i, art in enumerate(["none", "None", " n/a ", "-"])]
+        r = self.plan(fs)
+        self.assertEqual(r["auto_accepted"], [])
+        self.assertEqual(sorted(sum(r["batches"], [])), ["g0", "g1", "g2", "g3"])
+
     def test_confidence_alone_never_accepts(self):
         r = self.plan([finding("g1", severity="gating", confidence="high")])
         self.assertEqual(r["batches"], [["g1"]])

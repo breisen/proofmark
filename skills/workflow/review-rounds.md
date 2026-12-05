@@ -99,7 +99,7 @@ a fresh sample (reviewers number findings 1..N every round); the model makes the
 model's own, so a model new to the project is warmed up from scratch. Give each finding its `id`, `file`, `line`,
 `severity` (`gating` or `backlog`, from the reviewer's gates column), `category` (the finding's class id, as the
 reviewer gave it), `confidence` (`high` for 100, `medium` for 75, `low` for 50), `artifact` (the repro test, script or
-screenshot in the reviewer's `repro` column, if any) and `will_fix` (whether a fixer will act on it this round). The
+screenshot in the reviewer's `repro` column, if any; `none` means there is none) and `will_fix` (whether a fixer will act on it this round). The
 tool counts a class as security when it is in the project's `review.risk_classes` (by default ACC, IN, OUT, NET,
 ENC) or is CFG; a gating, low-confidence security finding gets a verifier of its own. Then:
 - send each of its `batches` to one verifier (a gating, low-confidence security finding always comes alone);

@@ -86,8 +86,17 @@ def _check_findings(findings: Any) -> list[dict[str, Any]]:
         path = posixpath.normpath(file.strip().replace("\\", "/"))
         out.append({"id": fid, "file": path, "group": path.lower() if os.name == "nt" else path, "line": line,
                     "severity": sev, "confidence": conf, "category": str(cat).strip().lower() if cat else "",
-                    "artifact": (art or "").strip(), "will_fix": will_fix})
+                    "artifact": _artifact(art), "will_fix": will_fix})
     return out
+
+
+NO_ARTIFACT = {"", "none", "n/a", "na", "-", "no"}
+
+
+def _artifact(art: Any) -> str:
+    """A finding's artifact, or "" when the reviewer's repro column says there is none (`none`, `n/a`, `-`)."""
+    a = str(art or "").strip()
+    return "" if a.lower() in NO_ARTIFACT else a
 
 
 def audit_pick(fid: str, file: str = "", line: int | None = None, salt: str = "") -> bool:

@@ -972,8 +972,10 @@ def _scoped(out: dict[str, Any], cfg: rc.Config | None) -> dict[str, Any]:
 
 def _change_rounds(log: list[Any], change: Any, project: str | None) -> list[dict[str, Any]]:
     """The change's round records with a whole-number round, in this project (or naming none), from its latest
-    stretch of activity (rc.last_stretch): a branch name reused more than GAP_DAYS later starts again. metrics_next
-    and status_digest both read the change through this, as the metrics script's round check does."""
+    stretch of activity (rc.last_stretch, counted back from the change's latest record): a branch name reused more
+    than GAP_DAYS after its last round starts again once its new round 1 is logged. metrics_next and status_digest
+    both read the change through this. The metrics script's round check counts back from now instead, so before the
+    reused name's first round is logged these still show the old change's rounds."""
     rounds = [x for x in log if isinstance(x, dict) and x.get("kind") == "round" and str(x.get("change")) == str(change)
               and (not project or x.get("project") in (None, "", project))
               and isinstance(x.get("round"), int) and not isinstance(x.get("round"), bool)]

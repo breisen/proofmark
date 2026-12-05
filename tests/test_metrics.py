@@ -764,7 +764,8 @@ class Efficiency(unittest.TestCase):
         (self.repo / "roles.json").write_text(json.dumps({"roles": [
             {"role": "fix", "claude": [["haiku", "low"]]}, {"role": "pr-verifier", "claude": [["haiku", "medium"]]}]}),
             encoding="utf-8")
-        self.set_toml('[models]\nfile = "roles.json"\n')
+        # cheap_fix on: a PR round's verifier is judged as pr-verifier.
+        self.set_toml('[models]\nfile = "roles.json"\n[experiments]\ncheap_fix = true\n')
         r = self.drift()
         self.assertEqual(r["models_table"], "roles.json")
         self.assertEqual(r["by_role"]["fix"]["drift"], 2)
@@ -966,9 +967,9 @@ class Efficiency(unittest.TestCase):
         self.assertNotIn("pr-review", r["by_role"])
         self.assertIn("role told by", self.metrics("drift").stdout)
 
-    def test_drift_judges_a_verifier_against_the_verifier_role_its_run_fits(self):
-        # verify_plan's batches run on pr-verifier (sonnet high first); a proofmark:verifier on it is that role's first
-        # choice, not closing-verifier's second.
+    def test_drift_judges_a_verifier_by_the_cheap_fix_switch(self):
+        # Without experiments.cheap_fix a PR round's verifiers take closing-verifier (opus high first): sonnet high is
+        # its second choice, not pr-verifier's first.
         self.agent("p1", {"agentType": "proofmark:verifier", "description": "Verify batch 1",
                           "model": "claude-sonnet-5-5"}, model="claude-sonnet-5-5", effort="high")
         self.agent("p2", {"agentType": "workflow-subagent", "description": "verify: finding 4", "workflowPhase": "Verify",
@@ -978,15 +979,24 @@ class Efficiency(unittest.TestCase):
         # Named a closing check, on sonnet high: closing-verifier's second choice, not moved to pr-verifier.
         self.agent("c2", {"agentType": "proofmark:verifier", "description": "Verify the closing check's batch 2",
                           "model": "claude-sonnet-5-5"}, model="claude-sonnet-5-5", effort="high")
+        # An agent type naming the role exactly keeps it: pr-verifier's escalation, opus high, is on its table.
+        self.agent("x1", {"agentType": "pr-verifier", "description": "Verify batch 3", "model": "claude-opus-5-5"},
+                   effort="high")
+        r = self.drift()
+        cv, pv = r["by_role"]["closing-verifier"], r["by_role"]["pr-verifier"]
+        self.assertEqual((cv["agents"], cv["drift"], cv["not_first_choice"]), (4, 0, 3))
+        self.assertEqual((pv["agents"], pv["drift"], pv["not_first_choice"]), (1, 0, 1))
+        # With cheap_fix on, the PR-round verifiers are pr-verifier, on its first choice.
+        self.set_toml("[experiments]\ncheap_fix = true\n")
         r = self.drift()
         pv, cv = r["by_role"]["pr-verifier"], r["by_role"]["closing-verifier"]
-        self.assertEqual((pv["agents"], pv["drift"], pv["not_first_choice"]), (2, 0, 0))
+        self.assertEqual((pv["agents"], pv["drift"], pv["not_first_choice"]), (3, 0, 1))
         self.assertEqual((cv["agents"], cv["drift"], cv["not_first_choice"]), (2, 0, 1))
         # A project table from before pr-verifier: the role is borrowed from the bundled table.
         (self.repo / "roles.json").write_text(json.dumps({"roles": [
             {"role": "closing-verifier", "claude": [["opus", "high"], ["sonnet", "high"]]}]}), encoding="utf-8")
-        self.set_toml('[models]\nfile = "roles.json"\n')
-        self.assertEqual(self.drift()["by_role"]["pr-verifier"]["agents"], 2)
+        self.set_toml('[models]\nfile = "roles.json"\n[experiments]\ncheap_fix = true\n')
+        self.assertEqual(self.drift()["by_role"]["pr-verifier"]["agents"], 3)
 
     def test_drift_accepts_a_risky_roles_models(self):
         (self.repo / "roles.json").write_text(json.dumps({"roles": [

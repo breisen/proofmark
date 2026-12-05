@@ -1131,7 +1131,7 @@ def round_problems(a, log):
 
 BUNDLED_MODELS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models.json")
 # Roles one agent type or phase stands for (a verifier serves a PR round or a closing check): an agent told only by
-# its type or phase is judged against whichever of them its run fits.
+# an alias is judged against the one the project's experiments.cheap_fix picks for a PR round.
 ROLE_GROUPS = (("closing-verifier", "pr-verifier"),)
 
 
@@ -1238,12 +1238,14 @@ def drift(a):
             unknown["ran"][ran] = unknown["ran"].get(ran, 0) + 1
             continue
         fam = family(model)
-        # A description naming a closing check chose its role; a type, a phase or a first word like "verify" didn't.
-        if "closing" not in re.findall(r"[a-z]+", str(meta.get("description") or "").lower()):
-            group = [r for g in ROLE_GROUPS if role in g for r in g if r in roles]
-            fits = [(judge(roles[r], roles, fam, effort), r) for r in group]
-            role = next((r for (ok, first), r in fits if first), None) or \
-                next((r for (ok, first), r in fits if ok), None) or role
+        # A description naming a closing check, or an agent type naming the role exactly, chose its role. A verifier
+        # told only by an alias (proofmark:verifier, a Verify phase, a first word like "verify") serves a PR round:
+        # pr-verifier when the project's experiments.cheap_fix is on, closing-verifier otherwise (models.json).
+        typ = str(meta.get("agentType") or "").rsplit(":", 1)[-1]
+        named = "closing" in re.findall(r"[a-z]+", str(meta.get("description") or "").lower())
+        if not named and typ != role and any(role in g for g in ROLE_GROUPS):
+            want = "pr-verifier" if EXPERIMENTS.get("cheap_fix") else "closing-verifier"
+            role = want if want in roles else role
         ok_pairs = expected(roles[role], roles)
         ok, first = judge(roles[role], roles, fam, effort)
         g = by_role.setdefault(role, {"agents": 0, "drift": 0, "not_first_choice": 0, "inherited": 0, "ran": {},

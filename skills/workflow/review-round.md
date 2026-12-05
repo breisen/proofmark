@@ -18,6 +18,7 @@ TASK: find defects, not style. For each finding, give:
     safety, privacy, security, an accessibility blocker)
   - confidence (100 = reproduced, 75 = traced in the code, 50 = suspected)
   - pre-existing: yes or no
+  - repro: the test path, script or command that shows it, or none
   Drop a finding when its actor already has the power it grants, or when no real caller reaches the path.
   Drop non-gating 50-confidence findings. Reproduce wherever you can (a test, a request, a browser step).
 CLASSES: round 1: every class in <selfcheck.classes> (self-check.md in the workflow skill's folder says what

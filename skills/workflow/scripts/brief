@@ -288,7 +288,9 @@ def render(role: str, task: str, repo: str | os.PathLike | None = None, base: st
     desc = _one_line(cfg.get("project.description")) if cfg.trusted else ""
     what = "COMMIT" if role == "check-runner" else "BASE"
     skill_file = {"reviewer": "review-round.md", "verifier": "review-round.md",
-                  "check-runner": "verify.md (the long check: a detached worktree at COMMIT, no re-runs, cleanup)"
+                  "check-runner": "verify.md (the long check: a detached worktree at COMMIT, at most one re-run of a failure "
+                                  "that looks unrelated to the change, reported as flaky with both exit codes and "
+                                  "never as a pass, then cleanup; report COMMIT, RAN, FAILURES, COVERAGE, CLEANUP)"
                   }.get(role, "lean-brief.md")
     lines = [f"ROLE: {role}. Your role's rules are in your agent definition (proofmark:{role}); this brief is the task "
              "only. If no proofmark agent definition was loaded for you (you are a general agent), load the proofmark "

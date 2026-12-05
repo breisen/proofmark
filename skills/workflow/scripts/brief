@@ -34,9 +34,9 @@ ROLES = ("implementer", "fixer", "reviewer", "verifier", "check-runner")
 # Which models.json role to ask the models tool about for each role agent (the lead passes its model and effort).
 # The check-runner only runs commands and reads logs, so it takes the cheap `search` ladder, not the fixers'.
 MODELS_ROLE = {"implementer": "implement", "fixer": "fix", "reviewer": "pr-review", "verifier": "closing-verifier",
-               "check-runner": "search"}
+               "check-runner": "fix"}
 MODELS_NOTE = {"reviewer": "closing-check for a closing check; security-review when review_package lists a risk",
-               "verifier": "pr-verifier for a PR round, where models.json has it"}
+               "verifier": "pr-verifier for a PR round when experiments.cheap_fix is on"}
 MAX_TASK_CHARS = 100_000
 NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}
 DESIGN_REVIEW = Path(__file__).resolve().parents[1] / "design-review.md"

@@ -161,7 +161,7 @@ what it covers. The Python version stays the reference until phase 8.
 6. **Delegation and models.** The hardest OS code: detached runner processes, process identity, kill tree, the
    one-job-per-machine lock, agy output parsing. Plus **quota-aware fallback** and the optional **gateway adapter**
    (both below).
-   The models table gains a `pr-verifier` role (today PR-round verifiers have none and inherit the session's model).
+   The models table's `pr-verifier` role (added in Python in 0.4.0, used behind `experiments.cheap_fix`) carries over.
 7. **Release pipeline.** cargo-dist (`release.yml`: Linux musl x64 and arm64, macOS universal, Windows x64), the
    `proofmark-plugin` publish job, the marketplace pin PR, smoke tests on every OS through the launcher (including
    `debian:11`, `alpine` and the Windows extensionless path), and a CI matrix for every push.

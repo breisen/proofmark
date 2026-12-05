@@ -6,6 +6,39 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-05
+
+The efficiency batch: cheaper agents and leads, with metrics that can tell whether a cut cost quality. Every cut is
+off by default, behind a switch in the new `[experiments]` table, until the metrics show quality holds.
+
+### Added
+
+- **`[experiments]`**: `role_agents`, `verify_plan`, `cheap_fix`, `review_tiers` and `lane_review`, all `false` by
+  default. Every metrics record stores the switches active when it was written.
+- **Role agents**: `agents/implementer.md`, `fixer.md`, `reviewer.md`, `verifier.md` and `check-runner.md`, each with
+  a short tool list and the rules its role needs, so it works without loading the skill. The **`brief`** tool and
+  `scripts/brief` render the task-only brief for one from the project's settings and trust state.
+- **`verify_plan`**: which findings go to verifiers, in batches of at most eight by file, which are accepted on an
+  artifact, and a 1-in-5 audit of the backlog; back to verifying everything when the audited rejection rate passes
+  10%, and nothing skipped until 50 findings have been audited.
+- **`status_digest`**: the lead's state in about 500 tokens (branch, worktrees, running jobs, the last round,
+  experiment switches).
+- **`pr-verifier`** role in models.json, and the `models` tool returns each role's model and effort as
+  `agent_options` to pass into the agent call.
+- **`metrics drift`**: which model and effort each subagent ran with, against the models table.
+- **Weighted cost** in `metrics report` (cache reads at 0.1, cache writes and output at their prices) and an
+  experiments comparison by switch and review tier.
+- `docs/agent-context.md`: what a fresh subagent's starting context is made of.
+
+### Changed
+
+- **The workflow skill is split**: a short core `SKILL.md` and section files read when the work gets there.
+- `metrics_round` records `tier`, `action`, `fixed`, `verified`, `auto_accepted`, `audited` and `audit_rejected`,
+  and refuses inconsistent records: fix-induced or fixed above gating, rounds out of order, a tier going down, and
+  `stop` with gating findings unfixed. With `findings`, `fix_induced` counts gating findings only.
+- The skill always takes each agent's model and effort from the `models` tool, never the session's, and has a firm
+  rule against sleep and polling loops.
+
 ## 0.3.0 - 2026-12-05
 
 Getting ready for public use: a trust step for a repository's commands, an authenticated HTTP server, a plugin that

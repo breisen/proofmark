@@ -276,7 +276,7 @@ class Render(Fixture):
         self.assertEqual(out["agent"], "proofmark:verifier")
         self.assertEqual(out["models_role"], "closing-verifier")
         self.assertEqual(out["chars"], len(out["brief"]))
-        self.assertEqual(b.render("check-runner", "Run it.", self.repo)["models_role"], "search")
+        self.assertEqual(b.render("check-runner", "Run it.", self.repo)["models_role"], "fix")
 
     def test_wrong_inputs_are_refused(self):
         with self.assertRaisesRegex(b.BriefError, "role must be one of"):

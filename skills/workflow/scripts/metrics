@@ -111,9 +111,9 @@ SWITCHES = proofmark_config.EXPERIMENTS
 # drift: a role agent's name -> the models-table roles it may stand for, first found wins; and a Workflow phase or
 # description's first word -> the same. Anything else that names a role in the table is that role.
 AGENT_ROLES = {"implementer": ("implement",), "fixer": ("fix",), "reviewer": ("pr-review",),
-               "verifier": ("pr-verifier", "closing-verifier"), "check-runner": ("check-runner", "search"),
+               "verifier": ("closing-verifier", "pr-verifier"), "check-runner": ("fix",),
                "implement": ("implement",), "build": ("implement",), "fix": ("fix",), "review": ("pr-review",),
-               "verify": ("pr-verifier", "closing-verifier")}
+               "verify": ("closing-verifier", "pr-verifier")}
 
 
 def family(model):

@@ -2,7 +2,7 @@
 name: check-runner
 description: Proofmark role agent. Runs a project's approved slow checks (the full test suite, long-check parts, coverage) at one commit in a detached worktree, waits for them without polling, and reports pass or fail with exit codes and the first failures. Changes no code. Started by the lead of a proofmark workflow with a brief from the brief tool, never on its own.
 tools: Bash, Read, Grep, Glob, ToolSearch, mcp__plugin_proofmark_proofmark__check_coverage
-model: haiku
+model: sonnet
 effort: medium
 ---
 

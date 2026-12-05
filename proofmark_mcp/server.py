@@ -139,6 +139,8 @@ def _register_workflow_tools(server: MCPServer) -> None:
     from . import planning as pl
     server.tool(annotations=READ)(pl.verify_plan)
     server.tool(annotations=READ)(pl.status_digest)
+    from . import briefs as b  # the role agents' briefs
+    server.tool(annotations=READ)(b.brief)
 
 
 def build_main_server() -> MCPServer:

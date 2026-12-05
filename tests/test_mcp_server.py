@@ -45,6 +45,9 @@ NOTICED, NOT FIXED: none
 NEEDS: nothing
 """
 
+# Apart from the WORKFLOW literal, so another lane's edit to that literal merges without a conflict.
+WORKFLOW |= {"brief"}  # the role agents' briefs (tests/test_roles.py)
+
 
 _TRUST_DIR = None
 _OLD_TRUST_FILE = None

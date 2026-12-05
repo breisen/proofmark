@@ -19,15 +19,19 @@ off by default, behind a switch in the new `[experiments]` table, until the metr
   a short tool list and the rules its role needs, so it works without loading the skill. The **`brief`** tool and
   `scripts/brief` render the task-only brief for one from the project's settings and trust state.
 - **`verify_plan`**: which findings go to verifiers, in batches of at most eight by file, which are accepted on an
-  artifact, and a 1-in-5 audit of the backlog; back to verifying everything when the audited rejection rate passes
-  10%, and nothing skipped until 50 findings have been audited.
+  artifact, and a 1-in-5 audit of the backlog (salted with the change and round); back to verifying everything when
+  the audited rejection rate passes 10% or the audit history can't be read, and nothing skipped until 50 findings
+  have been audited for the reviewer model (`model`). Security categories follow the project's
+  `review.risk_classes`, plus CFG.
 - **`status_digest`**: the lead's state in about 500 tokens (branch, worktrees, running jobs, the last round,
   experiment switches).
 - **`pr-verifier`** role in models.json, and the `models` tool returns each role's model and effort as
   `agent_options` to pass into the agent call.
 - **`metrics drift`**: which model and effort each subagent ran with, against the models table.
-- **Weighted cost** in `metrics report` (cache reads at 0.1, cache writes and output at their prices) and an
-  experiments comparison by switch and review tier.
+- **Weighted cost** in `metrics report`, in Opus input-token equivalents (cache reads at 0.1, cache writes and
+  output at their prices, scaled by each model's input price) and an experiments comparison by switch and review
+  tier.
+- `verify_report` takes `role="fixer"`: a fixer's SELF-CHECK answers only the classes its fixes touch.
 - `docs/agent-context.md`: what a fresh subagent's starting context is made of.
 
 ### Changed
@@ -35,7 +39,9 @@ off by default, behind a switch in the new `[experiments]` table, until the metr
 - **The workflow skill is split**: a short core `SKILL.md` and section files read when the work gets there.
 - `metrics_round` records `tier`, `action`, `fixed`, `verified`, `auto_accepted`, `audited` and `audit_rejected`,
   and refuses inconsistent records: fix-induced or fixed above gating, rounds out of order, a tier going down, and
-  `stop` with gating findings unfixed. With `findings`, `fix_induced` counts gating findings only.
+  `stop` on a round with gating findings, even fixed ones. With `findings`, `fix_induced` counts gating findings
+  only. A branch name reused more than a week later starts again from round 1, and `metrics_next` and
+  `status_digest` read the same latest stretch.
 - The skill always takes each agent's model and effort from the `models` tool, never the session's, and has a firm
   rule against sleep and polling loops.
 

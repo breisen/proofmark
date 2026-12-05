@@ -25,26 +25,30 @@ with --github, the GitHub CLI. Writes only the metrics log.
                 [--tier none|light|standard|deep] [--action stop|re-review|escalate|tell-owner]
                 [--verified V] [--auto-accepted A] [--audited N --audit-rejected R]
                 [--role pr-review --model opus --effort high] [--by-model JSON]
-      Log one review round, after its findings are sorted (workflow §6). --classes are self-check class ids (ACC ...
-      TEST). --role, --model and --effort say who reviewed; --by-model counts findings per model that found them:
+      Log one review round, once its fixes are checked, or after sorting when nothing gates (workflow §6). --classes
+      are self-check class ids (ACC ... TEST). --role, --model and --effort say who reviewed; --by-model counts
+      findings per model that found them:
       {"opus": {"found": 4, "confirmed": 3, "gating": 1, "rejected": 1, "only_it": 2}, "sonnet": {...}}.
       --fix-induced counts gating findings in code the previous round's fixes added; --fixed the gating findings
-      fixed (and checked) before --action stop. --verified counts findings a verifier judged, --auto-accepted those
+      fixed (and checked), with --action re-review. --verified counts findings a verifier judged, --auto-accepted those
       accepted on a recorded artifact with no verifier, --audited and --audit-rejected the backlog audit sample and
       how many of it the verifier rejected. --tier is the round's review tier and --action what comes next.
       A record that can't be right is refused, so the log stays fit to measure with:
         fix_induced or fixed above gating, audit_rejected above audited;
         a round number not above every round already logged for the change (gaps are fine: a round may be skipped);
         a tier below one an earlier round of the change logged (a tier only goes up within a change);
-        --action stop while gating findings are left unfixed (gating above fixed). The counts can't say whether an
-        unresolved finding gates; the metrics_round tool, given findings, also refuses stop while one does.
+        --action stop on a round with gating findings, even fixed ones: its re-review is the next round, which logs
+        stop when it finds nothing. The counts can't say whether an unresolved finding gates; the metrics_round
+        tool, given findings, also refuses stop while one does.
       "Logged for the change" means its latest stretch: records under a week apart (GAP_DAYS), the last within a
-      week, so a branch name used again later starts over. --fixed, like the audit counts, is stored only when
+      week, so a branch name used again later starts over (metrics_next and status_digest read the same stretch). --fixed, like the audit counts, is stored only when
       given. A round record whose numbers aren't whole numbers stops every command, naming its log line.
       Every record (round and escaped) also stores the project's [experiments] switches as they were when written.
   metrics drift [--since DATE] [--json] [--limit N]
       Which model and effort each Claude Code subagent actually ran with, against what the models table
-      (models.file, or the bundled models.json) gives its role. The model comes from the subagent's .meta.json
+      (models.file, or the bundled models.json; a role the project's table lacks comes from the bundled one) gives
+      its role. A verifier told only by its agent type or phase is judged against closing-verifier or pr-verifier,
+      whichever its run fits. The model comes from the subagent's .meta.json
       beside its transcript (else the model its calls name); the effort from the transcript's lines (Claude Code
       writes it there, not in .meta.json). The role is told, in this order, from the agent type (proofmark:reviewer,
       or a role name), from a description naming a closing check or a security review (closing, security), from
@@ -79,8 +83,9 @@ JOBS = os.path.expanduser(os.environ.get("PROOFMARK_DELEGATE_DIR", "~/.cache/pro
 LOG = os.path.expanduser(os.environ.get("PROOFMARK_METRICS_LOG", "~/.claude/proofmark-metrics.jsonl"))
 FOUND_BY = ("owner", "dev", "review", "ci", "user")
 BY_MODEL = ("found", "confirmed", "gating", "rejected", "only_it")
-# A branch's activity more than this many days apart is two changes (a branch name used again later).
-GAP_DAYS = 7
+# A branch's activity more than this many days apart is two changes (a branch name used again later). Shared with the
+# server's round readers (metrics_next, status_digest) through proofmark_config.
+GAP_DAYS = proofmark_config.GAP_DAYS
 # A delegated (Antigravity) job's id, in delegate_start's result as JSON (escaped or not).
 JOB_ID = re.compile(r'\\?"job\\?"\s*:\s*\\?"(\d{8}-\d{6}-[0-9a-f]{6})')
 # A branch with no pull request and no logged review round counts as a change only from this many fresh tokens:
@@ -108,8 +113,9 @@ TIERS = ("none", "light", "standard", "deep")
 ACTIONS = ("stop", "re-review", "escalate", "tell-owner")
 # The [experiments] switches (see proofmark_config.EXPERIMENTS); a record without them predates the switches: all off.
 SWITCHES = proofmark_config.EXPERIMENTS
-# drift: a role agent's name -> the models-table roles it may stand for, first found wins; and a Workflow phase or
-# description's first word -> the same. Anything else that names a role in the table is that role.
+# drift: a role agent's name -> the models-table roles it may stand for, first found wins (then, for a ROLE_GROUPS
+# pair, the one the run fits); and a Workflow phase or description's first word -> the same. Anything else that names
+# a role in the table is that role.
 AGENT_ROLES = {"implementer": ("implement",), "fixer": ("fix",), "reviewer": ("pr-review",),
                "verifier": ("closing-verifier", "pr-verifier"), "check-runner": ("fix",),
                "implement": ("implement",), "build": ("implement",), "fix": ("fix",), "review": ("pr-review",),
@@ -1070,17 +1076,8 @@ def by_model(s):
 def last_stretch(rounds):
     """A change's rounds in its latest stretch of activity: records no more than GAP_DAYS apart, the latest within
     GAP_DAYS of now. Older ones belong to an earlier change that used the same name (as --by change splits a branch).
-    A record with no time can't be placed, so it always counts."""
-    timed = sorted(((t, i) for i, t in enumerate(epoch(r.get("at")) for r in rounds) if t is not None),
-                   reverse=True)
-    keep = [r for r in rounds if epoch(r.get("at")) is None]
-    edge = dt.datetime.now(dt.timezone.utc).timestamp()
-    for t, i in timed:
-        if edge - t > GAP_DAYS * 86400:
-            break
-        keep.append(rounds[i])
-        edge = t
-    return keep
+    A record with no time can't be placed, so it always counts. proofmark_config.last_stretch, counted from now."""
+    return proofmark_config.last_stretch(rounds, now=dt.datetime.now(dt.timezone.utc).timestamp())
 
 
 # Count fields of a round record: whole numbers when present. read_log refuses a record that breaks this, so every
@@ -1110,9 +1107,10 @@ def round_problems(a, log):
         probs.append(f"fixed ({fixed}) is above gating ({a.gating}): it counts the gating findings fixed")
     if (a.audit_rejected or 0) > (a.audited or 0):
         probs.append(f"audit_rejected ({a.audit_rejected}) is above audited ({a.audited or 0})")
-    if a.action == "stop" and a.gating > fixed:
-        probs.append(f"action stop with {a.gating - fixed} gating finding(s) unfixed (gating {a.gating}, fixed "
-                     f"{fixed}): fix them and give --fixed, or choose re-review, escalate or tell-owner")
+    if a.action == "stop" and a.gating > 0:
+        probs.append(f"action stop on a round with {a.gating} gating finding(s) ({fixed} fixed): a round with "
+                     "gating findings is followed by a scoped re-review as the next round, which logs stop when it "
+                     "finds nothing; log this one as re-review (with --fixed), escalate or tell-owner")
     earlier = last_stretch([r for r in log if isinstance(r, dict) and r.get("kind") == "round"
                             and str(r.get("change")) == str(a.change)])
     if earlier:
@@ -1131,17 +1129,43 @@ def round_problems(a, log):
 
 # ------------------------------------------------------------------------------------------------------------- drift
 
-def load_roles():
-    """The models table's roles by name, or (None, why) when it can't be read."""
+BUNDLED_MODELS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models.json")
+# Roles one agent type or phase stands for (a verifier serves a PR round or a closing check): an agent told only by
+# its type or phase is judged against whichever of them its run fits.
+ROLE_GROUPS = (("closing-verifier", "pr-verifier"),)
+
+
+def _read_roles(path):
     try:
-        with open(MODELS_FILE, encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, json.JSONDecodeError) as e:
-        return None, f"can't read the models table {MODELS_FILE}: {e}"
+        return None, f"can't read the models table {path}: {e}"
     roles = data.get("roles") if isinstance(data, dict) else None
     if not isinstance(roles, list):
-        return None, f"the models table {MODELS_FILE} has no roles list"
+        return None, f"the models table {path} has no roles list"
     return {r["role"]: r for r in roles if isinstance(r, dict) and isinstance(r.get("role"), str)}, None
+
+
+def load_roles():
+    """The models table's roles by name, or (None, why) when it can't be read. A role the project's table lacks is
+    taken from the bundled table, as the models tool does."""
+    roles, err = _read_roles(MODELS_FILE)
+    if roles is None or os.path.normcase(os.path.abspath(MODELS_FILE)) == os.path.normcase(BUNDLED_MODELS):
+        return roles, err
+    bundled, _ = _read_roles(BUNDLED_MODELS)
+    for name, entry in (bundled or {}).items():
+        roles.setdefault(name, entry)
+    return roles, None
+
+
+def judge(entry, roles, fam, effort):
+    """(on the table, its first choice) for a run of model family `fam` at `effort` in the role `entry`."""
+    ok_pairs = expected(entry, roles)
+    ok = any(fam == m and (effort is None or e is None or effort == e) for m, e in ok_pairs)
+    firsts = [p for k in ("claude", "small") for p in expected({"claude": (entry.get(k) or [])[:1]})]
+    first = any(fam == m and (effort is None or e is None or effort == e) for m, e in firsts)
+    return ok, first
 
 
 def expected(entry, roles=None):
@@ -1213,11 +1237,15 @@ def drift(a):
             unknown["inherited"] += inherited
             unknown["ran"][ran] = unknown["ran"].get(ran, 0) + 1
             continue
-        ok_pairs = expected(roles[role], roles)
         fam = family(model)
-        ok = any(fam == m and (effort is None or e is None or effort == e) for m, e in ok_pairs)
-        firsts = [p for k in ("claude", "small") for p in expected({"claude": (roles[role].get(k) or [])[:1]})]
-        first = any(fam == m and (effort is None or e is None or effort == e) for m, e in firsts)
+        # A description naming a closing check chose its role; a type, a phase or a first word like "verify" didn't.
+        if "closing" not in re.findall(r"[a-z]+", str(meta.get("description") or "").lower()):
+            group = [r for g in ROLE_GROUPS if role in g for r in g if r in roles]
+            fits = [(judge(roles[r], roles, fam, effort), r) for r in group]
+            role = next((r for (ok, first), r in fits if first), None) or \
+                next((r for (ok, first), r in fits if ok), None) or role
+        ok_pairs = expected(roles[role], roles)
+        ok, first = judge(roles[role], roles, fam, effort)
         g = by_role.setdefault(role, {"agents": 0, "drift": 0, "not_first_choice": 0, "inherited": 0, "ran": {},
                                       "told_by": {},
                                       "expected": [" ".join(v for v in p if v) for p in ok_pairs]})

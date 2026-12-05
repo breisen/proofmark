@@ -73,15 +73,21 @@ revert_proof (§4, a fix's test fails with the fix reverted, in a temporary work
 test was committed alone first and fails there, passes at head), check_coverage (§4, the coverage ratchet, when the
 project sets coverage.command), self_check (§3, a line per self-check class the project enables),
 verify_report (Reports: an agent's report against git), metrics_round / metrics_escaped / metrics_report / metrics_next
-(Measuring and §6 step 8). When the project sets delegate.enabled, delegate_start hands a lean brief to a second agent
-CLI (Antigravity's agy) in a new worktree and branch, to make a change or to review one; poll delegate_status for its
-report, checked against git; delegate_cancel stops it. models says which model takes which job (models.json's roles).
+(Measuring and §6 step 8). status_digest gives the work's state (branch, worktrees, running jobs, the last round) in
+about 500 tokens, to read instead of rebuilding it. With experiments.verify_plan, verify_plan says which review
+findings go to verifiers and which are accepted or audited (§6 Verify plan). With experiments.role_agents, brief
+renders the task-only brief for a role agent (implementer, fixer, reviewer, verifier, check-runner). When the project
+sets delegate.enabled, delegate_start hands a lean brief to a second agent CLI (Antigravity's agy) in a new worktree
+and branch, to make a change or to review one; read delegate_status when its result is needed (never poll it in a
+loop) for its report, checked against git; delegate_cancel stops it. models says which model takes which job
+(models.json's roles).
 github_issues lists the issues a branch or pull request will close (set against its milestone when the project sets
 github.milestones), and after the merge gives the commands that close the rest (it reads GitHub and changes nothing).
 Every repository tool takes `repo`, the checkout or worktree to work in; without it $PROOFMARK_REPO is used. Each call
 reads that repository's .proofmark.toml; without one the defaults apply and the result says so under "config". Only
 delegate_start changes the repository (a new branch and worktree), and check_coverage with update=True raises the
-committed coverage baseline; otherwise only the metrics log and the models cache are written."""
+committed coverage baseline; otherwise only the metrics log, the models cache and the scratch folder brief makes
+under the system temp folder are written."""
 
 DEV_INSTRUCTIONS = MAIN_INSTRUCTIONS + """
 

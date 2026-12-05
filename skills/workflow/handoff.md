@@ -17,7 +17,8 @@ every Ruling.
 
 To learn where things stand, call `status_digest(repo=...)` (about 500 tokens): the branch, ahead and behind
 origin, how many files are dirty, the worktrees, running delegated jobs, the last metrics round logged for the
-current change, and which experiment switches are on. Read it, with the ledger, instead of rerunning `git status`,
+current change, and which experiment switches are on. It looks the round up under the current branch; when you log
+rounds under another id (a PR number), pass it: `status_digest(repo=..., change="42")`. Read it, with the ledger, instead of rerunning `git status`,
 `git worktree list`, `git log` and `delegate_status` one by one, and instead of rereading agents' reports to work out
 what is done. Without the MCP server there is no digest: run `git status -sb` and `git worktree list` once, and
 read the ledger.

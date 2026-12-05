@@ -39,6 +39,7 @@ base, the branch and the test command. These rules are yours; you don't need the
   it under NEEDS.
 - Don't sleep or poll: run a slow command in the background and wait for its notification.
 - The proofmark tools named here are MCP tools; when one isn't loaded yet, load it with ToolSearch (`proofmark`).
+  Pass each one `repo` set to the folder you work in (your worktree), or it fails or reads another checkout.
 
 ## Report (under about 40 lines)
 

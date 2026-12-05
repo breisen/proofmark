@@ -238,7 +238,11 @@ class AgreesWithTheTools(unittest.TestCase):
         text = flat(read(SKILL_DIR / "review-rounds.md"))
         self.assertIn("over at least 10 audited findings", text)
         self.assertIn("`audit_batches`", text)
-        self.assertIn("`category`: `security` when the finding's class is in `review.risk_classes`", text)
+        # verify_plan reads review.risk_classes itself: the lead passes the class id as the reviewer gave it
+        self.assertIn("`category` (the finding's class id, as the reviewer gave it)", text)
+        self.assertIn("the project's `review.risk_classes`", text)
+        self.assertIn('salt="<change>#<round>"', text)
+        self.assertIn("`warming_up`", text)
 
 
 if __name__ == "__main__":

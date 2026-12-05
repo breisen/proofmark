@@ -201,7 +201,8 @@ The section numbers are the workflow skill's; each section is its own file besid
   Each round is logged with its tier (none, light, standard, deep; it only goes up within a change) and its
   action (stop, re-review, escalate, tell the owner). On trial: `experiments.review_tiers` picks the tier from
   the risks and keeps the Antigravity second opinion to deep changes' first round; `experiments.verify_plan`
-  verifies only the findings whose verdict changes a decision, plus a one-in-five audit of the rest;
+  verifies only the findings whose verdict changes a decision, plus an audit of the rest (all of it while the
+  reviewer model has fewer than 50 audited findings, then one in five);
   `experiments.cheap_fix` gives the fixer only gating findings, from the verifier's locations, and PR rounds the
   cheaper `pr-verifier`.
 - **Landing (§5).** Commits end with the session's co-author trailer. A changelog entry for user-visible changes. Pull
@@ -250,8 +251,8 @@ proofmark itself.
 | `test_first` | §4: with `base` the feature's branch point, finds the first commit in `base..head` that changes code (merges skipped), checks that the commit before it changed only tests, and runs the test command there (it must fail) and at head (it must pass), in a temporary worktree. A test file that lost lines after the code fails the proof. |
 | `check_coverage` | §4: the coverage ratchet. Runs `coverage.command`, reads the total, and fails when it falls more than `coverage.tolerance` below the baseline. With `update=True` it raises the baseline in `coverage.baseline_file`, never lowers it. Off while `coverage.command` is empty; refused while the file is untrusted. |
 | `self_check` | §3: one line per class in `selfcheck.classes`, with N/A filled in where the diff can't touch a class. |
-| `verify_report` | An agent's report against `git log` and `check-weakened`, and its SELF-CHECK against the project's classes. |
-| `verify_plan` | §6 step 4, with `experiments.verify_plan`: which findings go to verifiers, in batches of at most eight by file, which are accepted on their artifact, and a one-in-five audit of the backlog; back to verifying everything when the audited rejection rate passes 10%. |
+| `verify_report` | An agent's report against `git log` and `check-weakened`, and its SELF-CHECK against the project's classes (with `role="fixer"`, only the classes its fixes touch). |
+| `verify_plan` | §6 step 4, with `experiments.verify_plan`: which findings go to verifiers, in batches of at most eight by file, which are accepted on their artifact, and an audit of the backlog: every backlog finding until 50 have been audited for the reviewer model (`model`), then one in five (a fresh sample each round with `salt`); back to verifying everything when the audited rejection rate passes 10%, or when the history can't be read. |
 | `status_digest` | The lead's state in about 500 tokens: branch, ahead and behind, dirty files, worktrees, running delegated jobs, the change's last logged round, the experiment switches that are on. |
 | `brief` | The task-only brief for a role agent, rendered from the project's settings, trust state and the task. |
 | `metrics_round` | Logs a review round's findings, with who reviewed, which model found each one, the round's tier and action, and how findings were verified. Refuses a record that doesn't add up. |
@@ -654,9 +655,11 @@ The token figures:
 - **Fresh** is new input plus output. It leaves out cache reads and writes, so a change that raises cache cost can
   look like a saving: compare Weighted, below.
 - **Processed** adds the cached context re-read on every call.
-- **Weighted** prices each kind of token against fresh input: cache reads at 0.1, cache writes at 1.25, output at
-  its model's output price ratio. Cache reads are most of the tokens and little of the cost, so this is the figure
-  to compare. The report's experiments comparison gives weighted cost per change and gating findings per round, by
+- **Weighted** is in Opus input-token equivalents. Each kind of token is priced against its model's fresh input:
+  cache reads at 0.1, five-minute cache writes at 1.25, one-hour cache writes at 2, output at its model's output
+  price ratio; then the whole is scaled by the model's input price over Opus's (Sonnet 0.5, Haiku 0.025, Fable 2),
+  so work moved to a cheaper model shows the saving. Cache reads are most of the tokens and little of the cost, so
+  this is the figure to compare. The report's experiments comparison gives weighted cost per change and gating findings per round, by
   review tier and by which switches were on, with the number of changes behind each.
 - **Drift** (`metrics drift`) is which model and effort each subagent actually ran with, against what the models
   table says for its role.

@@ -41,21 +41,29 @@ OUTPUT: the findings table; then CANNOT VERIFY FROM DIFF (requirements whose pro
   then COVERED and NOT COVERED. Under about 40 lines.
 ```
 
-| id | actor | severity | gates | conf | class | file:line | pre-existing | failing input → observed behavior |
-|---|---|---|---|---|---|---|---|---|
-| r1-1 | signed-in user | blocking | yes | 100 | ACC | src/x.py:42 | no | … |
+| id | actor | severity | gates | conf | class | file:line | pre-existing | failing input → observed behavior | repro |
+|---|---|---|---|---|---|---|---|---|---|
+| r1-1 | signed-in user | blocking | yes | 100 | ACC | src/x.py:42 | no | … | tests/test_x.py::test_r1_1 |
+
+The repro column holds the test path, script or command that shows the finding, or `none`: a finding with a repro
+can skip a verifier (it is `verify_plan`'s `artifact`).
 
 ## Verifier prompt (§6 step 4)
 
 ```
 You check findings. For each one, try to disprove it. Assume it's a false alarm until shown otherwise.
 CONFIRM only when you can cite file:line for all three: where the actor's input enters, the harmful
-operation, and the missing defence. REJECT only by citing a defence you read (file:line). Otherwise:
-UNRESOLVED, with the one fact that would settle it. "Couldn't disprove" is not CONFIRMED.
+operation, and the missing defence; a reproduction (a failing test, a request that shows it) is the strongest
+cite. REJECT only with a cite: the defence you read (file:line); or where the finding's actor already holds the
+power it grants (file:line); or the search for callers you ran and that it found none (the command, and the
+definition's file:line). A rejection without a cite is UNRESOLVED. Otherwise: UNRESOLVED, with the one fact that
+would settle it. "Couldn't disprove" is not CONFIRMED.
 FINDINGS: <the batch, about 8>
 PACKAGE: <path>
-RULES: restore anything you change and show `git status` clean; don't commit or start subagents. A slow command goes in the background and you wait for its
-  notification: never sleep or poll in a loop.
+RULES: restore anything you change and show `git status` clean; don't commit or start subagents. Run the project's
+  test command (tests.run_one, only when .proofmark.toml is trusted) on a finding's repro or on a test you write
+  outside the repository. A slow command goes in the background and you wait for its notification: never sleep or
+  poll in a loop.
 OUTPUT: id | verdict | the three cites or the defence | one line why
   and, for each CONFIRMED one: fix from: file:line; repro: <test path or command that shows it, or none>
 ```

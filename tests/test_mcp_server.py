@@ -222,6 +222,28 @@ class ToolTests(Fixtures):
         missing = t.verify_report(base=f["base"], report="STATUS: done\nnothing else", repo=f["path"])
         self.assertIn("no HEAD: line", missing["problems"])
 
+    def test_a_fixers_report_answers_only_the_classes_its_fixes_touch(self):
+        f = self.fx["fix"]
+        report = GOOD_REPORT.format(head=f["head"][:12])
+        partial = report.replace(report.split("SELF-CHECK:")[1].split("DEVIATIONS:")[0],
+                                 " FAIL FIXED; TEST CLEAR tests/test_app.py:14\n")
+        self.assertIn("SELF-CHECK doesn't answer: ACC", "\n".join(
+            t.verify_report(f["base"], partial, repo=f["path"])["problems"]))  # an implementer answers every class
+        r = t.verify_report(f["base"], partial, repo=f["path"], role="fixer")
+        self.assertEqual(r["problems"], [])
+        self.assertTrue(r["ok"])
+        none = report.replace(report.split("SELF-CHECK:")[1].split("DEVIATIONS:")[0], " nothing touched\n")
+        self.assertIn("SELF-CHECK answers no class", "\n".join(
+            t.verify_report(f["base"], none, repo=f["path"], role="fixer")["problems"]))
+        with self.assertRaises(t.ToolError):
+            t.verify_report(f["base"], partial, repo=f["path"], role="reviewer")
+
+    def test_the_instructions_name_every_tool_and_never_say_poll(self):
+        self.assertNotIn("poll delegate_status", MAIN_INSTRUCTIONS)
+        for name in ("verify_plan", "status_digest", "brief"):
+            self.assertRegex(MAIN_INSTRUCTIONS, rf"\b{name}\b")
+        self.assertIn("scratch folder brief makes", MAIN_INSTRUCTIONS)
+
     def in_repo(self, scenario="fix"):
         """PROOFMARK_REPO names a fixture for the rest of the test: metrics records need a project."""
         env = mock.patch.dict(os.environ, {"PROOFMARK_REPO": self.fx[scenario]["path"]})

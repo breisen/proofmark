@@ -501,6 +501,39 @@ def transcript_globs(cfg: "Config") -> list[str]:
     return out
 
 
+# A change's records more than this many days apart belong to different changes that used the same name (a branch
+# name reused later). The metrics script and the server's round readers both apply it, through last_stretch.
+GAP_DAYS = 7
+
+
+def epoch(ts: Any) -> float | None:
+    """Seconds since 1970 for an ISO time ("...Z", "+00:00", with or without fractions); None when it isn't one."""
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        t = dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)).timestamp()
+
+
+def last_stretch(rounds: list[dict], now: float | None = None) -> list[dict]:
+    """A change's round records in its latest stretch of activity: records no more than GAP_DAYS apart, counting back
+    from `now` (seconds since 1970; a new record about to be written) or, without it, from the latest record. Older
+    ones belong to an earlier change that used the same name. A record with no time can't be placed, so it always
+    counts. Order is kept."""
+    timed = sorted(((t, i) for i, t in enumerate(epoch(r.get("at")) for r in rounds) if t is not None),
+                   reverse=True)
+    keep: set[int] = {i for i, r in enumerate(rounds) if epoch(r.get("at")) is None}
+    edge = now if now is not None else (timed[0][0] if timed else None)
+    for t, i in timed:
+        if edge - t > GAP_DAYS * 86400:
+            break
+        keep.add(i)
+        edge = t
+    return [r for i, r in enumerate(rounds) if i in keep]
+
+
 def _derive_run_pattern(command: str) -> str:
     words = command.split()[:2]
     return r"\s+".join(re.escape(w) for w in words)

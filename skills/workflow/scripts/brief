@@ -32,7 +32,8 @@ import proofmark_config as pc  # noqa: E402
 
 ROLES = ("implementer", "fixer", "reviewer", "verifier", "check-runner")
 # Which models.json role to ask the models tool about for each role agent (the lead passes its model and effort).
-# The check-runner only runs commands and reads logs, so it takes the cheap `search` ladder, not the fixers'.
+# The check-runner takes the `fix` ladder (Sonnet medium): a model below medium may skip running the check it was
+# sent to run. models.md's table and metrics drift's AGENT_ROLES say the same.
 MODELS_ROLE = {"implementer": "implement", "fixer": "fix", "reviewer": "pr-review", "verifier": "closing-verifier",
                "check-runner": "fix"}
 MODELS_NOTE = {"reviewer": "closing-check for a closing check; security-review when review_package lists a risk",
@@ -216,7 +217,7 @@ def _build_lines(cfg, role: str) -> list[str]:
         if cfg.get("long_check.command"):
             out.append(f"LONG CHECK: only your own new checks, with {cfg.get('long_check.command')} ({{part}} filled "
                        "in); the lead runs the full long check.")
-        if cfg.get("coverage.command"):
+        if cfg.get("coverage.command") and role == "implementer":  # a fixer has no check_coverage: the lead runs it
             out.append(f"COVERAGE: run check_coverage without update; don't commit {cfg.get('coverage.baseline_file')}.")
     if cfg.get("schema.numbered_steps"):
         doc = cfg.get("schema.doc")
@@ -237,7 +238,10 @@ def _review_lines(cfg, role: str) -> list[str]:
     out = ["ACTORS: " + " | ".join(_one_line(a) for a in cfg.get("review.actors"))]
     if role == "reviewer":
         out += _class_lines(cfg, "CLASSES (round 1: every one; round 2 and later: those the fixes touched):")
-    if cfg.trusted:
+    if cfg.trusted and role == "verifier":
+        out.append(f"COMMANDS: {cfg.get('tests.run_one')}, to run a finding's repro or a test you write outside the "
+                   "repository (in $SCRATCH).")
+    elif cfg.trusted:
         out.append(f"COMMANDS: {cfg.get('tests.run_one')} only as TASK's EVIDENCE gives it, to reproduce.")
     else:
         out.append(_no_commands(cfg))
@@ -283,13 +287,18 @@ def render(role: str, task: str, repo: str | os.PathLike | None = None, base: st
     name = _one_line(cfg.get("project.name") or root.name)
     desc = _one_line(cfg.get("project.description")) if cfg.trusted else ""
     what = "COMMIT" if role == "check-runner" else "BASE"
+    skill_file = {"reviewer": "review-round.md", "verifier": "review-round.md",
+                  "check-runner": "verify.md (the long check: a detached worktree at COMMIT, no re-runs, cleanup)"
+                  }.get(role, "lean-brief.md")
     lines = [f"ROLE: {role}. Your role's rules are in your agent definition (proofmark:{role}); this brief is the task "
              "only. If no proofmark agent definition was loaded for you (you are a general agent), load the proofmark "
-             "workflow skill and follow its lean-brief.md (review-round.md for a reviewer or verifier) before you "
-             "start: this brief doesn't carry those rules.",
+             f"workflow skill and follow its {skill_file} before you start: this brief doesn't carry those rules.",
              "PROJECT: " + (f"{name}: {desc}" if desc else name),
              f"SOURCE CHECKOUT: {root}   (the checkout this brief came from; when you were given your own worktree, "
              "work only there)",
+             "PROOFMARK TOOLS: pass `repo` set to the folder you work in (your own worktree"
+             + (", the detached one you made at COMMIT" if role == "check-runner" else "")
+             + ", else the source checkout) to every proofmark tool; without it a tool fails or uses another checkout.",
              f"{what}: " + (sha if sha else "the one TASK names (none was passed to the brief)")
              + (f"   BRANCH: {branch}" if branch else ""),
              f"SCRATCH: {scratch}   ($SCRATCH in your rules: made for this brief alone, outside the repository, for "

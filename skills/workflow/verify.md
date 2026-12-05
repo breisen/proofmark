@@ -52,7 +52,8 @@ The report shape an agent fills in is in [lean-brief.md](lean-brief.md); a role 
 - Each check is **pass, fail, not run, or blocked**, with the reason. No "should", "probably" or "looks fine"
   about something that could have been run.
 - **The lead checks agents' claims** before combining: `git log --oneline BASE..HEAD` and `git diff --stat` on the
-  reported head must match the report, and `check-weakened` runs on it (`verify_report` does both). For a feature,
+  reported head must match the report, and `check-weakened` runs on it (`verify_report` does both; pass
+  `role="fixer"` for a fixer's report, which answers only the classes its fixes touch). For a feature,
   `test_first` on the reported base and head must give the TEST FIRST line the agent reported.
 - UI reports (when the project sets `ui.paths`) end with an evidence line saying what produced the evidence and what
   wasn't tested, e.g. "Chromium emulation at 375 and 1280 px, the accessibility check, keyboard walk; real touch and

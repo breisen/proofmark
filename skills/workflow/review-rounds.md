@@ -54,8 +54,9 @@ Part of the proofmark workflow ([SKILL.md](SKILL.md)). The prompts for reviewers
 
 ## Each round's action
 
-Every round ends in one action, logged with the round (`metrics_round`'s `action`), and `metrics_round` refuses a
-record that contradicts it:
+Every round ends in one action, logged with the round (`metrics_round`'s `action`). `metrics_round` refuses `stop`
+on a round with gating findings, fixed or not (and, given `findings`, while an unresolved one gates); the other
+actions are yours to get right:
 - `stop`: the round found nothing that gates. A round with gating findings never logs `stop`, even once they are
   fixed: its re-review is the next round, and that round logs `stop` when it finds nothing.
 - `re-review`: the round's gating findings were fixed (give how many with `--fixed`); a scoped re-review follows as
@@ -73,7 +74,8 @@ Without the experiment, the depth rule in step 2 gives the tier: `deep` for the 
 
 **Experiment `review_tiers`**: pick the tier from `review_package`'s risks and deleted guards, and the diff:
 - `none`: the diff changes no behaviour and lists no risk or deleted guard (wording, comments, docs that describe
-  the code as it is). No reviewer; `check-weakened` and the tests still run.
+  the code as it is). No reviewer; `check-weakened` and the tests still run. Still log it, as round 1 with tier
+  `none`, gating 0 and action `stop`, so the change counts under its switches in the experiments comparison.
 - `light`: a Small task (§1) with no risk line. One reviewer on `models(role="pr-review", size="small")`, the classes
   the self-check didn't mark N/A; verify gating findings only.
 - `standard`: anything else without a risk line. The round as in the steps above.
@@ -91,19 +93,23 @@ round.
 
 ## Verify plan
 
-**Experiment `verify_plan`**: once the reviewers have reported, call `verify_plan(findings, repo=...)`. Give each
-finding its `id`, `file`, `line`, `severity` (`gating` or `backlog`, from the reviewer's gates column), `category`
-(see below), `confidence` (`high` for 100, `medium` for 75, `low` for 50), `artifact` (the repro test, script or
-screenshot the reviewer left, if any) and `will_fix` (whether a fixer will act on it this round). Reviewers report a
-class id, not a category, so map it: `category`: `security` when the finding's class is in `review.risk_classes`
-(by default ACC, IN, OUT, NET, ENC), or is CFG; otherwise the class id as it is. Only `security` changes the plan.
-Then:
+**Experiment `verify_plan`**: once the reviewers have reported, call `verify_plan(findings, repo=...,
+salt="<change>#<round>", model=<the reviewers' model, as the models tool gave it>)`. The salt makes each round audit
+a fresh sample (reviewers number findings 1..N every round); the model makes the warm-up and the rejection rate that
+model's own, so a model new to the project is warmed up from scratch. Give each finding its `id`, `file`, `line`,
+`severity` (`gating` or `backlog`, from the reviewer's gates column), `category` (the finding's class id, as the
+reviewer gave it), `confidence` (`high` for 100, `medium` for 75, `low` for 50), `artifact` (the repro test, script or
+screenshot in the reviewer's `repro` column, if any) and `will_fix` (whether a fixer will act on it this round). The
+tool counts a class as security when it is in the project's `review.risk_classes` (by default ACC, IN, OUT, NET,
+ENC) or is CFG; a gating, low-confidence security finding gets a verifier of its own. Then:
 - send each of its `batches` to one verifier (a gating, low-confidence security finding always comes alone);
 - take its `auto_accepted` findings as confirmed on their artifact; confidence alone never accepts one;
 - send each of its `audit_batches` (the `audit` findings, at most 8 each) to one verifier as well, and leave its
   `skipped` backlog findings unverified, filed as the reviewer gave them;
-- when `mode` is `full` (the audited rejection rate is above 10% over at least 10 audited findings), every finding
-  is batched: verify them all.
+- while `warming_up` is true (fewer than 50 findings audited so far, for that model), every backlog finding is in
+  `audit`, not one in five: that is the plan, not a mistake;
+- when `mode` is `full` (the audited rejection rate is above 10% over at least 10 audited findings, or the history
+  couldn't be read: `mode_why` says which), every finding is batched: verify them all.
 
 Without the MCP server there is no `verify_plan`: verify every finding as step 4 says.
 

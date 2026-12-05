@@ -16,13 +16,15 @@ also stores the `[experiments]` switches that were on when it was written. Two t
   action are the round's, as [review-rounds.md](review-rounds.md) gives them: `stop` only on a round that found
   nothing that gates. Add how findings were verified: `--verified <n>`
   (checked by a verifier), `--auto-accepted <n>` (accepted on an artifact, no verifier), `--audited <n>` and
-  `--audit-rejected <n>` (the one-in-five backlog audit, with **Experiment `verify_plan`**). Add who reviewed, as
+  `--audit-rejected <n>` (the backlog audit, with **Experiment `verify_plan`**: every backlog finding until 50 have
+  been audited for the reviewer model, then one in five). Add who reviewed, as
   the `models` tool picked it: `--role pr-review --model opus --effort high`. With the `metrics_round` tool, give
   `findings` with each one's `found_by` (the model or models that reported it, the second opinion included) and the
   per-model counts are worked out. The report's Models section then shows what each model found, and what only it
   found; reorder models.json from that, not from guesses.
   `metrics_round` refuses a record that doesn't add up (more fix-induced or fixed findings than gating ones, a round
-  out of order or repeated, a tier lower than an earlier round's, `stop` with gating findings left unfixed): correct the
+  out of order or repeated, a tier lower than an earlier round's, `stop` on a round with gating findings, even fixed
+  ones): correct the
   numbers, don't work around it.
 - **When a bug turns up in merged code:** `metrics escaped --change <the change it got through, or unknown>
   --found-by owner|dev|review|ci|user --class <id> --issue <n>`.

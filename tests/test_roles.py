@@ -27,7 +27,18 @@ MODELS = ROOT / "skills" / "workflow" / "models.json"
 ROLES = ("implementer", "fixer", "reviewer", "verifier", "check-runner")
 MAX_CHARS = 6000  # about 1,500 tokens: a role agent's whole definition
 MAX_TOOLS = 8  # built-in tools; the proofmark MCP tools are named one by one on top
-MCP_PREFIX = "mcp__plugin_proofmark_proofmark__"  # plugin proofmark, server proofmark (.mcp.json)
+
+
+def _mcp_prefix() -> str:
+    """How Claude Code names a plugin's MCP tools: mcp__plugin_<plugin.json name>_<.mcp.json server key>__. Built from
+    the manifests, so renaming either fails here instead of leaving every role agent's tool list pointing nowhere."""
+    plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["name"]
+    servers = list(json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"])
+    assert len(servers) == 1, f".mcp.json names {len(servers)} servers; the role agents expect one"
+    return f"mcp__plugin_{plugin}_{servers[0]}__"
+
+
+MCP_PREFIX = _mcp_prefix()
 # The proofmark tools each role may call. Never delegate_*, metrics_* or anything that starts an agent.
 ROLE_MCP = {
     "implementer": {"revert_proof", "test_first", "check_weakened", "select_tests", "self_check",
@@ -391,10 +402,14 @@ class ReviewFixes(Fixture):
         self.trusted(CONFIG + '[coverage]\ncommand = "cov run"\n')
         impl = b.render("implementer", "Issue.", self.repo)["brief"]
         self.assertIn("COVERAGE: run check_coverage without update", impl)
-        for role in ("reviewer", "verifier"):
-            with self.subTest(role=role):
-                self.assertIn("COMMANDS: python -m unittest {files} only as TASK's EVIDENCE gives it",
-                              b.render(role, "Review.", self.repo)["brief"])
+        # A fixer has no check_coverage in its tools: its brief doesn't tell it to run one.
+        self.assertNotIn("check_coverage", b.render("fixer", "Fix r1-1.", self.repo)["brief"])
+        self.assertIn("COMMANDS: python -m unittest {files} only as TASK's EVIDENCE gives it",
+                      b.render("reviewer", "Review.", self.repo)["brief"])
+        # A verifier's task has no EVIDENCE: it may run the test command on a repro or a test of its own.
+        ver = b.render("verifier", "Verify findings 1-3.", self.repo)["brief"]
+        self.assertIn("COMMANDS: python -m unittest {files}, to run a finding's repro or a test you write", ver)
+        self.assertNotIn("EVIDENCE", ver)
         runner = b.render("check-runner", "Run.", self.repo)["brief"]
         self.assertRegex(runner, r"at most \d+ long-check parts at a time")
         self.assertIn("coverage.command: cov run", runner)
@@ -416,13 +431,26 @@ class ReviewFixes(Fixture):
         self.assertIn("COMMIT: the one TASK names", b.render("check-runner", "Run.", self.repo)["brief"])
 
     def test_general_agents_are_told_to_load_the_skill(self):
-        out = b.render("reviewer", "Review.", self.repo)["brief"]
-        self.assertIn("load the proofmark workflow skill and follow its lean-brief.md", out)
+        for role, where in (("implementer", "lean-brief.md"), ("fixer", "lean-brief.md"),
+                            ("reviewer", "review-round.md"), ("verifier", "review-round.md"),
+                            ("check-runner", "verify.md")):  # not lean-brief.md, a build template with commits
+            with self.subTest(role=role):
+                out = b.render(role, "Do it.", self.repo)["brief"]
+                self.assertIn(f"load the proofmark workflow skill and follow its {where}", out)
 
     def test_source_checkout_is_labelled(self):
         out = b.render("implementer", "Issue.", self.repo)["brief"]
         self.assertIn(f"SOURCE CHECKOUT: {rc.load(self.repo).root}   (the checkout this brief came from", out)
         self.assertNotIn("REPO:", out)
+
+    def test_every_brief_says_to_pass_repo_to_the_proofmark_tools(self):
+        # Every repository tool needs `repo` (or $PROOFMARK_REPO, which the plugin doesn't set, or which names another
+        # checkout): an agent that leaves it out fails, or checks the wrong tree.
+        for role in b.ROLES:
+            with self.subTest(role=role):
+                out = b.render(role, "Do it.", self.repo)["brief"]
+                self.assertIn("PROOFMARK TOOLS: pass `repo` set to the folder you work in", out)
+        self.assertIn("the detached one you made at COMMIT", b.render("check-runner", "Run.", self.repo)["brief"])
 
     def test_not_a_git_repository_is_said(self):
         plain = self.tmp / "plain"

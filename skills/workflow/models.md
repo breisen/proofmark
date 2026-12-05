@@ -42,7 +42,8 @@ Which role each kind of agent asks for:
 - **A model in `models.ask_first` is never picked** (by default Fable: not unless absolutely necessary, and ask
   first). Where it would help most (closing checks, security re-reviews, design judging) the tool offers it under
   `ask_first`; use it only when the owner approves it for that job. Opus for you, implementation, reviews and
-  verifiers; Sonnet for fixes, rebases and CI; Haiku for wide searches. Nothing that must run a check goes below
+  verifiers (but Sonnet first for `pr-verifier`, on trial with **Experiment `cheap_fix`**); Sonnet for fixes,
+  rebases and CI; Haiku for wide searches. Nothing that must run a check goes below
   medium.
 - **A second opinion** from Antigravity on the `second-opinion` model: when and how is in
   [review-rounds.md](review-rounds.md).

@@ -842,12 +842,17 @@ def _classes(cfg: rc.Config) -> list[str]:
 
 # -------------------------------------------------------------------------------------------------------------- Reports
 
-def verify_report(base: str, report: str, repo: str | None = None) -> dict[str, Any]:
+def verify_report(base: str, report: str, repo: str | None = None, role: str = "") -> dict[str, Any]:
     """Check an agent's report against the repository before combining: HEAD exists and is built on base, COMMITS match
     `git log --oneline base..HEAD`, check-weakened is clean or excused, and the report has the shape the brief asks for:
     STATUS, HEAD, RAN (each pass, fail, not run or blocked with exit=N), REVERT PROOF, SELF-CHECK answering every class
-    the project enables (selfcheck.classes), about 40 lines, and no "should", "probably" or "looks fine". Says what is
-    wrong; whether the work is good stays yours."""
+    the project enables (selfcheck.classes), about 40 lines, and no "should", "probably" or "looks fine". role "fixer":
+    a fixer answers only the classes its fixes touch, so SELF-CHECK needs at least one class, not every one. Says what
+    is wrong; whether the work is good stays yours."""
+    if not isinstance(role, str) or role.strip().lower() not in ("", "implementer", "fixer"):
+        raise ToolError("role is implementer (the default: every class answered) or fixer (the classes its fixes "
+                        "touch)")
+    partial = role.strip().lower() == "fixer"
     r = resolve_repo(repo)
     b = _commit(r, base)
     classes = _classes(_cfg(r))
@@ -908,7 +913,10 @@ def verify_report(base: str, report: str, repo: str | None = None) -> dict[str, 
     sc = text.split("SELF-CHECK:", 1)[1] if "SELF-CHECK:" in text else text
     sc_head = sc.split("DEVIATIONS:")[0]
     missing = [c for c in classes if not re.search(rf"\b{c}\b", sc_head)]
-    if missing:
+    if partial:
+        if classes and len(missing) == len(classes):
+            problems.append("SELF-CHECK answers no class: a fixer answers the classes its fixes touch")
+    elif missing:
         problems.append(f"SELF-CHECK doesn't answer: {', '.join(missing)}")
     for c in classes:
         m = re.search(rf"\b{c}\b\s*[:=]?\s*(CLEAR\s+\S+|FIXED|N/A\s*\(|FOUND)", sc_head)
@@ -962,30 +970,47 @@ def _scoped(out: dict[str, Any], cfg: rc.Config | None) -> dict[str, Any]:
     return out
 
 
+def _change_rounds(log: list[Any], change: Any, project: str | None) -> list[dict[str, Any]]:
+    """The change's round records with a whole-number round, in this project (or naming none), from its latest
+    stretch of activity (rc.last_stretch): a branch name reused more than GAP_DAYS later starts again. metrics_next
+    and status_digest both read the change through this, as the metrics script's round check does."""
+    rounds = [x for x in log if isinstance(x, dict) and x.get("kind") == "round" and str(x.get("change")) == str(change)
+              and (not project or x.get("project") in (None, "", project))
+              and isinstance(x.get("round"), int) and not isinstance(x.get("round"), bool)]
+    return rc.last_stretch(rounds)
+
+
 def metrics_next(change: str, repo: str | None = None) -> dict[str, Any]:
     """What the workflow's §6 says to do next for a change, from the logged rounds: stop when a round found nothing
     gating, a remove-surface pass from review.remove_surface_round (default 3), tell the owner when round
     review.tell_owner_round (default 5) still gates, and a class failing two rounds in a row means a new approach and a
     test for it. `repo` (or $PROOFMARK_REPO) picks the project whose settings and logged rounds count; without one, every
-    project's rounds for this change id count, and the result says so."""
+    project's rounds for this change id count, and the result says so. Only the change's latest stretch counts:
+    records more than a week apart belong to an earlier change that used the same name, as metrics_round has it."""
     r = _optional_repo(repo)
     cfg = _cfg(r) if r else None
     remove_at, tell_at, max_rounds = _round_limits(cfg)
     project = cfg.get("project.name") if cfg else None
-    rounds = sorted([x for x in _read_log() if x.get("kind") == "round" and str(x.get("change")) == str(change)
-                     and (not project or x.get("project") in (None, "", project))],
-                    key=lambda x: (x["round"], x.get("at", "")))
+    rounds = sorted(_change_rounds(_read_log(), change, project), key=lambda x: (x["round"], x.get("at", "")))
     rules: list[str] = []
     if not rounds:
         rules.append("No round logged for this change. Round 1 covers every class in §3; depth follows risk (§6 step 2).")
         return _scoped(_noted({"change": str(change), "rounds": [], "next": rules}, cfg), cfg)
     last = rounds[-1]
     n, g = last["round"], last.get("gating", 0)
+    fixed = last.get("fixed") if isinstance(last.get("fixed"), int) else 0
     if g == 0:
         rules.append(f"Stop: round {n} found nothing that gates (§6 step 8). Land it (§5).")
     else:
-        rules.append(f"Round {n} left {g} gating finding(s): fix with one agent given the whole list, then one scoped "
-                     f"re-review as round {n + 1} (§6 step 6).")
+        if fixed >= g:
+            rules.append(f"Round {n}'s {g} gating finding(s) are fixed and checked: run one scoped re-review as round "
+                         f"{n + 1}, each fix checked and the code it added attacked (§6 step 6).")
+        elif last.get("action") == "re-review":
+            rules.append(f"Round {n} logged re-review with {fixed} of {g} gating finding(s) fixed: finish and check "
+                         f"the fixes, then run one scoped re-review as round {n + 1} (§6 step 6).")
+        else:
+            rules.append(f"Round {n} left {g} gating finding(s): fix with one agent given the whole list, then one "
+                         f"scoped re-review as round {n + 1} (§6 step 6).")
         if n >= tell_at:
             rules.append(f"Round {tell_at} or later still gates: tell the owner before going on (§6 step 8).")
         elif n >= remove_at:
@@ -1011,7 +1036,8 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
                   verified: int | None = None,
                   auto_accepted: int | None = None, audited: int | None = None, audit_rejected: int | None = None,
                   repo: str | None = None) -> dict[str, Any]:
-    """Log one review round after its findings are sorted (§6 step 5), then say what §6 asks for next. `repo` (or
+    """Log one review round once its fixes are checked (§6 step 6), or after sorting when nothing gates (§6 step 5),
+    then say what §6 asks for next. `repo` (or
     $PROOFMARK_REPO) is the project the round belongs to: its name goes in the record. Give the counts, or
     give `findings` and the counts are derived: each finding has `verdict` (confirmed, rejected or unresolved), `gates`
     (bool), `class` (ACC … TEST), `fix_induced` (bool: in code the previous round's fixes added), `test_added` (bool)
@@ -1020,8 +1046,7 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
     shows, per model, what its rounds found and how many findings only it found, so models.json can follow results.
 
     tier is the round's review tier (none, light, standard, deep) and action what comes next (stop, re-review,
-    escalate, tell-owner). fixed counts the gating findings fixed and checked (needed for action stop while any
-    gate). verified counts findings a verifier judged, auto_accepted those accepted on a recorded artifact with no
+    escalate, tell-owner). fixed counts the gating findings fixed and checked (with action re-review). verified counts findings a verifier judged, auto_accepted those accepted on a recorded artifact with no
     verifier, audited and audit_rejected the backlog audit sample and how many of it the verifier rejected. With
     `findings`, each may also carry `fixed`, `verified`, `auto_accepted` and `audited` (bools); when any finding
     carries one of these keys, that count is taken from the findings and the argument of the same name is ignored,
@@ -1029,8 +1054,9 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
     fix_induced counts gating findings only. The record is refused when it can't be right: fix_induced or fixed above
     gating, audit_rejected above audited, a round not after the rounds logged for the change in its last stretch of
     activity (records more than a week apart are a new change, as in the report's --by change), a tier below an
-    earlier round's in that stretch, or action stop with gating findings unfixed: confirmed gating findings above
-    fixed, or, with `findings`, any unresolved finding that gates (it may be a real bug nobody checked). Every record
+    earlier round's in that stretch, or action stop on a round with gating findings, even fixed ones (its re-review
+    is the next round, which logs stop when it finds nothing), or, with `findings`, any unresolved finding that gates
+    (it may be a real bug nobody checked). Every record
     stores the project's [experiments] switches."""
     by_model = None
     if findings is not None:
@@ -1100,11 +1126,13 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
     return {"logged": res["stdout"].strip(), "log": metrics_log_path(), "next": metrics_next(change, repo)["next"]}
 
 
-def audit_rejection_rate(repo: str | None = None) -> dict[str, Any]:
+def audit_rejection_rate(repo: str | None = None, model: str = "") -> dict[str, Any]:
     """The backlog audit's record so far, from the metrics log's rounds: {audited, rejected, rate}. rate is rejected /
     audited, None before anything was audited. `repo` (or $PROOFMARK_REPO) limits it to that project's rounds (and
-    those that name no project); without one, every project's count. It never raises for a bad log line or
-    repository: it returns no history and says why in `note`."""
+    those that name no project); without one, every project's count. `model` limits it to the rounds logged with that
+    reviewer model (the record's `model`, in any case). It never raises for a bad log line or repository: it returns
+    no history and says why in `note`, which a reader must treat as "couldn't read", not as nothing audited."""
+    want = (model or "").strip().lower()
     try:
         r = _optional_repo(repo)
         project = _cfg(r).get("project.name") if r else None
@@ -1116,6 +1144,8 @@ def audit_rejection_rate(repo: str | None = None) -> dict[str, Any]:
         if not isinstance(x, dict) or x.get("kind") != "round":
             continue
         if project and x.get("project") not in (None, "", project):
+            continue
+        if want and str(x.get("model") or "").strip().lower() != want:
             continue
         a, j = x.get("audited"), x.get("audit_rejected")
         audited += a if isinstance(a, int) and not isinstance(a, bool) and a > 0 else 0

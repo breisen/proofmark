@@ -6,8 +6,10 @@ verify_plan sends to verifiers only the findings whose verdict changes a decisio
 without a verifier; confidence alone never accepts one. One backlog finding in five is audited, picked by a hash of
 the finding (its id, file and line, salted with the change and round), and when the audited rejection rate passes 10%
 over at least 10 audited findings, every finding is verified again (the audit sample is still named, so its verdicts
-keep the rate current). Until 50 findings have been audited, no backlog finding is skipped: every one is audited. A
-gating, low-confidence security finding always gets a verifier of its own.
+keep the rate current). Until 50 findings have been audited (for the reviewer model named, when one is), no backlog
+finding is skipped: every one is audited. A history that can't be read verifies every finding. A gating,
+low-confidence security finding (a class in the project's review.risk_classes, or CFG) always gets a verifier of its
+own.
 """
 from __future__ import annotations
 
@@ -32,7 +34,8 @@ FULL_MIN_AUDITED = 10  # ... over at least this many audited findings turns veri
 WARMUP_AUDITED = 50  # skipping backlog verification waits until this many findings have been audited
 SEVERITIES = ("gating", "backlog")
 CONFIDENCES = ("high", "medium", "low")
-# categories that count as security: the word itself, and the workflow's security classes (SKILL.md §3)
+# categories that count as security with the default review.risk_classes: the word itself, and the workflow's security
+# classes (self-check.md). verify_plan reads the project's review.risk_classes (plus CFG) through _security_categories.
 SECURITY_CATEGORIES = ("security", "sec", "acc", "enc", "in", "out", "net", "cfg")
 DIGEST_MAX_CHARS = 2000  # about 500 tokens
 DIGEST_WORKTREES = 6
@@ -113,24 +116,45 @@ def _counts(h: Any, what: str) -> dict[str, int]:
     return {"audited": audited, "rejected": rejected}
 
 
-def _history(repo: str | None, given: Any) -> tuple[dict[str, Any] | None, str]:
-    """The audit history ({audited, rejected}) and where it came from: `given`, else the metrics log's
-    audit_rejection_rate when that helper exists. None when there is none, or when the helper fails or answers
-    nonsense (the reason is in the second value)."""
+def _history(repo: str | None, given: Any, model: str = "") -> tuple[dict[str, Any] | None, str, bool]:
+    """The audit history ({audited, rejected}), where it came from, and whether reading it failed: `given`, else the
+    metrics log's audit_rejection_rate when that helper exists (for `model`'s rounds alone when one is named). None
+    when there is none; failed is True when the helper raised, answered nonsense or noted that it couldn't read the
+    log or the repository (the reason is in the second value)."""
     if given is not None:
-        return _counts(given, "audit_history"), "audit_history argument"
+        return _counts(given, "audit_history"), "audit_history argument", False
     try:
         from .tools import audit_rejection_rate  # lane M's helper; older servers don't have it
     except (ImportError, AttributeError):
-        return None, "no audit history: the metrics log can't report audits yet"
+        return None, "no audit history: the metrics log can't report audits yet", False
     try:
-        h = audit_rejection_rate(repo)
+        h = audit_rejection_rate(repo, model=model) if model else audit_rejection_rate(repo)
     except Exception as e:  # noqa: BLE001 -- any failure reading the log means no history, never a failed plan
-        return None, f"no audit history: {type(e).__name__ + ': ' if not isinstance(e, ToolError) else ''}{e}"[:300]
+        why = f"{type(e).__name__ + ': ' if not isinstance(e, ToolError) else ''}{e}"
+        return None, f"the audit history couldn't be read: {why}"[:300], True
+    if isinstance(h, dict) and h.get("note"):  # the helper's own way of saying it couldn't read the log
+        return None, f"the audit history couldn't be read: {h['note']}"[:300], True
     try:
-        return _counts(h, "the metrics log's audit history"), "metrics log"
+        return _counts(h, "the metrics log's audit history"), (f"metrics log, {model}'s rounds" if model
+                                                               else "metrics log, every reviewer model's rounds"), False
     except ToolError as e:
-        return None, f"no audit history: {e}"
+        return None, f"the audit history couldn't be read: {e}"[:300], True
+
+
+def _security_categories(repo: str | None) -> tuple[set[str], str]:
+    """The categories that count as security, and where they came from: "security", "sec", CFG and the project's
+    review.risk_classes (the default risk_classes without a repository, or when it can't be read)."""
+    risk = rc.DEFAULTS["review"]["risk_classes"]
+    source = "the default review.risk_classes"
+    try:
+        r = t._optional_repo(repo)
+        if r is not None:
+            got = rc.load(r).get("review.risk_classes")
+            if isinstance(got, list):
+                risk, source = got, "the project's review.risk_classes"
+    except Exception:  # noqa: BLE001 -- a repository that can't be read keeps the defaults; _history reports it
+        pass
+    return {"security", "sec", "cfg"} | {str(c).strip().lower() for c in risk}, source
 
 
 def _pack(ids_by_file: dict[str, list[str]]) -> list[list[str]]:
@@ -154,32 +178,45 @@ def _pack(ids_by_file: dict[str, list[str]]) -> list[list[str]]:
 
 
 def verify_plan(findings: list[dict[str, Any]], repo: str | None = None,
-                audit_history: dict[str, int] | None = None, salt: str | None = None) -> dict[str, Any]:
+                audit_history: dict[str, int] | None = None, salt: str | None = None,
+                model: str | None = None) -> dict[str, Any]:
     """Which review findings to send to verifiers. Each finding: id, file, line (optional), severity (gating or
-    backlog), category (optional: "security", or one of the workflow's classes; security is "security", "sec", or
-    the classes ACC, ENC, IN, OUT, NET and CFG, in any case), confidence (high, medium or low; optional), artifact
-    (optional: a repro test, a script or a screenshot path that shows it), will_fix (true when a fixer will act on it).
+    backlog), category (optional: "security", or the finding's class id as the reviewer gave it; security is
+    "security", "sec", CFG, or a class in the project's review.risk_classes (default ACC, IN, OUT, NET, ENC), in any
+    case), confidence (high, medium or low; optional), artifact (optional: a repro test, a script or a screenshot path
+    that shows it), will_fix (true when a fixer will act on it).
     salt: the change and round, e.g. "feature/x#3", so each round audits a fresh sample even though reviewers reuse
     ids 1..N; without it the sample still varies by file and line.
+    model: the reviewer model whose findings these are (the models tool's pick, e.g. "opus"): the warm-up and the
+    rejection rate then count only the rounds logged with that model, so a model new to the project is warmed up on
+    its own. Without it, every model's audits count together.
     Returns batches (lists of ids, one verifier each, at most 8, a file's findings together; small files share a
     batch), auto_accepted (ids with an artifact, no verifier needed; confidence alone never accepts), audit (backlog
     findings to verify and count as audited: one in five, picked by a hash of the finding, or every backlog finding
     while fewer than 50 have been audited), skipped (backlog ids not audited) and why per id.
     mode is "full" (every finding verified; the one-in-five audit sample is still named in `audit`, so the rate keeps
     moving) when the audited rejection rate is above 10% over at least 10 audited findings, from audit_history
-    ({audited, rejected}) or else the metrics log of `repo` (or $PROOFMARK_REPO). warming_up is true while fewer than
-    50 findings have been audited (no history counts as none): no backlog finding is skipped then.
+    ({audited, rejected}) or else the metrics log of `repo` (or $PROOFMARK_REPO). When the log's history can't be read
+    (a line that isn't JSON, a bad repository), mode is "full" too: a plan never skips verification on a history it
+    couldn't read. history_source says where the history came from, or why there is none. warming_up is true while
+    fewer than 50 findings have been audited (no history counts as none): no backlog finding is skipped then.
     A gating, low-confidence security finding is always verified, in a batch of its own."""
     fs = _check_findings(findings)
     if salt is not None and not isinstance(salt, str):
         raise ToolError("salt is a string: the change and round, e.g. \"feature/x#3\"")
     salt = (salt or "").strip()
-    hist, source = _history(repo, audit_history)
+    if model is not None and not isinstance(model, str):
+        raise ToolError("model is the reviewer model's name, e.g. \"opus\"")
+    model = (model or "").strip()
+    hist, source, failed = _history(repo, audit_history, model)
+    security, _ = _security_categories(repo)
     rate = (hist["rejected"] / hist["audited"]) if hist and hist["audited"] else None
-    full = bool(hist and hist["audited"] >= FULL_MIN_AUDITED and rate is not None and rate > FULL_RATE)
+    full = failed or bool(hist and hist["audited"] >= FULL_MIN_AUDITED and rate is not None and rate > FULL_RATE)
     audited = hist["audited"] if hist else 0
     warming = audited < WARMUP_AUDITED
-    if full:
+    if failed:
+        mode_why = f"full: {source}, so every finding is verified"
+    elif full:
         mode_why = (f"full: {hist['rejected']} of {hist['audited']} audited findings were rejected "
                     f"({rate:.0%}, above {FULL_RATE:.0%}), so every finding is verified; the audit sample is "
                     "still named so its verdicts bring the rate up to date")
@@ -202,7 +239,7 @@ def verify_plan(findings: list[dict[str, Any]], repo: str | None = None,
         fid, group = f["id"], f["group"]
         backlog_only = f["severity"] == "backlog" and not f["will_fix"]
         picked = backlog_only and audit_pick(fid, f["file"], f["line"], salt)
-        if f["severity"] == "gating" and f["category"] in SECURITY_CATEGORIES and f["confidence"] == "low":
+        if f["severity"] == "gating" and f["category"] in security and f["confidence"] == "low":
             alone.append(fid)
             why[fid] = "gating, low-confidence security finding: always its own verifier"
         elif full and picked:
@@ -240,6 +277,7 @@ def verify_plan(findings: list[dict[str, Any]], repo: str | None = None,
         "mode_why": mode_why,
         "warming_up": warming,
         "audit_history": hist,
+        "history_source": source,
         "batches": batches,
         "auto_accepted": auto,
         "audit": audit,
@@ -247,8 +285,8 @@ def verify_plan(findings: list[dict[str, Any]], repo: str | None = None,
         "skipped": skipped,
         "why": why,
         "verifiers": len(batches) + len(audit_batches),
-        "next": ("Send each batch, and each audit batch, to one verifier (the models tool's pr-verifier or "
-                 "closing-verifier role). Log the round with metrics_round, counting the findings in `audit` as "
+        "next": ("Send each batch, and each audit batch, to one verifier (the models tool's closing-verifier role, "
+                 "or pr-verifier with experiments.cheap_fix on). Log the round with metrics_round, counting the findings in `audit` as "
                  "audited (in full mode too) and how many of them the verifier rejected, so the next plan knows the "
                  "rejection rate."),
     }
@@ -310,9 +348,12 @@ def _running_jobs(ours: set[str]) -> list[dict[str, Any]]:
     if not root.is_dir():
         return []
     out = []
-    for jd in sorted((p for p in root.iterdir() if p.is_dir() and d.JOB_ID.fullmatch(p.name)), reverse=True)[:50]:
-        if (jd / "result.json").exists() or (jd / "cancelled.json").exists():
-            continue
+    unfinished = (p for p in sorted((p for p in root.iterdir() if p.is_dir() and d.JOB_ID.fullmatch(p.name)),
+                                    reverse=True)
+                  if not (p / "result.json").exists() and not (p / "cancelled.json").exists())
+    # Finished jobs are dropped before the cap, so a long job started before many short ones is still seen; the cap
+    # only bounds how many unfinished folders are read.
+    for jd in [p for _, p in zip(range(200), unfinished)]:
         meta = d.read_json(jd / "job.json") or {}
         where = meta.get("repo")
         if isinstance(where, str) and where and _same_path(where) not in ours:
@@ -326,17 +367,19 @@ def _running_jobs(ours: set[str]) -> list[dict[str, Any]]:
 
 
 def _last_round(change: str, project: str | None) -> tuple[dict[str, Any] | None, str | None]:
-    """The change's last logged round (highest round number, then latest `at`), and a problem with the log if any.
-    A record whose round isn't a whole number is left out and counted in the problem."""
+    """The change's last logged round (highest round number, then latest `at`) in its latest stretch of activity (as
+    metrics_next and metrics_round read it: a branch name reused more than a week later starts again), and a problem
+    with the log if any. A record whose round isn't a whole number is left out and counted in the problem."""
     try:
         log = t._read_log()
     except (ToolError, OSError, ValueError) as e:
         return None, str(e)
     rounds = [x for x in log if isinstance(x, dict) and x.get("kind") == "round" and str(x.get("change")) == change
               and (not project or x.get("project") in (None, "", project))]
-    good = [x for x in rounds if isinstance(x.get("round"), int) and not isinstance(x.get("round"), bool)]
-    problem = (f"{len(rounds) - len(good)} round record(s) for {change} have no whole-number round and were left out"
-               if len(good) < len(rounds) else None)
+    whole = [x for x in rounds if isinstance(x.get("round"), int) and not isinstance(x.get("round"), bool)]
+    problem = (f"{len(rounds) - len(whole)} round record(s) for {change} have no whole-number round and were left out"
+               if len(whole) < len(rounds) else None)
+    good = t._change_rounds(log, change, project)
     if not good:
         return None, problem
     last = max(good, key=lambda x: (x["round"], str(x.get("at") or "")))

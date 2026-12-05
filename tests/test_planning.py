@@ -206,24 +206,80 @@ class VerifyPlan(unittest.TestCase):
         helper.assert_called_once_with(None)
         self.assertEqual(r["mode"], "full")
         self.assertEqual(r["audit_history"], {"audited": 12, "rejected": 3})
-        # a helper that answers nonsense or fails any way at all means no history, never a failed plan
+        # a helper that answers nonsense or fails any way at all means no history, never a failed plan, and since the
+        # history couldn't be read, nothing is skipped on it: every finding is verified
         for answer in ({"audited": 10, "rejected": 15}, {"audited": -1, "rejected": 0}, {"audited": "x"}, ["no"]):
             with mock.patch.object(t, "audit_rejection_rate", create=True, return_value=answer):
                 r = p.verify_plan(fs)
             self.assertIsNone(r["audit_history"], answer)
-            self.assertEqual(r["mode"], "targeted", answer)
+            self.assertEqual(r["mode"], "full", answer)
         for err in (PermissionError("denied"), KeyError("audited"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")):
             with mock.patch.object(t, "audit_rejection_rate", create=True, side_effect=err):
                 r = p.verify_plan(fs)
             self.assertIsNone(r["audit_history"], err)
             self.assertIn(type(err).__name__, r["mode_why"])
+            self.assertEqual(r["mode"], "full", err)
+
+    def test_a_log_the_helper_couldnt_read_is_not_a_clean_log(self):
+        # audit_rejection_rate answers a bad line with zero counts and a note: that is "couldn't read", not
+        # "nothing audited", and must not turn full mode off.
+        tmp = Path(tempfile.mkdtemp(prefix="plan-log-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        log = tmp / "metrics.jsonl"
+        log.write_text(json.dumps({"kind": "round", "change": "c", "round": 1, "gating": 0, "other": 0,
+                                   "audited": 50, "audit_rejected": 25}) + "\n" + '{"kind": "rou\n',
+                       encoding="utf-8")
+        with mock.patch.dict(os.environ, {"PROOFMARK_METRICS_LOG": str(log), "PROOFMARK_REPO": ""}):
+            self.assertIn("note", t.audit_rejection_rate())
+            r = p.verify_plan([finding("g1", severity="gating", artifact="t.py")])
+        self.assertEqual(r["mode"], "full")
+        self.assertEqual(r["auto_accepted"], [])
+        self.assertEqual(r["batches"], [["g1"]])
+        self.assertIn("isn't JSON", r["mode_why"])
+        self.assertIn("isn't JSON", r["history_source"])
+
+    def test_the_warm_up_and_rate_can_count_one_reviewer_model(self):
+        tmp = Path(tempfile.mkdtemp(prefix="plan-model-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        log = tmp / "metrics.jsonl"
+        log.write_text(json.dumps({"kind": "round", "change": "c", "round": 1, "gating": 0, "other": 0,
+                                   "model": "opus", "audited": 60, "audit_rejected": 0}) + "\n", encoding="utf-8")
+        picked, not_picked = ids(bool, 1), ids(lambda a: not a, 3)
+        fs = [finding(x) for x in picked + not_picked]
+        with mock.patch.dict(os.environ, {"PROOFMARK_METRICS_LOG": str(log), "PROOFMARK_REPO": ""}):
+            seasoned = p.verify_plan(fs, model="Opus")
+            new = p.verify_plan(fs, model="sonnet")
+            together = p.verify_plan(fs)
+        self.assertFalse(seasoned["warming_up"])
+        self.assertEqual(seasoned["skipped"], not_picked)
+        # a model with no audits of its own is warmed up, whatever other models have behind them
+        self.assertTrue(new["warming_up"])
+        self.assertEqual(new["skipped"], [])
+        self.assertIn("sonnet", new["history_source"])
+        self.assertFalse(together["warming_up"])
+        with self.assertRaises(ToolError):
+            p.verify_plan(fs, model=3)
+
+    def test_security_follows_the_projects_risk_classes(self):
+        tmp = Path(tempfile.mkdtemp(prefix="plan-risk-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        git(tmp, "init", "-q")
+        (tmp / ".proofmark.toml").write_text('[review]\nrisk_classes = ["ACC", "DATA"]\n', encoding="utf-8")
+        rc.clear_cache()
+        net = finding("n", severity="gating", category="NET", confidence="low", artifact="r.sh")
+        data = finding("d", severity="gating", category="DATA", confidence="low", artifact="r.sh")
+        cfg = finding("c", severity="gating", category="CFG", confidence="low", artifact="r.sh")
+        r = p.verify_plan([net, data, cfg], repo=str(tmp), audit_history=SEASONED)
+        self.assertEqual(r["auto_accepted"], ["n"])  # NET isn't one of this project's risk classes
+        self.assertEqual(r["batches"], [["d"], ["c"]])  # DATA is; CFG always counts
 
     def test_no_metrics_helper_means_no_history(self):
         fs = [finding("g1", severity="gating", artifact="t.py")]
         with mock.patch.object(t, "audit_rejection_rate", create=True, side_effect=ToolError("log.jsonl:3 isn't JSON")):
             r = p.verify_plan(fs)
-        self.assertEqual(r["mode"], "targeted")
+        self.assertEqual(r["mode"], "full")  # a log that can't be read verifies everything
         self.assertIn("isn't JSON", r["mode_why"])
+        self.assertEqual(r["auto_accepted"], [])
         saved = getattr(t, "audit_rejection_rate", None)
         if saved is not None:
             delattr(t, "audit_rejection_rate")
@@ -404,6 +460,37 @@ class StatusDigest(unittest.TestCase):
         s = p.status_digest(str(self.repo))
         self.assertEqual((s["last_round"]["round"], s["last_round"]["gating"]), (3, 1))
         self.assertIn("2 round record(s)", s["metrics_problem"])
+
+    def test_a_branch_name_reused_later_starts_again(self):
+        # March's rounds 1-5 belong to an earlier change of the same name: metrics_round accepts a new round 1 for
+        # it, and the digest and metrics_next must describe the new change, not March's round 5.
+        old = [{"change": "feature/x", "round": n, "gating": 2, "classes": ["IN"], "at": f"2026-03-0{n}T00:00:00+00:00"}
+               for n in range(1, 6)]
+        self.write_log(*old, {"change": "feature/x", "round": 1, "gating": 0, "tier": "standard", "action": "stop",
+                              "at": "2026-12-04T00:00:00+00:00"})
+        s = p.status_digest(str(self.repo))
+        self.assertEqual((s["last_round"]["round"], s["last_round"]["gating"]), (1, 0))
+        nxt = t.metrics_next("feature/x")
+        self.assertEqual([r["round"] for r in nxt["rounds"]], [1])
+        self.assertTrue(nxt["next"][0].startswith("Stop: round 1"), nxt["next"])
+        self.assertFalse(any("owner" in x or "Class" in x for x in nxt["next"]), nxt["next"])
+        # Read later than a week after, the latest stretch still counts from its own last record.
+        self.write_log(*old)
+        self.assertEqual(p.status_digest(str(self.repo))["last_round"]["round"], 5)
+
+    def test_a_running_job_behind_fifty_finished_ones_is_seen(self):
+        jobs = self.tmp / "jobs"
+        long = jobs / "20261201-090000-abcdef"
+        long.mkdir(parents=True)
+        d.write_json(long / "job.json", {"branch": "agy/long", "repo": str(self.repo)})
+        d.write_json(long / "runner.pid", d.ident(os.getpid()))
+        for i in range(60):
+            jd = jobs / f"20261205-1{i // 60:01d}{i % 60:02d}00-abcdef"
+            jd.mkdir()
+            d.write_json(jd / "job.json", {"branch": f"agy/short-{i}", "repo": str(self.repo)})
+            d.write_json(jd / "result.json", {"exit": 0})
+        s = p.status_digest(str(self.repo))
+        self.assertEqual([j["branch"] for j in s["running_jobs"]], ["agy/long"])
 
     def test_origin_branch_counts_without_an_upstream(self):
         git(self.repo, "checkout", "-q", "-b", "feature/y")

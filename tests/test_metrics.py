@@ -619,7 +619,9 @@ class Efficiency(unittest.TestCase):
             (("claude/r", 1, 1, "--fix-induced", "7"), "fix_induced (7) is above gating (1)"),
             (("claude/r", 1, 1, "--fixed", "2"), "fixed (2) is above gating (1)"),
             (("claude/r", 1, 0, "--audited", "2", "--audit-rejected", "3"), "audit_rejected (3) is above audited"),
-            (("claude/r", 1, 2, "--action", "stop", "--fixed", "1"), "1 gating finding(s) unfixed"),
+            (("claude/r", 1, 2, "--action", "stop", "--fixed", "1"), "action stop on a round with 2 gating"),
+            # Even fixed, a round's gating findings get a scoped re-review as the next round before anything stops.
+            (("claude/r", 1, 2, "--action", "stop", "--fixed", "2"), "action stop on a round with 2 gating"),
             (("claude/r", 1, 0, "--tier", "huge"), "invalid choice"),
             (("claude/r", 1, 0, "--action", "pause"), "invalid choice"),
         ]
@@ -628,10 +630,11 @@ class Efficiency(unittest.TestCase):
             self.assertNotEqual(p.returncode, 0, args)
             self.assertIn(why, p.stderr, args)
         self.assertEqual(self.records(), [])  # nothing written
-        # Good records: a stop once every gating finding is fixed; a skipped round number; a tier that goes up.
-        self.assertEqual(self.round("claude/r", 1, 2, "--tier", "light", "--action", "re-review").returncode, 0)
-        self.assertEqual(self.round("claude/r", 3, 1, "--tier", "deep", "--fixed", "1", "--action", "stop").returncode,
-                         0)
+        # Good records: a re-review once the gating findings are fixed; a skipped round number; a tier that goes up;
+        # a stop on a round that found nothing that gates.
+        self.assertEqual(self.round("claude/r", 1, 2, "--tier", "light", "--fixed", "2", "--action",
+                                    "re-review").returncode, 0)
+        self.assertEqual(self.round("claude/r", 3, 0, "--tier", "deep", "--action", "stop").returncode, 0)
         for args, why in (((3, 0), "round 3 isn't after round 3"), ((2, 0), "round 2 isn't after round 3"),
                           ((4, 0, "--tier", "standard"), "tier standard is below deep")):
             p = self.round("claude/r", *args)
@@ -766,7 +769,8 @@ class Efficiency(unittest.TestCase):
         self.assertEqual(r["models_table"], "roles.json")
         self.assertEqual(r["by_role"]["fix"]["drift"], 2)
         self.assertEqual(r["by_role"]["pr-verifier"]["drift"], 0)
-        self.assertNotIn("pr-review", r["by_role"])  # not in this table: its agent's role can't be told
+        # pr-review isn't in this table: it is borrowed from the bundled one, as the models tool does
+        self.assertEqual(r["by_role"]["pr-review"]["agents"], 1)
         (self.repo / "roles.json").write_text("{", encoding="utf-8")
         r = self.drift()
         self.assertTrue(any("can't read the models table" in n for n in r["notes"]), r["notes"])
@@ -788,13 +792,19 @@ class Efficiency(unittest.TestCase):
                 {"verdict": "rejected", "gates": False, "audited": True, "verified": True},
                 {"verdict": "confirmed", "gates": False, "audited": True, "verified": True},
             ]
-            r = t.metrics_round(change="claude/m", round=1, findings=findings, tier="standard", action="stop")
+            with self.assertRaises(t.ToolError) as cm:  # a round with gating findings never stops, fixed or not
+                t.metrics_round(change="claude/m", round=1, findings=findings, tier="standard", action="stop")
+            self.assertIn("action stop on a round with 1 gating", str(cm.exception))
+            r = t.metrics_round(change="claude/m", round=1, findings=findings, tier="standard", action="re-review")
             rec = json.loads(r["logged"].split(": ", 1)[1])
             self.assertEqual((rec["gating"], rec["fix_induced"], rec["fixed"]), (1, 1, 1))  # gating ones only
             self.assertEqual((rec["verified"], rec["auto_accepted"], rec["audited"], rec["audit_rejected"]),
                              (3, 1, 2, 1))
-            self.assertEqual((rec["tier"], rec["action"]), ("standard", "stop"))
+            self.assertEqual((rec["tier"], rec["action"]), ("standard", "re-review"))
             self.assertEqual(t.metrics_next("claude/m")["rounds"][0]["tier"], "standard")
+            # Its fixes are checked: next is the scoped re-review, not "fix with one agent".
+            self.assertTrue(r["next"][0].startswith("Round 1's 1 gating finding(s) are fixed and checked: run one "
+                                                    "scoped re-review as round 2"), r["next"])
             with self.assertRaises(t.ToolError) as cm:
                 t.metrics_round(change="claude/m", round=2, gating=1, other=0, fix_induced=2)
             self.assertIn("fix_induced (2) is above gating (1)", str(cm.exception))
@@ -829,13 +839,16 @@ class Efficiency(unittest.TestCase):
     def test_an_explicit_fixed_stands_when_findings_dont_say(self):
         t = self.tools()
         r = t.metrics_round(change="c1", round=1, findings=[{"verdict": "confirmed", "gates": True}], fixed=1,
-                            action="stop")
+                            action="re-review")
         self.assertEqual(json.loads(r["logged"].split(": ", 1)[1])["fixed"], 1)
         # When a finding says, the findings decide.
-        with self.assertRaises(t.ToolError) as cm:
-            t.metrics_round(change="c2", round=1, fixed=1, action="stop",
+        r = t.metrics_round(change="c2", round=1, fixed=1, action="re-review",
                             findings=[{"verdict": "confirmed", "gates": True, "fixed": False}])
-        self.assertIn("1 gating finding(s) unfixed", str(cm.exception))
+        self.assertEqual(json.loads(r["logged"].split(": ", 1)[1])["fixed"], 0)
+        self.assertTrue(r["next"][0].startswith("Round 1 logged re-review with 0 of 1 gating finding(s) fixed"),
+                        r["next"])
+        r = t.metrics_round(change="c3", round=1, gating=2, other=0, fixed=1)  # no action, one of two fixed
+        self.assertTrue(r["next"][0].startswith("Round 1 left 2 gating finding(s): fix with one agent"), r["next"])
 
     def test_stop_is_refused_while_an_unresolved_finding_gates(self):
         t = self.tools()
@@ -952,6 +965,28 @@ class Efficiency(unittest.TestCase):
         self.assertEqual(r["by_role"]["closing-verifier"]["told_by"], {"workflow phase": 1})
         self.assertNotIn("pr-review", r["by_role"])
         self.assertIn("role told by", self.metrics("drift").stdout)
+
+    def test_drift_judges_a_verifier_against_the_verifier_role_its_run_fits(self):
+        # verify_plan's batches run on pr-verifier (sonnet high first); a proofmark:verifier on it is that role's first
+        # choice, not closing-verifier's second.
+        self.agent("p1", {"agentType": "proofmark:verifier", "description": "Verify batch 1",
+                          "model": "claude-sonnet-5-5"}, model="claude-sonnet-5-5", effort="high")
+        self.agent("p2", {"agentType": "workflow-subagent", "description": "verify: finding 4", "workflowPhase": "Verify",
+                          "model": "claude-sonnet-5-5"}, model="claude-sonnet-5-5", effort="high")
+        self.agent("c1", {"agentType": "proofmark:verifier", "description": "Verify closing-check findings",
+                          "model": "claude-opus-5-5"}, effort="high")
+        # Named a closing check, on sonnet high: closing-verifier's second choice, not moved to pr-verifier.
+        self.agent("c2", {"agentType": "proofmark:verifier", "description": "Verify the closing check's batch 2",
+                          "model": "claude-sonnet-5-5"}, model="claude-sonnet-5-5", effort="high")
+        r = self.drift()
+        pv, cv = r["by_role"]["pr-verifier"], r["by_role"]["closing-verifier"]
+        self.assertEqual((pv["agents"], pv["drift"], pv["not_first_choice"]), (2, 0, 0))
+        self.assertEqual((cv["agents"], cv["drift"], cv["not_first_choice"]), (2, 0, 1))
+        # A project table from before pr-verifier: the role is borrowed from the bundled table.
+        (self.repo / "roles.json").write_text(json.dumps({"roles": [
+            {"role": "closing-verifier", "claude": [["opus", "high"], ["sonnet", "high"]]}]}), encoding="utf-8")
+        self.set_toml('[models]\nfile = "roles.json"\n')
+        self.assertEqual(self.drift()["by_role"]["pr-verifier"]["agents"], 2)
 
     def test_drift_accepts_a_risky_roles_models(self):
         (self.repo / "roles.json").write_text(json.dumps({"roles": [

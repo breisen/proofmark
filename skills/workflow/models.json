@@ -54,7 +54,7 @@
     },
     {
       "role": "pr-verifier",
-      "what": "Verifiers of a pr-review round's findings: the batches and audit sample verify_plan returns, with fresh context.",
+      "what": "Verifiers of a pr-review round's findings with experiments.cheap_fix on (the batches and audit sample verify_plan returns among them), with fresh context. Without cheap_fix, a PR round's verifiers take closing-verifier.",
       "claude": [["sonnet", "high"], ["opus", "high"]],
       "escalate": [["opus", "high"]],
       "antigravity": [],

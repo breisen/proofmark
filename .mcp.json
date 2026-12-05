@@ -2,7 +2,7 @@
   "mcpServers": {
     "ratchet": {
       "type": "http",
-      "url": "http://127.0.0.1:${RATCHET_MCP_PORT:-8765}/mcp"
+      "url": "http://127.0.0.1:${RATCHET_MCP_PORT:-8766}/mcp"
     }
   }
 }

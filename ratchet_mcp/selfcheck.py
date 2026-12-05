@@ -45,7 +45,7 @@ async def run(http: str | None, stdio: bool, dev: bool) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser(prog="selfcheck")
-    ap.add_argument("--http", help="base URL, e.g. http://127.0.0.1:8765")
+    ap.add_argument("--http", help="base URL, e.g. http://127.0.0.1:8766")
     ap.add_argument("--stdio", action="store_true")
     ap.add_argument("--dev", action="store_true", help="check the dev endpoint too")
     a = ap.parse_args()

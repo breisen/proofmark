@@ -4,6 +4,7 @@ Run: `python -m unittest tests/test_models.py` with the project's dependencies i
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -16,8 +17,18 @@ sys.path.insert(0, str(ROOT))
 
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
+from ratchet_mcp import config as rc  # noqa: E402
 from ratchet_mcp import delegate as d  # noqa: E402
 from ratchet_mcp import models as m  # noqa: E402
+
+
+def project(path, toml):
+    """A git repository at path whose .ratchet.toml says toml."""
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=path, check=True, capture_output=True)
+    (path / ".ratchet.toml").write_text(toml, encoding="utf-8", newline="\n")
+    rc.clear_cache()
+    return path
 
 # What the real agy printed on 2026-12-05, shortened.
 MODELS_OUT = """Fetching available models...
@@ -131,6 +142,26 @@ class Picking(unittest.TestCase):
         self.assertNotIn("ask_first", p)  # left out by RATCHET_CLAUDE_MODELS: not offered either
         self.assertNotIn("ask_first", m.pick(self.entry("pr-review"), list(m.CLAUDE_ALIASES), self.AG))
 
+    def test_ask_first_follows_the_project(self):
+        every = list(m.CLAUDE_ALIASES)
+        # A project that holds nothing back: the role's ask_first model tops its ladder, and is never just offered.
+        p = m.pick(self.entry("closing-check"), every, self.AG, ask_first=[])
+        self.assertEqual(p["claude"], {"model": "opus", "effort": "high"})
+        self.assertNotIn("ask_first", p)
+        p = m.pick(self.entry("closing-check"), every, self.AG, escalate=9, ask_first=[])
+        self.assertEqual(p["claude"], {"model": "fable", "effort": "high"})
+        self.assertIn("escalation step 3 of 3", p["notes"])
+        p = m.pick(self.entry("security-review"), every, self.AG, escalate=1, ask_first=[])  # no ladder of its own
+        self.assertEqual(p["claude"], {"model": "fable", "effort": "high"})
+        # A project that also holds opus back: never picked, passed over, and offered after the role's own offer.
+        p = m.pick(self.entry("closing-verifier"), every, self.AG, ask_first=["fable", "opus"])
+        self.assertEqual(p["claude"], {"model": "sonnet", "effort": "high"})
+        self.assertIn("claude opus: the project asks first (models.ask_first)", p["passed_over"])
+        self.assertEqual(p["ask_first"]["model"], "opus")
+        p = m.pick(self.entry("closing-check"), every, self.AG, ask_first=["fable", "opus"])
+        self.assertIsNone(p["claude"])
+        self.assertEqual(p["ask_first"]["model"], "fable")
+
     def test_a_small_change_uses_the_small_list(self):
         p = m.pick(self.entry("pr-review"), ["opus", "sonnet"], self.AG, size="small")
         self.assertEqual(p["claude"], {"model": "opus", "effort": "medium"})
@@ -222,9 +253,12 @@ class Tool(unittest.TestCase):
         (self.tmp / "models.txt").write_text(MODELS_OUT, encoding="utf-8", newline="\n")
         (self.tmp / "usage.txt").write_text(USAGE_OUT, encoding="utf-8", newline="\n")
         self.calls = self.tmp / "calls.txt"
+        # Antigravity is asked only for a project that turns delegation on.
+        self.repo = project(self.tmp / "repo", "[delegate]\nenabled = true\n")
         env = {"RATCHET_DELEGATE_DIR": str(self.tmp / "jobs"), "RATCHET_AGY_CLI": str(fake),
                "FAKE_MODELS": str(self.tmp / "models.txt"), "FAKE_USAGE": str(self.tmp / "usage.txt"),
-               "FAKE_CALLS": str(self.calls), "FAKE_EXIT": "0", "RATCHET_CLAUDE_MODELS": ""}
+               "FAKE_CALLS": str(self.calls), "FAKE_EXIT": "0", "RATCHET_CLAUDE_MODELS": "",
+               "RATCHET_REPO": str(self.repo)}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -367,6 +401,44 @@ class Tool(unittest.TestCase):
             for bad in ({"size": "huge"}, {"escalate": -1}, {"escalate": True}):
                 with self.assertRaises(ToolError):
                     m.models(role="lead", **bad)
+
+    def test_without_delegation_agy_is_not_asked(self):
+        off = project(self.tmp / "off", '[project]\nname = "off"\n')
+        for kw in ({"repo": str(off)}, {}):
+            env = {} if kw else {"RATCHET_REPO": ""}  # no project at all: the defaults, so delegation is off too
+            with mock.patch.dict(os.environ, env):
+                r = m.models(role="second-opinion", **kw)
+            self.assertFalse(r["antigravity"]["available"])
+            self.assertIn("delegate.enabled", r["antigravity"]["reason"])
+            self.assertIsNone(r["roles"][0]["antigravity"])
+            self.assertEqual(r["ask_first"], ["fable"])
+        self.assertEqual(self.asked(), [])
+
+    def test_the_project_sets_ask_first_and_the_role_table(self):
+        free = project(self.tmp / "free", '[models]\nask_first = []\n[delegate]\nenabled = true\n')
+        r = m.models(role="closing-check", escalate=3, repo=str(free))
+        self.assertEqual(r["roles"][0]["claude"], {"model": "fable", "effort": "high"})  # allowed: it tops the ladder
+        self.assertNotIn("ask_first", r["roles"][0])
+        self.assertEqual(r["ask_first"], [])
+        self.assertTrue(r["antigravity"]["available"])
+        self.assertEqual(Path(r["table"]).as_posix(), "skills/workflow/models.json")
+        rp = project(self.tmp / "own", '[models]\nask_first = []\nfile = "roles.json"\n')
+        (rp / "roles.json").write_text(json.dumps({"roles": [
+            {"role": "reviewer", "what": "w", "why": "y", "antigravity_when": "never", "antigravity": [],
+             "claude": [["fable", "high"], ["sonnet", "high"]]}]}), encoding="utf-8")
+        rc.clear_cache()
+        r = m.models(repo=str(rp))
+        self.assertEqual([x["role"] for x in r["roles"]], ["reviewer"])
+        self.assertEqual(Path(r["table"]).resolve(), (rp / "roles.json").resolve())
+        self.assertEqual(r["roles"][0]["claude"], {"model": "fable", "effort": "high"})
+        held = project(self.tmp / "held", '[models]\nfile = "roles.json"\n')
+        shutil.copy(rp / "roles.json", held / "roles.json")
+        r = m.models(repo=str(held))
+        self.assertEqual(r["roles"][0]["claude"], {"model": "sonnet", "effort": "high"})  # fable held back by default
+        self.assertEqual(r["roles"][0]["ask_first"]["model"], "fable")
+        with self.assertRaises(ToolError) as e:
+            m.models(repo=str(project(self.tmp / "bad", '[models]\nfile = "missing.json"\n')))
+        self.assertIn("missing.json", str(e.exception))
 
     def test_an_unknown_role_is_refused(self):
         with self.assertRaises(ToolError) as e:

@@ -1,11 +1,12 @@
-"""The checks the Sanguity workflow can do without judgment, as plain functions.
+"""The checks the ratchet workflow can do without judgment, as plain functions.
 
 Each function here is registered as an MCP tool by server.py. They are plain so tests can call them directly. The
-`repo` argument is a Sanguity checkout or worktree; when it is None, $RATCHET_REPO is used. Every function returns a
-JSON-friendly dict and raises ToolError for a wrong input, so the client sees the reason rather than a traceback.
+`repo` argument is a checkout or worktree of the project; when it is None, $RATCHET_REPO is used. The project's
+.ratchet.toml configures the tools: it is read on every call, from that call's repository (cached by path and
+modification time), because one server serves many projects. Without the file the generic defaults apply, and the
+result says so under "config". Every function returns a JSON-friendly dict and raises ToolError for a wrong input, so
+the client sees the reason rather than a traceback.
 
-The tools come from DeterminismAudit.md, section 3: H1 revert_proof, H2 select_tests, H7 verify_report, H8 metrics_next
-and findings-driven metrics_round, M5 risk lines in review_package, M6 self_check, M9 excused check-weakened hits.
 Nothing here writes to the repository: revert_proof works in a temporary worktree, and the metrics tools write only
 the metrics log.
 """
@@ -14,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -23,64 +25,48 @@ from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from . import config as rc
+
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = PLUGIN_ROOT / "skills" / "workflow" / "scripts"
-CLASSES = ("ACC", "ENC", "IN", "OUT", "NET", "CFG", "FAIL", "DATA", "A11Y", "DESIGN", "DOC", "TEST")
+CLASSES = rc.CLASS_IDS  # every self-check class id; a project enables some of them (selfcheck.classes)
 STATUSES = ("done", "partly done", "blocked")
 OUTCOMES = ("pass", "fail", "not run", "blocked")
 HEDGES = re.compile(r"\b(should|probably|looks fine|seems to|seems like|presumably|likely)\b", re.I)
 SHA = re.compile(r"\b[0-9a-f]{7,40}\b")
 
-# M5: paths where review depth follows risk (SKILL §6 step 2).
-RISKS = (
-    ("auth", re.compile(r"server/(auth|session|login|security|need)", re.I)),
-    ("share links", re.compile(r"share", re.I)),
-    ("phone receiver", re.compile(r"phone|watch", re.I)),
-    ("importers", re.compile(r"import|normali[sz]", re.I)),
-    ("data mutation", re.compile(r"server/db\.py|delete|undo|migrat|backup|export", re.I)),
-    ("CI", re.compile(r"^\.github/")),
-    ("test helpers", re.compile(r"^tests/(conftest|helpers?|netguard|_|browser_check)")),
-)
-GUARD = re.compile(r"^\s*(if not |if .* is None|raise |need\(|return (None|False|\[\]|\{\})\b|abort\(|HTTPException|assert )")
-
-# H2: paths to the test files that judge them (SKILL §4). The server/x.py -> tests/test_x.py rule is in code.
-TEST_RULES = (
-    (re.compile(r"^www/css/"), ("tests/test_css_tokens.py", "tests/test_palette.py"), "www/css changed"),
-    (re.compile(r"^docs/|\.md$"), ("tests/test_doc_places.py",), "docs changed"),
-    (re.compile(r"^\.github/workflows/check\.yml$"), ("tests/test_ci_changes.py",), "check.yml changed"),
-)
-ROUTE_OR_COLUMN = re.compile(
-    r"@(app|router|api)\.(get|post|put|patch|delete|route|api_route)\(|APIRouter|add_api_route|\bneed\(|"
-    r"\bSCHEMA\b|FIELDS\b|CREATE TABLE|ALTER TABLE|ADD COLUMN"
-)
-
-# M6: which self-check classes a changed path or added line brings in.
+# Which self-check classes a changed path brings in, when the project's selfcheck.paths doesn't say. FAIL (any code
+# file), A11Y and DESIGN (ui.paths), DOC (docs.paths) and TEST (any code file) are worked out from other settings.
 CLASS_PATHS = {
-    "ACC": re.compile(r"server/.*(auth|session|login|share|phone|calendar|need)|server/app|server/routes", re.I),
-    "ENC": re.compile(r"atrest|server/db\.py|server/.*log", re.I),
-    "IN": re.compile(r"import|upload|phone|watch|fhir|settings|normali[sz]", re.I),
-    "OUT": re.compile(r"csv|pdf|export|www/.*\.js$|render|template", re.I),
-    "NET": re.compile(r"server/net\.py", re.I),
-    "CFG": re.compile(r"settings|config", re.I),
-    "FAIL": re.compile(r"^server/"),
-    "DATA": re.compile(r"delete|undo|backup|export|job|server/db\.py", re.I),
-    "A11Y": re.compile(r"^www/.*\.(html|js|css)$"),
-    "DESIGN": re.compile(r"^www/.*\.(html|js|css)$"),
-    "DOC": re.compile(r"^docs/|\.md$|^www/.*\.html$|help", re.I),
+    "ACC": re.compile(r"auth|login|logout|session|permission|access|role|admin|route|middleware", re.I),
+    "ENC": re.compile(r"crypt|secret|vault|password|credential|logg", re.I),
+    "IN": re.compile(r"import|upload|pars|reader|input|form|webhook|normali[sz]", re.I),
+    "OUT": re.compile(r"csv|pdf|export|render|template|report", re.I),
+    "NET": re.compile(r"http|client|network|fetch|socket|webhook", re.I),
+    "CFG": re.compile(r"settings|config|\.env\b", re.I),
+    "DATA": re.compile(r"delete|undo|backup|export|migrat|job|queue|schema|models?[/._]", re.I),
 }
+# Which classes an added line in a code file brings in, when the project's selfcheck.lines doesn't say.
 CLASS_LINES = {
-    "ACC": re.compile(r"@(app|router|api)\.\w+\(|\bneed\(|share|token|secret", re.I),
-    "ENC": re.compile(r"atrest|encrypt|decrypt|log(ger|ging)?\.(info|warning|error|debug)|SCHEMA|CREATE TABLE", re.I),
+    "ACC": re.compile(r"@(app|router|api|bp|blueprint)\.\w+\(|login_required|permission|authori[sz]|token|secret", re.I),
+    "ENC": re.compile(r"encrypt|decrypt|hashlib|log(ger|ging)?\.(info|warning|error|debug)|CREATE TABLE|ADD COLUMN", re.I),
     "IN": re.compile(r"request\.(files|form|json)|UploadFile|json\.loads|zipfile|csv\.reader|xml|parse", re.I),
-    "OUT": re.compile(r"Content-Disposition|HTMLResponse|csv\.writer|innerHTML|textContent|\bel\(|filename", re.I),
-    "NET": re.compile(r"httpx|requests\.|urllib|socket\.|aiohttp|net\.\w+\(", re.I),
+    "OUT": re.compile(r"Content-Disposition|HTMLResponse|csv\.writer|innerHTML|textContent|filename|render_template",
+                      re.I),
+    "NET": re.compile(r"httpx|requests\.|urllib|socket\.|aiohttp|fetch\(|axios", re.I),
     "CFG": re.compile(r"getenv|environ|settings\.|config\.|\.env\b", re.I),
-    "FAIL": re.compile(r"\bexcept\b|\bor \w+\(\)|\bor \[\]|\bor \{\}|\bor None\b|^\s*pass$", re.I),
+    "FAIL": re.compile(r"\bexcept\b|\bcatch\b|\bor \w+\(\)|\bor \[\]|\bor \{\}|\bor None\b|^\s*pass$", re.I),
     "DATA": re.compile(r"delete|unlink|rmtree|DROP |remove\(|undo|thread|background", re.I),
+}
+NA_REASONS = {
+    "ACC": "no access-control path or line changed", "ENC": "no stored-secret, encryption or logging change",
+    "IN": "no untrusted input path changed", "OUT": "no output path changed", "NET": "no outside request added",
+    "CFG": "no settings code changed", "FAIL": "no code changed", "DATA": "no delete, undo, export or job code",
+    "A11Y": "no UI file changed", "DESIGN": "no UI file changed", "DOC": "no docs or help text changed",
+    "TEST": "only docs or tests changed",
 }
 PROPERTY_TEST = re.compile(r"hypothesis|@given|for .* in .*(cases|samples|inputs)|random|roundtrip|round_trip|twice|never_raises|"
                            r"malformed|fuzz", re.I)
-IMPORTER = re.compile(r"server/.*(import|normali[sz])", re.I)
 
 # The lines check-weakened prints above each group of hits.
 HEADERS = re.compile(r"^(Skips or suppressions added|CI commands whose failure is ignored|Broad excepts added|Test files deleted|"
@@ -93,14 +79,14 @@ def _tail(s: str, n: int = MAX_OUTPUT) -> str:
 
 
 def metrics_log_path() -> str:
-    return os.path.expanduser(os.environ.get("RATCHET_METRICS_LOG", "~/.claude/sanguity-metrics.jsonl"))
+    return os.path.expanduser(os.environ.get("RATCHET_METRICS_LOG", "~/.claude/ratchet-metrics.jsonl"))
 
 
 def resolve_repo(repo: str | None) -> Path:
     """The checkout a tool works in: the argument, else $RATCHET_REPO. Must be inside a git work tree."""
     raw = repo or os.environ.get("RATCHET_REPO")
     if not raw:
-        raise ToolError("no repository: pass `repo` (a Sanguity checkout or worktree) or set RATCHET_REPO")
+        raise ToolError("no repository: pass `repo` (a checkout or worktree of the project) or set RATCHET_REPO")
     p = Path(os.path.expanduser(raw))
     if not p.is_dir():
         raise ToolError(f"repo isn't a directory: {raw}")
@@ -108,6 +94,89 @@ def resolve_repo(repo: str | None) -> Path:
     if r.returncode:
         raise ToolError(f"{raw} isn't inside a git work tree: {r.stderr.strip()}")
     return Path(r.stdout.strip())
+
+
+def _optional_repo(repo: str | None) -> Path | None:
+    """The repository for a tool that also works without one (the metrics tools): None when neither `repo` nor
+    $RATCHET_REPO names one."""
+    if not repo and not os.environ.get("RATCHET_REPO"):
+        return None
+    return resolve_repo(repo)
+
+
+def _cfg(r: Path) -> rc.Config:
+    """The project's settings for repository r: read per call (cached by path and mtime), never once at startup."""
+    return rc.load(r)
+
+
+def _noted(out: dict[str, Any], cfg: rc.Config | None) -> dict[str, Any]:
+    """Add a "config" note to a tool's result when no .ratchet.toml was found, and "config_problems" when it has
+    some (each bad key kept its default)."""
+    if cfg is None:
+        out["config"] = "no repository given; using the default settings"
+        return out
+    if cfg.notes:
+        out["config"] = "; ".join(cfg.notes)
+    if cfg.problems:
+        out["config_problems"] = list(cfg.problems)
+    return out
+
+
+def _regex(pattern: str, what: str) -> re.Pattern:
+    try:
+        return re.compile(pattern)
+    except re.error as e:  # the config module checks its regexes; this is for one built from a glob
+        raise ToolError(f"{what} isn't a valid regex ({e}): {pattern!r}")
+
+
+def _glob_rx(glob: str) -> re.Pattern:
+    """A repo-relative path glob as a regex: ** spans folders, * and ? stay inside one."""
+    out, i = "", 0
+    while i < len(glob):
+        if glob.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif glob.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif glob[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif glob[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(glob[i]), i + 1
+    return _regex(f"^{out}$", f"glob {glob!r}")
+
+
+def _in_paths(p: str, entries: list[str]) -> bool:
+    """Is repo-relative path p one of entries: a folder (ending in /) it sits in, or a glob it matches (a glob with no
+    / also matches the file name in any folder, so *.md covers docs/x.md)."""
+    for e in entries:
+        if not e:
+            continue
+        if e.endswith("/"):
+            if p.startswith(e[2:] if e.startswith("./") else e):
+                return True
+        elif _glob_rx(e).match(p) or ("/" not in e and _glob_rx(e).match(p.rsplit("/", 1)[-1])):
+            return True
+    return False
+
+
+def _is_test(cfg: rc.Config, p: str) -> bool:
+    """A test file: under tests.dirs, or a runnable test by tests.files."""
+    rx = cfg.regex("tests.files")
+    return _in_paths(p, cfg.get("tests.dirs")) or bool(rx and rx.search(p))
+
+
+def _is_doc(cfg: rc.Config, p: str) -> bool:
+    return _in_paths(p, cfg.get("docs.paths"))
+
+
+def _is_code(cfg: rc.Config, p: str) -> bool:
+    """Source code: code.paths when the project sets it, else every path that isn't under tests.dirs or docs.paths
+    (the same rule check-weakened uses)."""
+    paths = cfg.get("code.paths")
+    if paths:
+        return _in_paths(p, paths)
+    return not (_in_paths(p, cfg.get("tests.dirs")) or _is_doc(cfg, p))
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
@@ -138,18 +207,32 @@ def _sh() -> str:
 
 def run_script(name: str, args: list[str] | None = None, repo: str | None = None, timeout: int = 300) -> dict[str, Any]:
     """Run one of the plugin's scripts (review-package, check-weakened, metrics) in the repository and return its exit code
-    and output. The shell scripts run with `sh`; metrics runs with this server's Python."""
+    and output. The shell scripts run with `sh`; metrics runs with this server's Python, in the repository when one is
+    given (or $RATCHET_REPO is set) so it reads that project's .ratchet.toml, else in the plugin's folder."""
     args = args or []
     if name not in ("review-package", "check-weakened", "metrics"):
         raise ToolError("name must be review-package, check-weakened or metrics")
     script = SCRIPTS / name
     cmd = [sys.executable, str(script), *args] if name == "metrics" else [_sh(), str(script), *args]
-    cwd = resolve_repo(repo) if name != "metrics" else PLUGIN_ROOT
+    cwd = resolve_repo(repo) if name != "metrics" else (_optional_repo(repo) or PLUGIN_ROOT)
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                           env={**os.environ, "RATCHET_PYTHON": sys.executable})
     except subprocess.TimeoutExpired:
         raise ToolError(f"{name} didn't finish in {timeout}s")
     return {"script": name, "args": args, "exit": r.returncode, "stdout": _tail(r.stdout), "stderr": _tail(r.stderr)}
+
+
+# --------------------------------------------------------------------------------------------------------------- Config
+
+def project_config(repo: str | None = None) -> dict[str, Any]:
+    """The project's settings as the tools see them: its .ratchet.toml (source, or None when there is none and the
+    defaults apply) merged over the defaults, the values worked out from git (derived), the RATCHET_* environment
+    variables that override a key, and the problems found in the file (unknown keys, wrong types; each bad key keeps
+    its default). Read it before building, to know the project's firm rules (rules.file, rules.extra), test commands
+    and which optional features are on."""
+    r = resolve_repo(repo)
+    return _cfg(r).summary()
 
 
 # ---------------------------------------------------------------------------------------------------------------- §6 step 1
@@ -189,10 +272,13 @@ def _removed_lines(repo: Path, base: str, head: str) -> dict[str, list[str]]:
 
 def review_package(base: str, head: str, out: str | None = None, repo: str | None = None) -> dict[str, Any]:
     """Write the review file for base..head (the commits, files and diff with 12 lines of context) and return its path,
-    plus the risk lines reviewers scale their depth by: risky paths touched, and every deleted guard line with the commits
-    that added it (`git log -S`). Refuses an unknown commit, a head not built on the base, or an empty range."""
+    plus the risk lines reviewers scale their depth by: risky paths touched (the project's review.risks), and every
+    deleted guard line (review.guard_pattern) with the commits that added it (`git log -S`). Refuses an unknown commit,
+    a head not built on the base, or an empty range."""
     r = resolve_repo(repo)
     b, h = _commit(r, base), _commit(r, head)
+    cfg = _cfg(r)
+    guard = cfg.regex("review.guard_pattern")
     if not out:
         # The script's own default is $TMPDIR, which under an MSYS shell is a path only that shell can open.
         out = str(Path(tempfile.gettempdir()) / f"review-{b[:7]}-{h[:7]}.md")
@@ -203,32 +289,34 @@ def review_package(base: str, head: str, out: str | None = None, repo: str | Non
     path, lines = (m.group(1), int(m.group(2))) if m else (res["stdout"].strip(), None)
     files = _changed(r, base, head, "ACMRD")
     risks = []
-    for name, rx in RISKS:
+    for risk in cfg.get("review.risks"):
+        rx = re.compile(risk["paths"])
         hit = [p for p in files if rx.search(p)]
         if hit:
-            risks.append({"risk": name, "paths": hit})
+            risks.append({"risk": risk["name"], "paths": hit})
     guards = []
     for path_, lines_ in _removed_lines(r, base, head).items():
         for line in lines_:
-            if GUARD.match(line) and len(guards) < 20:
+            if guard and guard.match(line) and len(guards) < 20:
                 needle = line.strip()
                 log = git(r, "log", "-S", needle, "--format=%h %s", "-n", "5", base, "--", path_, check=False)
                 guards.append({"path": path_, "line": needle, "added_by": [x for x in log.splitlines() if x]})
-    return {
+    return _noted({
         "path": out if m else path, "lines": lines, "base": b, "head": h,
         "commits": [x for x in git(r, "log", "--reverse", "--format=%h %s", f"{base}..{head}").splitlines() if x],
         "files": files, "risks": risks, "deleted_guards": guards,
         "note": "Depth follows risk: each risk listed gets the deep pass. A deleted guard that a fix added is a finding "
                 "unless the report says why it can go.",
-    }
+    }, cfg)
 
 
 # ------------------------------------------------------------------------------------------------------------------ §4
 
 def check_weakened(base: str, head: str = "HEAD", repo: str | None = None) -> dict[str, Any]:
-    """Run check-weakened on base..head: skips and suppressions added, `|| true` in CI, broad excepts in server/, deleted
-    test files, removed CI lines, more assertions removed than added. A hit whose line carries `weakened: <reason>` is
-    excused; every other hit is a blocking finding until the report gives its reason."""
+    """Run check-weakened on base..head: skips and suppressions added (tests.skip_patterns), `|| true` in CI (ci.paths),
+    broad excepts in source code (code.paths), deleted test files, removed CI lines, more assertions removed than added
+    (tests.assert_pattern). A hit whose line carries `weakened: <reason>` is excused; every other hit is a blocking
+    finding until the report gives its reason."""
     r = resolve_repo(repo)
     _commit(r, base), _commit(r, head)
     res = run_script("check-weakened", [base, head], str(r))
@@ -237,75 +325,99 @@ def check_weakened(base: str, head: str = "HEAD", repo: str | None = None) -> di
     hits = [ln for ln in res["stdout"].splitlines() if ln.strip() and not HEADERS.match(ln)]
     excused = [h for h in hits if re.search(r"weakened:\s*\S", h)]
     unexcused = [h for h in hits if h not in excused]
-    return {
+    return _noted({
         "exit": res["exit"], "clean": res["exit"] == 0, "unexcused": unexcused, "excused": excused,
         "output": res["stdout"].rstrip(),
         "verdict": "clean" if res["exit"] == 0 else ("all hits excused" if not unexcused else f"{len(unexcused)} hit(s) need a reason"),
-    }
+    }, _cfg(r))
 
 
 def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any]:
-    """The test files a diff touches, from the workflow's lookup table: server/x.py gives tests/test_x.py; www/css gives
-    the tokens and palette tests; docs give test_doc_places; check.yml gives test_ci_changes; a route or column change
-    gives test_security_refresh; changed tests run themselves. Only files that exist at head are listed. CI judges the
-    full suite."""
+    """The test files a diff touches, from the project's .ratchet.toml: a changed file that tests.files calls a test
+    runs itself; tests.map turns a source path into test files (by default src/x.py or x.py gives tests/**/test_x*.py);
+    tests.rules name tests for matching paths, and tests.line_rules for matching paths with a matching added line. Only
+    files that exist at head are listed. `command` runs them all with tests.run_one. Paths that long_check.paths
+    covers get a `long_check` note instead of counting as unmapped. CI judges the full suite."""
     r = resolve_repo(repo)
     _commit(r, base), _commit(r, head)
-    at_head = set(git(r, "ls-tree", "-r", "--name-only", head).splitlines())
+    cfg = _cfg(r)
+    at_head = sorted(set(git(r, "ls-tree", "-r", "--name-only", head).splitlines()))
     changed = _changed(r, base, head)
     reasons: dict[str, list[str]] = {}
     unmapped: list[str] = []
+    files_rx = cfg.regex("tests.files")
+    long_rx = cfg.regex("long_check.paths") if cfg.feature("long_check") else None
 
     def add(test: str, why: str) -> bool:
-        if test in at_head:
-            reasons.setdefault(test, []).append(why)
-            return True
-        return False
+        """Add the test files `test` names (a path, or a glob), if any exist at head."""
+        rx = _glob_rx(test) if any(c in test for c in "*?") else None
+        found = [x for x in at_head if rx.match(x)] if rx else ([test] if test in at_head else [])
+        for x in found:
+            if why not in reasons.setdefault(x, []):
+                reasons[x].append(why)
+        return bool(found)
 
     added = _added_lines(r, base, head)
     for p in changed:
         hit = False
-        if re.match(r"^tests/test_.*\.py$", p):
+        is_test = bool(files_rx and files_rx.search(p))
+        if is_test:
             hit = add(p, "changed test file")
-        m = re.match(r"^server/([\w]+)\.py$", p)
-        if m:
-            for test in sorted(x for x in at_head if re.match(rf"^tests/test_{re.escape(m.group(1))}(_\w+)?\.py$", x)):
-                hit = add(test, f"{p} changed") or hit
-        for rx, tests, why in TEST_RULES:
-            if rx.search(p):
-                for t in tests:
-                    hit = add(t, why) or hit
-        if p.startswith("server/") and any(ROUTE_OR_COLUMN.search(ln) for ln in added.get(p, [])):
-            hit = add("tests/test_security_refresh.py", f"{p} adds a route, need() or column") or hit
-        if not hit and not p.startswith("www/"):
+        else:
+            for rule in cfg.get("tests.map"):
+                m = re.search(rule["source"], p)
+                if m and m.groupdict().get("name"):
+                    hit = add(rule["tests"].replace("{name}", m.group("name")), f"{p} changed") or hit
+        for rule in cfg.get("tests.rules"):
+            if re.search(rule["paths"], p):
+                for t in rule["tests"]:
+                    hit = add(t, rule["why"] or f"{p} changed") or hit
+        for rule in cfg.get("tests.line_rules"):
+            if re.search(rule["paths"], p):
+                lrx = re.compile(rule["lines"])
+                if any(lrx.search(ln) for ln in added.get(p, [])):
+                    for t in rule["tests"]:
+                        hit = add(t, rule["why"] or f"{p} adds a line that tests.line_rules names") or hit
+        if not hit and not (long_rx and long_rx.search(p)):
             unmapped.append(p)
-    www = [p for p in changed if p.startswith("www/")]
     tests = sorted(reasons)
-    out = {
+    run_one = cfg.get("tests.run_one")
+    out: dict[str, Any] = {
         "tests": tests, "reasons": reasons, "unmapped": unmapped, "changed": changed,
-        "commands": [f'python {t} > "$SCRATCH/{Path(t).stem}.log" 2>&1; echo exit=$?' for t in tests],
+        "command": run_one.replace("{files}", " ".join(shlex.quote(t) for t in tests)) if tests else None,
+        "commands": [run_one.replace("{files}", shlex.quote(t)) for t in tests],
     }
-    if www:
-        out["browser"] = ("www/ changed: run `python tests/browser_check.py --part <name>` for the affected part "
-                          "(`--parts` lists them). Agents run only their own new checks; the lead runs every part once per "
-                          "combined branch, four at a time.")
+    long_hits = [p for p in changed if long_rx and long_rx.search(p)]
+    if long_hits:
+        command, parts = cfg.get("long_check.command"), cfg.get("long_check.list_parts")
+        if parts:
+            out["long_check"] = (
+                f"{len(long_hits)} changed path(s) match long_check.paths: run `{command.replace('{part}', '<part>')}` "
+                f"for each affected part (`{parts}` lists them). Agents run only their own new checks; the lead runs "
+                f"every part once per combined branch, {cfg.get('long_check.parallel')} at a time.")
+        else:
+            out["long_check"] = (f"{len(long_hits)} changed path(s) match long_check.paths: the lead runs `{command}` "
+                                 "once per combined branch.")
+        out["long_check_paths"] = long_hits
     if unmapped:
-        out["note"] = "unmapped paths have no test file in the table; say so in the report (not run, with the reason)"
-    return out
+        out["note"] = ("unmapped paths have no test file in tests.map, tests.rules or tests.line_rules; say so in the "
+                       "report (not run, with the reason)")
+    return _noted(out, cfg)
 
 
 def revert_proof(base: str, head: str, test_command: str, repo: str | None = None, timeout: int = 600) -> dict[str, Any]:
     """Prove a fix's test bites, without touching the working tree. In a temporary worktree at head, every non-test file
     the diff changed is put back to its base version (added files removed) and the test command must fail; then the
     worktree is restored to head and the command must pass. Returns the REVERT PROOF line for the report. Tests are the
-    files under tests/."""
+    files under tests.dirs or matching tests.files; the project's tests.run_one shows the usual command form."""
     r = resolve_repo(repo)
     b, h = _commit(r, base), _commit(r, head)
     if not test_command.strip():
         raise ToolError("test_command is empty")
+    cfg = _cfg(r)
     changed = _changed(r, b, h, "ACMRD")
-    code = [p for p in changed if not p.startswith("tests/")]
-    tests = [p for p in changed if p.startswith("tests/")]
+    code = [p for p in changed if not _is_test(cfg, p)]
+    tests = [p for p in changed if _is_test(cfg, p)]
     if not code:
         raise ToolError("the diff changes no non-test file, so there is no fix to revert")
     tmp = Path(tempfile.mkdtemp(prefix="revert-proof-"))
@@ -358,60 +470,80 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
     line = (f"REVERT PROOF: `{test_command}` red with {short} reverted (exit {reverted['exit']}), green restored "
             f"(exit {restored['exit']}); main tree untouched") if proved else \
            f"REVERT PROOF: not shown ({'; '.join(problems)})"
-    return {"proved": proved, "line": line, "reverted": reverted, "restored": restored, "reverted_files": code,
-            "test_files_kept": tests, "problems": problems, "caveats": caveats}
+    return _noted({"proved": proved, "line": line, "reverted": reverted, "restored": restored, "reverted_files": code,
+                   "test_files_kept": tests, "problems": problems, "caveats": caveats}, cfg)
 
 
 # ------------------------------------------------------------------------------------------------------------------ §3
 
 def self_check(base: str, head: str, repo: str | None = None) -> dict[str, Any]:
-    """The twelve-class self-check template for a diff, with N/A filled in for every class no changed path or added line
-    touches, and the paths that bring each remaining class in. CLEAR file:line or FIXED stays the author's answer. Flags
-    an importer or normaliser diff that adds no property-style test."""
+    """The self-check template for a diff, one line per class the project enables (selfcheck.classes), with N/A filled
+    in for every class no changed path or added line touches, and the paths that bring each remaining class in.
+    selfcheck.paths and selfcheck.lines override the generic pattern for a class; FAIL and TEST follow code changes
+    (code.paths), DOC follows docs.paths, A11Y and DESIGN follow ui.paths. CLEAR file:line or FIXED stays the author's
+    answer. Flags a parser or importer diff (tests.property_paths) that adds no property-style test."""
     r = resolve_repo(repo)
     _commit(r, base), _commit(r, head)
+    cfg = _cfg(r)
+    classes = _classes(cfg)
+    own_paths = {k: re.compile(v) for k, v in cfg.get("selfcheck.paths").items()}
+    own_lines = {k: re.compile(v) for k, v in cfg.get("selfcheck.lines").items()}
+    ui = cfg.regex("ui.paths")
     changed = _changed(r, base, head, "ACMRD")
     added = _added_lines(r, base, head)
-    applies: dict[str, list[str]] = {}
-    for cid in CLASSES:
-        why = []
+    code = {p: _is_code(cfg, p) for p in set(changed) | set(added)}
+
+    def path_hit(cid: str, p: str) -> bool:
+        if cid in own_paths:
+            return bool(own_paths[cid].search(p))
+        if cid == "FAIL":
+            return code.get(p, False)
+        if cid == "TEST":
+            return False  # TEST follows any code change; see the loop below
+        if cid in rc.UI_CLASSES:
+            return bool(ui and ui.search(p))
+        if cid == "DOC":
+            return _is_doc(cfg, p)
         rx = CLASS_PATHS.get(cid)
-        if rx:
-            why += [f"path {p}" for p in changed if rx.search(p)]
-        lrx = CLASS_LINES.get(cid)
+        return bool(rx and code.get(p, False) and rx.search(p))
+
+    applies: dict[str, list[str]] = {}
+    for cid in classes:
+        why = [f"path {p}" for p in changed if path_hit(cid, p)]
+        lrx = own_lines.get(cid, CLASS_LINES.get(cid))
         if lrx:
             for p, lines in added.items():
-                if not p.startswith(("server/", "www/")):  # added lines count in code, not in docs or tests
+                if not code.get(p):  # added lines count in code, not in docs or tests
                     continue
                 n = sum(1 for ln in lines if lrx.search(ln))
-                if n and (not rx or not rx.search(p)):
+                if n and not path_hit(cid, p):
                     why.append(f"{n} added line(s) in {p}")
-        if cid == "TEST" and any(not p.startswith(("docs/", "tests/")) and not p.endswith(".md") for p in changed):
+        if cid == "TEST" and "TEST" not in own_paths and any(code.get(p) for p in changed):
             why.append("code changed: a negative case, an assertion something was collected, revert proof")
         if why:
             applies[cid] = why[:6]
-    na_reason = {
-        "ACC": "no route, need(), share link, phone or calendar path changed", "ENC": "no column, atrest or logging change",
-        "IN": "no untrusted input path changed", "OUT": "no output path changed", "NET": "net.py and no outside request",
-        "CFG": "no settings code changed", "FAIL": "no server code changed", "DATA": "no delete, undo, export or job code",
-        "A11Y": "no page changed", "DESIGN": "no page changed", "DOC": "no docs, help or page text changed",
-        "TEST": "only docs or tests changed",
-    }
     lines = []
-    for cid in CLASSES:
+    for cid in classes:
         if cid in applies:
             lines.append(f"{cid}: <CLEAR file:line | FIXED>   ({'; '.join(applies[cid][:3])})")
         else:
-            lines.append(f"{cid}: N/A ({na_reason[cid]})")
+            lines.append(f"{cid}: N/A ({NA_REASONS[cid]})")
     flags = []
-    imp = [p for p in changed if IMPORTER.search(p)]
-    if imp:
-        test_lines = [ln for p, ls in added.items() if p.startswith("tests/") for ln in ls]
+    prop = cfg.regex("tests.property_paths")
+    risky = [p for p in changed if prop and prop.search(p) and not _is_test(cfg, p)]
+    if risky:
+        test_lines = [ln for p, ls in added.items() if _is_test(cfg, p) for ln in ls]
         if not any(PROPERTY_TEST.search(ln) for ln in test_lines):
-            flags.append(f"importer or normaliser changed ({', '.join(imp)}) with no property-style test added: never raises "
-                         "(a warning instead), the same twice, or read back unchanged (§3 TEST)")
-    return {"template": "\n".join(lines), "applies": applies, "not_applicable": [c for c in CLASSES if c not in applies],
-            "flags": flags, "changed": changed}
+            flags.append(f"parser or importer changed ({', '.join(risky)}) with no property-style test added: never "
+                         "raises (a warning instead), the same twice, or read back unchanged (§3 TEST)")
+    return _noted({"template": "\n".join(lines), "classes": classes, "applies": applies,
+                   "not_applicable": [c for c in classes if c not in applies], "flags": flags, "changed": changed}, cfg)
+
+
+def _classes(cfg: rc.Config) -> list[str]:
+    """The self-check classes the project enables, in the standard order."""
+    on = set(cfg.get("selfcheck.classes"))
+    return [c for c in CLASSES if c in on]
 
 
 # -------------------------------------------------------------------------------------------------------------- Reports
@@ -419,10 +551,12 @@ def self_check(base: str, head: str, repo: str | None = None) -> dict[str, Any]:
 def verify_report(base: str, report: str, repo: str | None = None) -> dict[str, Any]:
     """Check an agent's report against the repository before combining: HEAD exists and is built on base, COMMITS match
     `git log --oneline base..HEAD`, check-weakened is clean or excused, and the report has the shape the brief asks for:
-    STATUS, HEAD, RAN (each pass, fail, not run or blocked with exit=N), REVERT PROOF, SELF-CHECK with all twelve classes,
-    about 40 lines, and no "should", "probably" or "looks fine". Says what is wrong; whether the work is good stays yours."""
+    STATUS, HEAD, RAN (each pass, fail, not run or blocked with exit=N), REVERT PROOF, SELF-CHECK answering every class
+    the project enables (selfcheck.classes), about 40 lines, and no "should", "probably" or "looks fine". Says what is
+    wrong; whether the work is good stays yours."""
     r = resolve_repo(repo)
     b = _commit(r, base)
+    classes = _classes(_cfg(r))
     problems: list[str] = []
     warnings: list[str] = []
     text = report.strip()
@@ -479,10 +613,10 @@ def verify_report(base: str, report: str, repo: str | None = None) -> dict[str, 
             warnings.append(f"not run or blocked without a reason: {ln.strip()[:80]!r}")
     sc = text.split("SELF-CHECK:", 1)[1] if "SELF-CHECK:" in text else text
     sc_head = sc.split("DEVIATIONS:")[0]
-    missing = [c for c in CLASSES if not re.search(rf"\b{c}\b", sc_head)]
+    missing = [c for c in classes if not re.search(rf"\b{c}\b", sc_head)]
     if missing:
         problems.append(f"SELF-CHECK doesn't answer: {', '.join(missing)}")
-    for c in CLASSES:
+    for c in classes:
         m = re.search(rf"\b{c}\b\s*[:=]?\s*(CLEAR\s+\S+|FIXED|N/A\s*\(|FOUND)", sc_head)
         if re.search(rf"\b{c}\b", sc_head) and not m:
             warnings.append(f"{c} isn't answered as CLEAR file:line, FIXED or N/A (why)")
@@ -498,8 +632,8 @@ def verify_report(base: str, report: str, repo: str | None = None) -> dict[str, 
         if weak["unexcused"]:
             problems.append(f"check-weakened: {weak['verdict']}")
         diff_stat = git(r, "diff", "--stat=100", b, head_sha).rstrip()
-    return {"ok": not problems, "problems": problems, "warnings": warnings, "head": head_sha, "log": log,
-            "diff_stat": diff_stat, "check_weakened": weak, "lines": nlines}
+    return _noted({"ok": not problems, "problems": problems, "warnings": warnings, "head": head_sha, "log": log,
+                   "diff_stat": diff_stat, "check_weakened": weak, "lines": nlines, "classes": classes}, _cfg(r))
 
 
 # ------------------------------------------------------------------------------------------------------------ Measuring
@@ -519,16 +653,30 @@ def _read_log() -> list[dict[str, Any]]:
     return out
 
 
-def metrics_next(change: str) -> dict[str, Any]:
+def _round_limits(cfg: rc.Config | None) -> tuple[int, int, int]:
+    """review.remove_surface_round, tell_owner_round and max_rounds: the project's, or the defaults without a repo."""
+    keys = ("remove_surface_round", "tell_owner_round", "max_rounds")
+    if cfg is None:
+        return tuple(rc.DEFAULTS["review"][k] for k in keys)  # type: ignore[return-value]
+    return tuple(cfg.get(f"review.{k}") for k in keys)  # type: ignore[return-value]
+
+
+def metrics_next(change: str, repo: str | None = None) -> dict[str, Any]:
     """What the workflow's §6 says to do next for a change, from the logged rounds: stop when a round found nothing
-    gating, a remove-surface pass after round 3, tell the owner when round 5 still gates, and a class failing two rounds in
-    a row means a new approach and a test for it."""
-    rounds = sorted([r for r in _read_log() if r.get("kind") == "round" and str(r.get("change")) == str(change)],
-                    key=lambda r: (r["round"], r.get("at", "")))
+    gating, a remove-surface pass from review.remove_surface_round (default 3), tell the owner when round
+    review.tell_owner_round (default 5) still gates, and a class failing two rounds in a row means a new approach and a
+    test for it. `repo` (or $RATCHET_REPO) picks the project whose settings and logged rounds count."""
+    r = _optional_repo(repo)
+    cfg = _cfg(r) if r else None
+    remove_at, tell_at, max_rounds = _round_limits(cfg)
+    project = cfg.get("project.name") if cfg else None
+    rounds = sorted([x for x in _read_log() if x.get("kind") == "round" and str(x.get("change")) == str(change)
+                     and (not project or x.get("project") in (None, "", project))],
+                    key=lambda x: (x["round"], x.get("at", "")))
     rules: list[str] = []
     if not rounds:
         rules.append("No round logged for this change. Round 1 covers every class in §3; depth follows risk (§6 step 2).")
-        return {"change": str(change), "rounds": [], "next": rules}
+        return _noted({"change": str(change), "rounds": [], "next": rules}, cfg)
     last = rounds[-1]
     n, g = last["round"], last.get("gating", 0)
     if g == 0:
@@ -536,25 +684,30 @@ def metrics_next(change: str) -> dict[str, Any]:
     else:
         rules.append(f"Round {n} left {g} gating finding(s): fix with one agent given the whole list, then one scoped "
                      f"re-review as round {n + 1} (§6 step 6).")
-        if n >= 5:
-            rules.append("Round 5 or later still gates: tell the owner before going on (§6 step 8).")
-        elif n >= 3:
+        if n >= tell_at:
+            rules.append(f"Round {tell_at} or later still gates: tell the owner before going on (§6 step 8).")
+        elif n >= remove_at:
             rules.append(f"After round {n}, do a remove-surface pass before round {n + 1} (§6 step 8).")
+        if n >= max_rounds:
+            rules.append(f"Round {n} reaches review.max_rounds ({max_rounds}): no further round without the owner's "
+                         "go-ahead.")
     if len(rounds) >= 2:
         repeated = sorted(set(rounds[-1].get("classes", [])) & set(rounds[-2].get("classes", [])))
         if repeated:
             rules.append(f"Class(es) {', '.join(repeated)} failed in rounds {rounds[-2]['round']} and {n}: change approach or "
                          "model, and write a test that matches the bug (§6 steps 7 and 8).")
-    return {"change": str(change), "rounds": [{k: r.get(k) for k in ("round", "gating", "other", "confirmed", "rejected",
-                                                                      "unresolved", "fix_induced", "tests_added", "classes", "at")}
-                                               for r in rounds], "next": rules}
+    return _noted({"change": str(change), "rounds": [{k: x.get(k) for k in ("round", "gating", "other", "confirmed",
+                                                                            "rejected", "unresolved", "fix_induced",
+                                                                            "tests_added", "classes", "at")}
+                                                     for x in rounds], "next": rules}, cfg)
 
 
 def metrics_round(change: str, round: int, gating: int | None = None, other: int | None = None, confirmed: int = 0,
                   rejected: int = 0, unresolved: int = 0, fix_induced: int = 0, tests_added: int = 0, classes: str = "",
                   note: str = "", findings: list[dict[str, Any]] | None = None, role: str = "", model: str = "",
-                  effort: str = "") -> dict[str, Any]:
-    """Log one review round after its findings are sorted (§6 step 5), then say what §6 asks for next. Give the counts, or
+                  effort: str = "", repo: str | None = None) -> dict[str, Any]:
+    """Log one review round after its findings are sorted (§6 step 5), then say what §6 asks for next. `repo` (or
+    $RATCHET_REPO) is the project the round belongs to: its name goes in the record. Give the counts, or
     give `findings` and the counts are derived: each finding has `verdict` (confirmed, rejected or unresolved), `gates`
     (bool), `class` (ACC … TEST), `fix_induced` (bool: in code the previous round's fixes added), `test_added` (bool)
     and `found_by`: the model, or list of models, that reported it (e.g. "opus", ["opus", "gemini-4-carbon-high"]).
@@ -595,39 +748,45 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
             "--role", role, "--model", model, "--effort", effort]
     if by_model:
         args += ["--by-model", json.dumps(by_model)]
-    res = run_script("metrics", args)
+    res = run_script("metrics", args, repo)
     if res["exit"]:
         raise ToolError((res["stderr"] or res["stdout"]).strip())
-    return {"logged": res["stdout"].strip(), "log": metrics_log_path(), "next": metrics_next(change)["next"]}
+    return {"logged": res["stdout"].strip(), "log": metrics_log_path(), "next": metrics_next(change, repo)["next"]}
 
 
-def metrics_escaped(change: str, found_by: str, cls: str = "", issue: int | None = None, note: str = "") -> dict[str, Any]:
+def metrics_escaped(change: str, found_by: str, cls: str = "", issue: int | None = None, note: str = "",
+                    repo: str | None = None) -> dict[str, Any]:
     """Log a bug found in code that had already been merged. found_by is owner, dev, review, ci or user; cls is the
-    self-check class (ACC … TEST) when known; issue is its GitHub number."""
+    self-check class (ACC … TEST) when known; issue is its GitHub number. `repo` (or $RATCHET_REPO) is the project."""
     args = ["escaped", "--change", str(change), "--found-by", found_by, "--class", cls, "--note", note]
     if issue is not None:
         args += ["--issue", str(issue)]
-    res = run_script("metrics", args)
+    res = run_script("metrics", args, repo)
     if res["exit"]:
         raise ToolError((res["stderr"] or res["stdout"]).strip())
     return {"logged": res["stdout"].strip(), "log": metrics_log_path()}
 
 
 def metrics_report(split: str | None = None, since: str | None = None, github: bool = False, by: str | None = None,
-                   limit: int | None = None) -> dict[str, Any]:
-    """The workflow's measurements: agents' token use and full browser-check runs from Claude Code's transcripts, review
-    rounds and escaped bugs from the log, and with github=True the count of bug issues. split compares before and after a
-    date (YYYY-MM-DD); without it, by ISO week. by="change" reports cost per change instead: each branch (or the pull
-    request its branches went into) with its lead's and agents' fresh tokens, Antigravity jobs, review rounds and, with
-    github=True, its size; limit keeps the latest N changes in the list."""
+                   limit: int | None = None, all_projects: bool = False, repo: str | None = None) -> dict[str, Any]:
+    """The workflow's measurements: agents' token use and full long-check runs from Claude Code's transcripts, review
+    rounds and escaped bugs from the log, and with github=True the count of issues with github.bug_label. split compares
+    before and after a date (YYYY-MM-DD); without it, metrics.adopted when the project sets it, else by ISO week.
+    by="change" reports cost per change instead: each branch (or the pull request its branches went into) with its
+    lead's and agents' fresh tokens, delegated jobs, review rounds and, with github=True, its size; limit keeps the
+    latest N changes in the list. The log is shared by every project on this machine: the report covers the project of
+    `repo` (or $RATCHET_REPO) unless all_projects is true."""
     if by not in (None, "change"):
         raise ToolError(f"by must be 'change' or left out, not {by!r}")
     if limit is not None and (by != "change" or limit < 0):
         raise ToolError("limit goes with by='change' and is 0 or more")
+    r = _optional_repo(repo)
+    if not split and r:
+        split = _cfg(r).get("metrics.adopted") or None
     args = ["report", "--json"] + (["--split", split] if split else []) + (["--since", since] if since else []) + \
            (["--github"] if github else []) + (["--by", by] if by else []) + \
-           (["--limit", str(limit)] if limit is not None else [])
-    res = run_script("metrics", args, timeout=600)
+           (["--limit", str(limit)] if limit is not None else []) + (["--all-projects"] if all_projects else [])
+    res = run_script("metrics", args, str(r) if r else None, timeout=600)
     if res["exit"]:
         raise ToolError((res["stderr"] or res["stdout"]).strip())
     try:
@@ -938,55 +1097,66 @@ def metrics_log(last: int = 20) -> dict[str, Any]:
     return {"log": metrics_log_path(), "total": len(recs), "records": recs[-max(0, last):]}
 
 
-_SERVER_X = '''"""Fictional records; nothing here is real."""
+_APP = '''"""Fictional data; nothing here is real."""
 
 
-def dose_label(mg):
-    """A dose as text. Zero and negatives are refused."""
-    if mg <= 0:
+def price_label(cents):
+    """A price as text. Zero and negatives are refused."""
+    if cents <= 0:
         return None
-    return f"{mg} mg"
+    return f"${cents // 100}.{cents % 100:02d}"
 
 
 def normalise_name(s):
     return s.strip()
 '''
 
-_TEST_X = '''import sys, unittest
+_TEST_APP = '''import sys, unittest
 sys.path.insert(0, ".")
-from server import x
+from src import app
 
 
-class Dose(unittest.TestCase):
+class Price(unittest.TestCase):
     def test_positive(self):
-        self.assertEqual(x.dose_label(5), "5 mg")
+        self.assertEqual(app.price_label(123), "$1.23")
 
     def test_zero_refused(self):
-        self.assertIsNone(x.dose_label(0))
+        self.assertIsNone(app.price_label(0))
 
 
 if __name__ == "__main__":
     unittest.main()
 '''
 
-_CHECK_YML = '''name: check
+_CI_YML = '''name: ci
 on: [push]
 jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-      - run: python tests/test_x.py
+      - run: python tests/test_app.py
+'''
+
+_RATCHET_TOML = '''# The fixture's settings: a small Python project laid out like the defaults expect.
+[project]
+name = "fixture"
+description = "A throwaway project for testing the ratchet tools; its data is fictional."
+
+[tests]
+run_one = "python {files}"
+run_all = "python -m unittest discover -s tests"
 '''
 
 
 def fixture_repo(scenario: str = "fix") -> dict[str, Any]:
-    """Build a throwaway git repository shaped like Sanguity (server/x.py, tests/test_x.py, check.yml) with a base and a
-    head commit, to exercise the tools. Scenarios: `fix` (head fixes a bug and adds the test that fails on base, so
-    revert_proof passes), `weakened` (head skips a test and adds `|| true` to CI, so check_weakened hits), `unproved` (head
-    adds a test that passes without the fix, so revert_proof fails), `clean` (docs only). Delete the folder when done."""
+    """Build a throwaway git repository shaped like a small project (src/app.py, tests/test_app.py, docs/usage.md, a CI
+    workflow and a committed .ratchet.toml) with a base and a head commit, to exercise the tools. Scenarios: `fix`
+    (head fixes a bug and adds the test that fails on base, so revert_proof passes), `weakened` (head skips a test and
+    adds `|| true` to CI, so check_weakened hits), `unproved` (head adds a test that passes without the fix, so
+    revert_proof fails), `clean` (docs only). Delete the folder when done."""
     if scenario not in ("fix", "weakened", "unproved", "clean"):
         raise ToolError("scenario must be fix, weakened, unproved or clean")
-    root = Path(tempfile.mkdtemp(prefix=f"sanguity-fixture-{scenario}-"))
+    root = Path(tempfile.mkdtemp(prefix=f"ratchet-fixture-{scenario}-"))
     env = {**os.environ, "GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
            "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid"}
 
@@ -999,27 +1169,29 @@ def fixture_repo(scenario: str = "fix") -> dict[str, Any]:
     def write(rel: str, content: str) -> None:
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
+        p.write_text(content, encoding="utf-8", newline="\n")
 
     g("init", "-q", "-b", "main")
     g("config", "commit.gpgsign", "false")
-    write("server/__init__.py", "")
-    write("server/x.py", _SERVER_X)
-    write("tests/test_x.py", _TEST_X)
-    write(".github/workflows/check.yml", _CHECK_YML)
-    write("docs/database.md", "# Database\n\nNo tables yet.\n")
+    g("config", "core.autocrlf", "false")
+    write(rc.FILENAME, _RATCHET_TOML)
+    write("src/__init__.py", "")
+    write("src/app.py", _APP)
+    write("tests/test_app.py", _TEST_APP)
+    write(".github/workflows/ci.yml", _CI_YML)
+    write("docs/usage.md", "# Usage\n\nNothing to set up yet.\n")
     g("add", "-A")
-    g("commit", "-q", "-m", "Base: dose labels and a name normaliser")
+    g("commit", "-q", "-m", "Base: price labels and a name normaliser")
     base = g("rev-parse", "HEAD")
     if scenario in ("fix", "unproved"):
         if scenario == "fix":
-            write("server/x.py", _SERVER_X.replace('return s.strip()', 'return " ".join(s.split())'))
+            write("src/app.py", _APP.replace('return s.strip()', 'return " ".join(s.split())'))
         else:  # a code change the new test doesn't depend on
-            write("server/x.py", _SERVER_X.replace('    return s.strip()', '    # Leading and trailing spaces only.\n    return s.strip()'))
+            write("src/app.py", _APP.replace('    return s.strip()', '    # Leading and trailing spaces only.\n    return s.strip()'))
         expected = "Ada Lovelace" if scenario == "fix" else "Ada   Lovelace"
-        write("tests/test_x.py", _TEST_X.replace("if __name__", f'''class Names(unittest.TestCase):
+        write("tests/test_app.py", _TEST_APP.replace("if __name__", f'''class Names(unittest.TestCase):
     def test_inner_spaces(self):
-        self.assertEqual(x.normalise_name("  Ada   Lovelace "), "{expected}")
+        self.assertEqual(app.normalise_name("  Ada   Lovelace "), "{expected}")
 
 
 if __name__'''))
@@ -1027,46 +1199,16 @@ if __name__'''))
         g("commit", "-q", "-m", "Collapse inner spaces when normalising names" if scenario == "fix" else
           "Add a names test")
     elif scenario == "weakened":
-        write("tests/test_x.py", _TEST_X.replace("    def test_zero_refused", "    @unittest.skip('flaky')\n    def test_zero_refused"))
-        write(".github/workflows/check.yml", _CHECK_YML.replace("python tests/test_x.py", "python tests/test_x.py || true"))
+        write("tests/test_app.py", _TEST_APP.replace("    def test_zero_refused", "    @unittest.skip('flaky')\n    def test_zero_refused"))
+        write(".github/workflows/ci.yml", _CI_YML.replace("python tests/test_app.py", "python tests/test_app.py || true"))
         g("add", "-A")
         g("commit", "-q", "-m", "Quiet the zero test")
     else:
-        write("docs/database.md", "# Database\n\nOne table: doses.\n")
+        write("docs/usage.md", "# Usage\n\nCall price_label with a price in cents.\n")
         g("add", "-A")
-        g("commit", "-q", "-m", "Document the doses table")
+        g("commit", "-q", "-m", "Document price_label")
     head = g("rev-parse", "HEAD")
     py = Path(sys.executable).as_posix()
     return {"path": str(root), "base": base, "head": head, "scenario": scenario,
-            "test_command": f'"{py}" tests/test_x.py',
+            "test_command": f'"{py}" tests/test_app.py',
             "note": "a temporary folder; delete it when done"}
-
-
-AUDIT_STATUS = {
-    "H1": "revert_proof tool", "H2": "select_tests tool", "H3": "a PreToolUse hook in Sanguity's repo settings (not this server)",
-    "H4": "a PreToolUse hook in Sanguity's repo settings (not this server)", "H5": "permission rules in Sanguity's repo settings",
-    "H6": "permission rules in Sanguity's repo settings", "H7": "verify_report tool",
-    "H8": "metrics_round accepts findings; metrics_next tool", "H9": "a SessionStart hook in Sanguity's repo settings",
-    "M1": "a test in Sanguity", "M2": "a test in Sanguity", "M3": "a test in Sanguity", "M4": "an issue form in Sanguity",
-    "M5": "review_package returns risks and deleted_guards", "M6": "self_check tool",
-    "M7": "not done: a saved workflow with finding schemas", "M8": "not done: agent definitions", "M9": "check_weakened excuses "
-    "`weakened: <reason>` hits", "M10": "a test in Sanguity", "L1": "not done", "L2": "not done", "L3": "a GitHub setting",
-    "L4": "not done", "L5": "not done", "L6": "plugin_check tool (dev endpoint)", "L7": "a SessionStart hook in Sanguity",
-}
-
-
-def audit_status() -> dict[str, Any]:
-    """Each candidate in DeterminismAudit.md section 3 (H1 … L7) with the instruction it replaces, the mechanism the audit
-    proposed, and what implements it today: a tool on this server, a rule that belongs in Sanguity's own repository, or
-    not done."""
-    path = PLUGIN_ROOT / "DeterminismAudit.md"
-    rows = []
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            m = re.match(r"^\|\s*([HML]\d+)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|", line)
-            if m:
-                rows.append({"id": m.group(1), "instruction": m.group(2), "mechanism": m.group(3),
-                             "status": AUDIT_STATUS.get(m.group(1), "unknown")})
-    return {"audit": str(path), "items": rows,
-            "tools_here": sorted({v.split(" tool")[0].split(" returns")[0].split(" accepts")[0].split(" excuses")[0]
-                                  for v in AUDIT_STATUS.values() if "tool" in v or "returns" in v or "accepts" in v or "excuses" in v})}

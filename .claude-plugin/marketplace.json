@@ -1,17 +1,17 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
   "name": "ratchet",
-  "description": "The Sanguity workflow plugin.",
+  "description": "ratchet: an issue-to-merge agent workflow for any repository.",
   "owner": {
-    "name": "Sanguity",
-    "url": "https://github.com/sanguity"
+    "name": "breisen",
+    "url": "https://github.com/breisen"
   },
   "plugins": [
     {
       "name": "ratchet",
-      "version": "0.11.1",
+      "version": "0.1.0",
       "source": "./",
-      "description": "How work on Sanguity goes from issue to merge."
+      "description": "How work goes from issue to merge, in any repository that commits a .ratchet.toml."
     }
   ]
 }

@@ -1,10 +1,12 @@
 {
   "name": "ratchet",
-  "version": "0.11.1",
-  "description": "How work on Sanguity goes from issue to merge: sizing, firm rules, a Sanguity self-check, tests that bite, review rounds that converge, lean agent briefs and landing.",
+  "version": "0.1.0",
+  "description": "How work on any repository goes from issue to merge: sizing, firm rules, a configurable self-check, tests that bite, review rounds that converge, lean agent briefs and landing. A project adopts it by committing a .ratchet.toml.",
   "author": {
-    "name": "Sanguity"
+    "name": "breisen",
+    "url": "https://github.com/breisen"
   },
-  "repository": "https://github.com/sanguity/ratchet",
+  "homepage": "https://github.com/breisen/ratchet",
+  "repository": "https://github.com/breisen/ratchet",
   "skills": "./skills"
 }

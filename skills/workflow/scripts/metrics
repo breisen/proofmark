@@ -1,61 +1,181 @@
 #!/usr/bin/env python3
-"""Measure whether the Sanguity workflow is working. Standard library only; reads local files and, with --github,
-the GitHub CLI. Writes only the metrics log.
+"""Measure whether the ratchet workflow is working in this project. Standard library only; reads local files and,
+with --github, the GitHub CLI. Writes only the metrics log.
 
-  metrics report [--split DATE] [--since DATE] [--github] [--json] [--by change [--limit N]]
-      Agents' token use and full browser-check runs, from Claude Code's own transcripts (no logging needed); review
+  metrics report [--split DATE|none] [--since DATE] [--github] [--json] [--by change [--limit N]] [--all-projects]
+      Agents' token use and full long-check runs, from Claude Code's own transcripts (no logging needed); review
       rounds and escaped bugs from the log; bug issues from GitHub with --github. --split compares before and after a
-      date (the plugin went in on 2026-12-05); without it, by ISO week.
+      date; it defaults to metrics.adopted (the date the project took up the workflow), and without either (or with
+      --split none) the report goes by ISO week.
       --by change: what each change cost, a change being a branch (or the pull request it went into). Every model call
       is tied to the git branch its transcript line names; a subagent's calls go to the change its lead was on when it
-      started; Antigravity jobs a lead started go to the same change, counted apart (Google's tokens, not Anthropic's).
-      A branch used again after a gap of over a week is a new change. With --github, branches are matched to pull
-      requests and their size (lines added and removed).
+      started; delegated (Antigravity) jobs a lead started go to the same change, counted apart (another vendor's
+      tokens). A branch used again after a gap of over a week is a new change. With --github, branches are matched to
+      pull requests and their size (lines added and removed).
+      The log is shared by every project on the machine: a report reads this project's records (and old ones that
+      name no project); --all-projects reads every project's. Transcripts are always this project's.
   metrics round --change ID --round N --gating G --other O [--confirmed C --rejected R --unresolved U]
-                [--fix-induced F] [--tests-added T] [--classes DATA,ACC] [--note TEXT]
+                [--fix-induced F] [--tests-added T] [--classes CLASS,CLASS] [--note TEXT]
                 [--role pr-review --model opus --effort high] [--by-model JSON]
-      Log one review round, after its findings are sorted (workflow §6). --role, --model and --effort say who
-      reviewed; --by-model counts findings per model that found them: {"opus": {"found": 4, "confirmed": 3,
-      "gating": 1, "rejected": 1, "only_it": 2}, "gemini-4-carbon-high": {...}}.
-  metrics escaped --change ID --found-by owner|dev|review|ci|user [--class DATA] [--issue N] [--note TEXT]
+      Log one review round, after its findings are sorted (workflow §6). --classes are self-check class ids (ACC ...
+      TEST). --role, --model and --effort say who reviewed; --by-model counts findings per model that found them:
+      {"opus": {"found": 4, "confirmed": 3, "gating": 1, "rejected": 1, "only_it": 2}, "sonnet": {...}}.
+  metrics escaped --change ID --found-by owner|dev|review|ci|user [--class CLASS] [--issue N] [--note TEXT]
       Log a bug found in code that had already been merged.
 
-The log is $RATCHET_METRICS_LOG, or ~/.claude/sanguity-metrics.jsonl. Transcripts are found with
-$RATCHET_TRANSCRIPTS (a glob of project folders), or ~/.claude/projects/-work-sanguity*. --by change reads delegated
-Antigravity jobs from $RATCHET_DELEGATE_DIR, or ~/.cache/ratchet/delegate (the MCP server's setting).
---github runs $RATCHET_GH_CLI, or gh on PATH.
+Every command takes --repo PATH: the project (default: the current folder). Its .ratchet.toml,
+read with ratchet_config.py beside this script, gives the project's name (each record carries it), its GitHub
+repository (project.github_repo) and bug label (github.bug_label), its default branch, how a full long-check run looks
+(long_check.run_pattern, long_check.command and long_check.list_parts; not counted when the project has no long
+check), the targets (metrics.targets), the peak threshold (metrics.peak_threshold), the round limit
+(review.max_rounds) and the default --split (metrics.adopted).
+
+The log is $RATCHET_METRICS_LOG, or ~/.claude/ratchet-metrics.jsonl. Transcripts are found with $RATCHET_TRANSCRIPTS
+(a glob of project folders; several are separated by the system's path separator), else metrics.transcripts, else
+Claude Code's own folders for this repository: ~/.claude/projects (or $CLAUDE_CONFIG_DIR/projects) holds one folder per
+working folder, named by its absolute path with every character that isn't a letter or a digit turned into "-", so the
+main worktree's folder and its worktrees' folders (which start with that name and "-") are read. --by change reads
+delegated jobs from $RATCHET_DELEGATE_DIR, or ~/.cache/ratchet/delegate (the MCP server's setting). --github runs
+$RATCHET_GH_CLI, or gh on PATH.
 """
 import argparse, bisect, datetime as dt, glob, json, os, re, statistics, subprocess, sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ratchet_config  # noqa: E402  (beside this script, in the plugin and in a checkout's copy alike)
+
 JOBS = os.path.expanduser(os.environ.get("RATCHET_DELEGATE_DIR", "~/.cache/ratchet/delegate"))
-LOG = os.path.expanduser(os.environ.get("RATCHET_METRICS_LOG", "~/.claude/sanguity-metrics.jsonl"))
-PROJECTS = os.path.expanduser(os.environ.get("RATCHET_TRANSCRIPTS", "~/.claude/projects/-work-sanguity*"))
+LOG = os.path.expanduser(os.environ.get("RATCHET_METRICS_LOG", "~/.claude/ratchet-metrics.jsonl"))
 FOUND_BY = ("owner", "dev", "review", "ci", "user")
 BY_MODEL = ("found", "confirmed", "gating", "rejected", "only_it")
-REPO = "sanguity/sanguity"
 # A branch's activity more than this many days apart is two changes (a branch name used again later).
 GAP_DAYS = 7
-# A run of the browser check: python, its own flags, then the script, and the arguments up to the end of that command.
-# Reads of the file (grep, sed, an edit) and py_compile don't match.
-# A delegated Antigravity job's id, in delegate_start's result as JSON (escaped or not).
+# A delegated (Antigravity) job's id, in delegate_start's result as JSON (escaped or not).
 JOB_ID = re.compile(r'\\?"job\\?"\s*:\s*\\?"(\d{8}-\d{6}-[0-9a-f]{6})')
 # A branch with no pull request and no logged review round counts as a change only from this many fresh tokens:
 # below it, it is a stray (a subagent switching its lead's worktree, a quick look at an old branch).
 MIN_CHANGE_FRESH = 100_000
 # Nothing under this counts as a change, PR or not: a session that only linked a pull request someone else wrote.
 MIN_ANY_CHANGE = 10_000
-# Branches that name no change: a worktree's placeholder, a detached HEAD, the default branch.
-PLACEHOLDER = re.compile(r"^(?:HEAD|main|master|worktree-.*)$")
-BROWSER_RUN = re.compile(r"\bpython3?(?:\s+-[A-Za-z]+)*\s+(?:\S*/)?tests/browser_check\.py\b([^;&|\n]*)")
 
-# Proposed targets (README, Outcomes). A target is a claim to test, not a fact; change it here when the owner does.
-TARGETS = {
-    "share_peak_over_300k": ("share of agents whose context passed 300k tokens", "<=", 0.05),
-    "full_browser_per_agent": ("full browser-check runs per agent", "<=", 0.05),
-    "median_rounds": ("median review rounds per change", "<=", 3),
-    "changes_over_5": ("changes past round 5", "<=", 0),
-    "fix_induced_per_round": ("gating findings in a fix's own code, per round after the first", "<=", 0.5),
+# What each target measures. The figures come from metrics.targets; a target is a claim to test, not a fact.
+TARGET_TEXT = {
+    "share_peak_over_threshold": "share of agents whose context passed metrics.peak_threshold tokens",
+    "full_long_check_per_agent": "full long-check runs per agent",
+    "median_rounds": "median review rounds per change",
+    "changes_over_max_rounds": "changes past review.max_rounds",
+    "fix_induced_per_round": "gating findings in a fix's own code, per round after the first",
 }
+
+# The project's settings, filled in by setup() from its .ratchet.toml before any command runs.
+CFG = None
+PROJECT = ""            # project.name: written on each record; a report reads only its own records
+ALL_PROJECTS = False    # --all-projects: read every project's records
+REPO = ""               # project.github_repo (owner/name); "" = unknown, so GitHub isn't asked
+BUG_LABEL = "bug"
+TRANSCRIPTS = []        # globs of Claude Code project folders
+TARGETS = {}            # name -> (what it measures, "<=", figure)
+PEAK = 300_000
+MAX_ROUNDS = 5
+# Branches that name no change: a worktree's placeholder, a detached HEAD, the default branch.
+PLACEHOLDER = re.compile(r"^(?:HEAD|main|worktree-.*)$")
+# A run of the long check: long_check.run_pattern, and the arguments up to the end of that command. None = off.
+LONG_RUN = None
+PART_FLAG = None        # the flag before {part} in long_check.command ("--part"), or "" when {part} stands alone
+PART_WORDS = 0          # the words long_check.command has after its first two, {part} left out
+LIST_RUN = None         # long_check.list_parts as a regex: a run that only lists the parts
+
+
+def encode_folder(path):
+    """Claude Code's name for a working folder's transcripts: the absolute path, every character that isn't a letter
+    or a digit turned into "-" (C:\\Users\\me\\app -> C--Users-me-app, /work/app -> -work-app)."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def main_worktree(root):
+    """The main worktree's folder: the parent of git's common dir (a linked worktree shares it). root when git can't
+    say."""
+    try:
+        p = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=str(root), capture_output=True, text=True,
+                           timeout=30, stdin=subprocess.DEVNULL,
+                           **({"creationflags": 0x08000000} if os.name == "nt" else {}))  # CREATE_NO_WINDOW
+    except (OSError, subprocess.SubprocessError):
+        return str(root)
+    common = p.stdout.strip()
+    if p.returncode or not common:
+        return str(root)
+    c = common if os.path.isabs(common) else os.path.join(str(root), common)
+    return os.path.dirname(os.path.normpath(os.path.abspath(c)))
+
+
+def transcript_globs(cfg):
+    """Where the transcripts are: $RATCHET_TRANSCRIPTS, else metrics.transcripts, else Claude Code's folders for the
+    main worktree, this worktree and the worktrees under or beside them (their names start with the main one's and
+    "-")."""
+    env = os.environ.get("RATCHET_TRANSCRIPTS", "").strip()
+    if env:
+        return [os.path.expanduser(g) for g in env.split(os.pathsep) if g.strip()]
+    if cfg.get("metrics.transcripts"):
+        return [os.path.expanduser(g) for g in cfg.get("metrics.transcripts")]
+    base = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects")
+    out = []
+    for folder in dict.fromkeys((main_worktree(cfg.root), str(cfg.root))):
+        name = glob.escape(encode_folder(folder))
+        for g in (os.path.join(base, name), os.path.join(base, name + "-*")):
+            if g not in out:
+                out.append(g)
+    return out
+
+
+def setup(repo, all_projects=False):
+    """Read the project's settings into the module's globals."""
+    global CFG, PROJECT, ALL_PROJECTS, REPO, BUG_LABEL, TRANSCRIPTS, TARGETS, PEAK, MAX_ROUNDS, PLACEHOLDER
+    global LONG_RUN, PART_FLAG, PART_WORDS, LIST_RUN
+    CFG = cfg = ratchet_config.load(repo)
+    PROJECT, ALL_PROJECTS = cfg.get("project.name"), all_projects
+    REPO, BUG_LABEL = cfg.get("project.github_repo"), cfg.get("github.bug_label")
+    TRANSCRIPTS = transcript_globs(cfg)
+    TARGETS = {k: (TARGET_TEXT.get(k, k), "<=", v) for k, v in cfg.get("metrics.targets").items()}
+    PEAK, MAX_ROUNDS = cfg.get("metrics.peak_threshold"), cfg.get("review.max_rounds")
+    PLACEHOLDER = re.compile(r"^(?:HEAD|" + re.escape(cfg.get("project.default_branch")) + r"|worktree-.*)$")
+    pattern, command, listing = (cfg.get(f"long_check.{k}") for k in ("run_pattern", "command", "list_parts"))
+    LONG_RUN = re.compile(pattern) if pattern else None
+    words = command.split()
+    at = next((i for i, w in enumerate(words) if "{part}" in w), None)
+    PART_FLAG, PART_WORDS = None, max(0, len(words) - 2)
+    if at is not None:
+        w = words[at]
+        if w.startswith("-") and w.index("{part}") > 0:  # --part={part}
+            PART_FLAG = w[:w.index("{part}")]
+        elif at > 0 and words[at - 1].startswith("-"):  # --part {part}
+            PART_FLAG = words[at - 1]
+        else:  # {part} on its own: a run with more words than the command's own is one part
+            PART_FLAG, PART_WORDS = "", max(0, len(words) - 3)
+    LIST_RUN = re.compile(r"\s+".join(re.escape(w) for w in listing.split()) + r"(?![^\s;&|])") \
+        if listing.strip() else None
+
+
+def long_check_run(command):
+    """How many full runs and part runs of the long check a shell command makes (a listing of its parts is
+    neither). (0, 0) when the project has no long check."""
+    full = parts = 0
+    if LONG_RUN is None:
+        return 0, 0
+    for run in LONG_RUN.finditer(command):
+        if LIST_RUN and LIST_RUN.match(command, run.start()):
+            continue
+        args = re.split(r"[;&|\n]", command[run.end():], 1)[0]
+        if PART_FLAG:
+            part = re.search(r"(?:^|\s)" + re.escape(PART_FLAG) + ("" if PART_FLAG.endswith("=") else r"(?:\s|=|$)"),
+                             args)
+        elif PART_FLAG == "":
+            part = len(args.split()) > PART_WORDS
+        else:
+            part = False
+        if part:
+            parts += 1
+        else:
+            full += 1
+    return full, parts
 
 
 def die(msg):
@@ -72,6 +192,7 @@ def day(s):
 
 
 def append(rec):
+    rec["project"] = PROJECT
     rec["at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     with open(LOG, "a", encoding="utf-8") as f:
@@ -80,6 +201,8 @@ def append(rec):
 
 
 def read_log():
+    """The log's records: this project's and those that name no project (written before records named one), or
+    every project's with --all-projects."""
     out = []
     if not os.path.exists(LOG):
         return out
@@ -87,9 +210,11 @@ def read_log():
         for n, line in enumerate(f, 1):
             if line.strip():
                 try:
-                    out.append(json.loads(line))
+                    r = json.loads(line)
                 except json.JSONDecodeError:
                     die(f"{LOG}:{n} isn't JSON; fix or remove that line")
+                if ALL_PROJECTS or not isinstance(r, dict) or r.get("project") in (None, "", PROJECT):
+                    out.append(r)
     return out
 
 
@@ -103,9 +228,9 @@ def read_log():
 # - Subagents live in <session>/subagents/agent-*.jsonl, workflow agents one level further down, in workflows/<id>/.
 # - Tool results come back on a user line as tool_result items whose tool_use_id names the call.
 def scan_transcript(path):
-    """Usage per model call (deduplicated by message id), the time span and full browser-check runs. For --by change
+    """Usage per model call (deduplicated by message id), the time span and full long-check runs. For --by change
     also each call's branch and message id, the pull requests linked in this repository (with their time), and the
-    Antigravity jobs this session started with delegate_start (with theirs)."""
+    delegated jobs this session started with delegate_start (with theirs)."""
     calls, first, last, full, parts = {}, None, None, 0, 0
     prs, jobs, starts = [], {}, set()
     with open(path, encoding="utf-8", errors="replace") as f:
@@ -140,14 +265,8 @@ def scan_transcript(path):
                     if j:
                         jobs.setdefault(j.group(1), ts)
                 if c.get("type") == "tool_use" and c.get("name") == "Bash":
-                    for run in BROWSER_RUN.finditer(str((c.get("input") or {}).get("command", ""))):
-                        args = run.group(1)
-                        if "--parts" in args:
-                            continue
-                        if "--part" in args:
-                            parts += 1
-                        else:
-                            full += 1
+                    f_, p_ = long_check_run(str((c.get("input") or {}).get("command", "")))
+                    full, parts = full + f_, parts + p_
     peak = cum = fresh = out = 0
     models = {}
     timeline = []
@@ -160,15 +279,16 @@ def scan_transcript(path):
         timeline.append((ts or "", branch, f, mid))
     model = max(models, key=models.get) if models else None
     return {"start": first, "end": last, "calls": len(calls), "peak": peak, "cumulative": cum, "fresh": fresh, "output": out,
-            "model": model, "full_browser": full, "part_browser": parts,
+            "model": model, "full_long_check": full, "part_long_check": parts,
             "timeline": sorted(timeline, key=lambda x: x[0]), "prs": prs, "jobs": jobs}
 
 
 def agents():
     out = []
     # Agent-tool subagents, and Workflow script agents one folder further down.
-    paths = (glob.glob(os.path.join(PROJECTS, "*", "subagents", "agent-*.jsonl"))
-             + glob.glob(os.path.join(PROJECTS, "*", "subagents", "workflows", "*", "agent-*.jsonl")))
+    paths = sorted({p for g in TRANSCRIPTS for p in
+                    glob.glob(os.path.join(g, "*", "subagents", "agent-*.jsonl"))
+                    + glob.glob(os.path.join(g, "*", "subagents", "workflows", "*", "agent-*.jsonl"))})
     for p in paths:
         a = scan_transcript(p)
         if not a["start"] or not a["calls"]:
@@ -185,7 +305,8 @@ def agents():
 
 
 def leads():
-    return [dict(scan_transcript(p), path=p) for p in glob.glob(os.path.join(PROJECTS, "*.jsonl"))]
+    paths = sorted({p for g in TRANSCRIPTS for p in glob.glob(os.path.join(g, "*.jsonl"))})
+    return [dict(scan_transcript(p), path=p) for p in paths]
 
 
 def gh():
@@ -194,8 +315,13 @@ def gh():
     return [sys.executable, exe] if exe.endswith(".py") else [exe]
 
 
+NO_REPO = "project.github_repo is unknown (set it in .ratchet.toml, or add an origin remote)"
+
+
 def github_bugs(since):
-    cmd = gh() + ["issue", "list", "--repo", REPO, "--label", "bug", "--state", "all", "--limit", "1000",
+    if not REPO:
+        return None, NO_REPO
+    cmd = gh() + ["issue", "list", "--repo", REPO, "--label", BUG_LABEL, "--state", "all", "--limit", "1000",
            "--json", "number,createdAt"]
     if since:
         cmd += ["--search", f"created:>={since.date().isoformat()}"]
@@ -221,14 +347,22 @@ def pct(xs, q):
     return xs[min(len(xs) - 1, int(q * (len(xs) - 1) + 0.5))] if xs else 0
 
 
+def config_notes():
+    """The project's .ratchet.toml notes and problems, for a report's notes."""
+    return [f"config: {n}" for n in CFG.notes] + [f"config problem: {p}" for p in CFG.problems]
+
+
 def report(a):
     split = day(a.split) if a.split else None
     since = day(a.since) if a.since else None
     keep = lambda ts: ts and (since is None or day(ts) >= since)
     if a.by == "change":
         return by_change(a, split, keep)
-    res = {"split": a.split, "since": a.since, "agents": {}, "leads": {}, "rounds": {}, "models": {}, "escaped": {},
-           "github": {}, "notes": []}
+    res = {"project": "all" if ALL_PROJECTS else PROJECT, "split": a.split, "since": a.since, "agents": {},
+           "leads": {}, "rounds": {}, "models": {}, "escaped": {}, "github": {}, "notes": config_notes()}
+    if LONG_RUN is None:
+        res["notes"].append("full long-check runs aren't counted: the project sets no long_check.command "
+                            "(or long_check.run_pattern)")
 
     groups = {}
     for x in agents():
@@ -240,13 +374,14 @@ def report(a):
             "agents": len(xs),
             "median_peak_k": round(statistics.median(peaks) / 1000),
             "p90_peak_k": round(pct(peaks, 0.9) / 1000),
-            "share_peak_over_300k": round(sum(p > 300_000 for p in peaks) / len(xs), 2),
+            "share_peak_over_threshold": round(sum(p > PEAK for p in peaks) / len(xs), 2),
             "median_fresh_k": round(statistics.median(x["fresh"] for x in xs) / 1000),
             "total_fresh_m": round(sum(x["fresh"] for x in xs) / 1e6, 1),
             "median_processed_k": round(statistics.median(x["cumulative"] for x in xs) / 1000),
             "median_output_k": round(statistics.median(x["output"] for x in xs) / 1000, 1),
-            "full_browser_per_agent": round(sum(x["full_browser"] for x in xs) / len(xs), 3),
         }
+        if LONG_RUN is not None:
+            res["agents"][k]["full_long_check_per_agent"] = round(sum(x["full_long_check"] for x in xs) / len(xs), 3)
     lg = {}
     for x in leads():
         if keep(x["start"]):
@@ -272,7 +407,7 @@ def report(a):
             "changes": len(cs),
             "median_rounds": statistics.median(rounds),
             "max_rounds": max(rounds),
-            "changes_over_5": sum(n > 5 for n in rounds),
+            "changes_over_max_rounds": sum(n > MAX_ROUNDS for n in rounds),
             "gating": sum(r["gating"] for r in allr),
             "other": sum(r["other"] for r in allr),
             "verifier_rejected_share": round(sum(r.get("rejected", 0) for r in allr) / judged, 2) if judged else None,
@@ -379,7 +514,7 @@ def lead_of(agent_path):
 
 
 def agy_job(job):
-    """An Antigravity job's minutes and tokens, from its job folder. tokens is None when agy gave no usage (timed out,
+    """A delegated (Antigravity) job's minutes and tokens, from its job folder. tokens is None when agy gave no usage (timed out,
     cancelled, failed); minutes then come from the job's start and end. None when the folder is gone."""
     d = os.path.join(JOBS, job)
 
@@ -406,6 +541,8 @@ def agy_job(job):
 
 
 def github_prs():
+    if not REPO:
+        return None, NO_REPO
     cmd = gh() + ["pr", "list", "--repo", REPO, "--state", "all", "--limit", "2000",
            "--json", "number,headRefName,additions,deletions,mergedAt,closedAt,createdAt"]
     try:
@@ -431,10 +568,10 @@ def log_target(name):
 
 
 def by_change(a, split, keep):
-    """Cost per change. Every model call, agent, Antigravity job and pull-request link becomes an event on a branch;
+    """Cost per change. Every model call, agent, delegated job and pull-request link becomes an event on a branch;
     a branch's events more than GAP_DAYS apart are separate changes (a name used again later); changes whose pull
     request is the same are one."""
-    notes = []
+    notes = config_notes()
     events = {}     # branch -> [(epoch, kind, value)]
     loose = []      # (ts, fresh) for calls on no change branch
     seen_calls, seen_jobs = set(), set()
@@ -469,7 +606,7 @@ def by_change(a, split, keep):
             if b:
                 add(b, ts, "job", job)
             else:
-                notes.append(f"Antigravity job {job} was started on no change branch: not counted")
+                notes.append(f"delegated job {job} was started on no change branch: not counted")
     for x in sorted(agents(), key=lambda x: x["start"] or ""):
         fresh = 0
         for _, _, f, mid in x["timeline"]:
@@ -640,7 +777,8 @@ def by_change(a, split, keep):
                      "throughout), left out of the per-change figures: "
                      + ", ".join(f"{k} {v}k" for k, v in unattributed.items()))
     shown = rows if a.limit is None else (rows[-a.limit:] if a.limit else [])
-    return {"split": a.split, "since": a.since, "by": "change", "summary": summary, "changes": shown,
+    return {"project": "all" if ALL_PROJECTS else PROJECT, "split": a.split, "since": a.since, "by": "change",
+            "summary": summary, "changes": shown,
             "change_count": len(rows), "unattributed_k": unattributed, "notes": notes}
 
 
@@ -654,9 +792,9 @@ COMPARABLE = {"median_fresh_k", "p90_fresh_k", "median_agents", "median_fresh_k_
 
 def show_changes(res):
     head = f"split at {res['split']}" if res["split"] else "by ISO week"
-    print(f"Sanguity workflow cost per change ({head}{', since ' + res['since'] if res['since'] else ''})\n")
+    print(f"{res['project']}: workflow cost per change ({head}{', since ' + res['since'] if res['since'] else ''})\n")
     print("A change is a branch, or the pull request its branches went into. fresh: new input and output tokens, lead\n"
-          "and its Claude Code agents together. agy: Antigravity's own tokens (Google's quota), counted apart.")
+          "and its Claude Code agents together. agy: delegated (Antigravity) jobs' own tokens, counted apart.")
     if not res["summary"]:
         print("  nothing yet\n")
     before = res["summary"].get("before") if res["split"] else None
@@ -700,7 +838,7 @@ def change(before, period, k, v):
 
 def show(res):
     head = f"split at {res['split']}" if res["split"] else "by ISO week"
-    print(f"Sanguity workflow metrics ({head}{', since ' + res['since'] if res['since'] else ''})\n")
+    print(f"{res['project']}: workflow metrics ({head}{', since ' + res['since'] if res['since'] else ''})\n")
     sections = [
         ("Agents (from transcripts). Tokens in thousands (_k) or millions (_m). peak: the context at its largest, as an\n"
          "agent's completion notice reports it. fresh: new input and output, the cost that matters. processed: fresh plus\n"
@@ -725,7 +863,7 @@ def show(res):
                 print(f"    {k:28} {v}{change(before, period, k, v)}{check(k, v)}")
         print()
     if res["github"]:
-        print("Issues labelled bug opened on GitHub (a proxy: it counts every bug report, escaped or not)")
+        print(f"Issues labelled {BUG_LABEL} opened on GitHub (a proxy: it counts every bug report, escaped or not)")
         for period, n in res["github"].items():
             print(f"  {period:12} {n}")
         print()
@@ -761,14 +899,17 @@ def by_model(s):
 def main():
     ap = argparse.ArgumentParser(prog="metrics", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("report")
-    r.add_argument("--split")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--repo", help="the project: any folder in its repository (default: the current folder)")
+    r = sub.add_parser("report", parents=[common])
+    r.add_argument("--split", help="YYYY-MM-DD, or none for ISO weeks (default: metrics.adopted)")
+    r.add_argument("--all-projects", action="store_true", help="read every project's records in the log")
     r.add_argument("--since")
     r.add_argument("--github", action="store_true")
     r.add_argument("--json", action="store_true")
     r.add_argument("--by", choices=("change",), help="change: cost per change instead of per agent and period")
     r.add_argument("--limit", type=nonneg, help="with --by change: list only the latest N changes")
-    o = sub.add_parser("round")
+    o = sub.add_parser("round", parents=[common])
     o.add_argument("--change", required=True, help="the branch or PR number the round reviewed (so --by change "
                    "can join it; an issue number can't be told from a PR's)")
     o.add_argument("--round", required=True, type=nonneg)
@@ -782,17 +923,24 @@ def main():
     o.add_argument("--model", default="")
     o.add_argument("--effort", default="")
     o.add_argument("--by-model", type=by_model, default=None)
-    e = sub.add_parser("escaped")
+    e = sub.add_parser("escaped", parents=[common])
     e.add_argument("--change", required=True, help="the change the bug got through, or 'unknown'")
     e.add_argument("--found-by", required=True, choices=FOUND_BY)
     e.add_argument("--class", dest="cls", default="")
     e.add_argument("--issue", type=nonneg)
     e.add_argument("--note", default="")
     a = ap.parse_args()
+    if a.repo is not None and not os.path.isdir(os.path.expanduser(a.repo)):
+        die(f"--repo isn't a folder: {a.repo}")
+    setup(os.path.expanduser(a.repo) if a.repo else None, getattr(a, "all_projects", False))
 
     if a.cmd == "report":
         if a.limit is not None and a.by != "change":
             die("--limit goes with --by change")
+        if a.split is None:
+            a.split = CFG.get("metrics.adopted") or None
+        elif a.split.strip().lower() in ("", "none"):
+            a.split = None
         res = report(a)
         if a.json:
             print(json.dumps(res, indent=2))

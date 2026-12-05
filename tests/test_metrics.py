@@ -1,8 +1,10 @@
 """Tests for `metrics report --by change`: tokens tied to changes from synthetic Claude Code transcripts, delegated
-Antigravity jobs and the review-round log. Run: `python -m unittest tests/test_metrics.py`."""
+Antigravity jobs and the review-round log; what a project's .ratchet.toml changes in metrics; and check-weakened
+reading its settings from .ratchet.toml. Run: `python -m unittest tests/test_metrics.py`."""
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 METRICS = ROOT / "skills" / "workflow" / "scripts" / "metrics"
+CHECK_WEAKENED = ROOT / "skills" / "workflow" / "scripts" / "check-weakened"
 JOB = "20261201-100400-abcdef"
 LISTED = "20261130-090000-123456"
 TIMED_OUT = "20261202-100105-fedcba"
@@ -38,6 +41,36 @@ def write(path, lines, extra=""):
     path.write_text("".join(json.dumps(x) + "\n" for x in lines) + extra, encoding="utf-8", newline="\n")
 
 
+def git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=cwd,
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def git_repo(path, toml=None, files=None):
+    """A git repository with one commit holding .ratchet.toml (when given) and files."""
+    path.mkdir(parents=True)
+    git(path, "init", "-q", "-b", "main")
+    files = {**({".ratchet.toml": toml} if toml is not None else {}), **(files or {"README.md": "x\n"})}
+    for rel, text in files.items():
+        (path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (path / rel).write_text(text, encoding="utf-8", newline="\n")
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", "base")
+    return path.resolve()
+
+
+def bash(ts, branch, tool_id, command, msg_id):
+    """A Bash tool call, as a transcript line."""
+    return {"type": "assistant", "timestamp": ts, "gitBranch": branch,
+            "message": {"id": msg_id, "content": [{"type": "tool_use", "id": tool_id, "name": "Bash",
+                                                   "input": {"command": command}}]}}
+
+
+def encode(path):
+    """Claude Code's folder name for a working folder."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
 def job_dir(root, job, meta, result):
     d = root / job
     d.mkdir(parents=True)
@@ -49,7 +82,8 @@ class ByChange(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="metrics-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        proj = self.tmp / "projects" / "-work-sanguity--claude-worktrees-bridge-1"
+        self.repo = git_repo(self.tmp / "app", '[project]\nname = "app"\ngithub_repo = "owner/app"\n')
+        proj = self.tmp / "projects" / "-work-app--claude-worktrees-bridge-1"
         start = "mcp__plugin_ratchet_ratchet__delegate_start"
         # A lead that starts on its worktree's placeholder, works on claude/feat (PR 42, one Antigravity job it
         # starts), then on claude/other, and ends on main. A line that is JSON but not an object is skipped.
@@ -59,7 +93,7 @@ class ByChange(unittest.TestCase):
             call("m1", "2026-12-01T10:01:00Z", "worktree-bridge-1", 100_000, cached=5_000_000),
             call("m2", "2026-12-01T10:02:00Z", "claude/feat", 200_000),
             call("m2", "2026-12-01T10:02:00Z", "claude/feat", 200_000),  # the same call twice: counted once
-            {"type": "pr-link", "timestamp": "2026-12-01T10:03:00Z", "prNumber": 42, "prRepository": "sanguity/sanguity"},
+            {"type": "pr-link", "timestamp": "2026-12-01T10:03:00Z", "prNumber": 42, "prRepository": "owner/app"},
             *tool("2026-12-01T10:04:00Z", "claude/feat", "tu1", start,
                   {"job": JOB, "kind": "review", "dir": f"/x/delegate/{JOB}"}, "m2t"),
             call("m3", "2026-12-01T10:05:00Z", "claude/other", 300_000),
@@ -86,7 +120,7 @@ class ByChange(unittest.TestCase):
             call("y1", "2026-12-02T10:00:00Z", "claude/y", 150_000),
             *tool("2026-12-02T10:01:05Z", "claude/y", "tu8", start, {"job": TIMED_OUT}, "y1t"),
             {"type": "pr-link", "timestamp": "2026-12-02T10:02:00Z", "prNumber": 12,
-             "prRepository": "sanguity/ratchet", "gitBranch": "claude/y"},
+             "prRepository": "owner/other", "gitBranch": "claude/y"},
         ])
         write(proj / "s8" / "subagents" / "agent-c.jsonl", [call("c9", "2026-12-02T09:31:00Z", "claude/x", 60_000)])
         # A lead on main all along, one that glanced at an old branch, a later change, and claude/other used again
@@ -111,17 +145,20 @@ class ByChange(unittest.TestCase):
         job_dir(jobs, TIMED_OUT, {"job": TIMED_OUT, "started": started},
                 {"exit": None, "timed_out": True, "agy": None, "finished_at": "2026-12-02T10:31:05+00:00"})
         self.log = self.tmp / "log.jsonl"
-        rounds = [("claude/feat (#7)", 1, 0), ("claude/feat (#7)", 2, 1), ("#42 second pass", 3, 0), ("nope", 1, 0),
-                  ("1290", 1, 0)]
+        # The log is the machine's: this project's rounds, one written before records named a project (it counts
+        # too), and another project's round on a branch of the same name (it doesn't, unless --all-projects).
+        rounds = [("claude/feat (#7)", 1, 0, "app"), ("claude/feat (#7)", 2, 1, "app"), ("#42 second pass", 3, 0, None),
+                  ("nope", 1, 0, "app"), ("1290", 1, 0, "app"), ("claude/feat", 9, 4, "other")]
         self.log.write_text("".join(json.dumps({"kind": "round", "change": c, "round": n, "gating": 1, "other": 0,
-                                                "fix_induced": f, "at": "2026-12-01T11:00:00+00:00"}) + "\n"
-                                    for c, n, f in rounds), encoding="utf-8")
-        self.env = {**os.environ, "RATCHET_TRANSCRIPTS": str(self.tmp / "projects" / "-work-sanguity*"),
+                                                "fix_induced": f, "at": "2026-12-01T11:00:00+00:00",
+                                                **({"project": pr} if pr else {})}) + "\n"
+                                    for c, n, f, pr in rounds), encoding="utf-8")
+        self.env = {**os.environ, "RATCHET_TRANSCRIPTS": str(self.tmp / "projects" / "-work-app*"),
                     "RATCHET_METRICS_LOG": str(self.log), "RATCHET_DELEGATE_DIR": str(jobs)}
 
     def run_metrics(self, *args):
-        return subprocess.run([sys.executable, str(METRICS), "report", *args], capture_output=True, text=True,
-                              encoding="utf-8", env=self.env)
+        return subprocess.run([sys.executable, str(METRICS), "report", "--repo", str(self.repo), *args],
+                              capture_output=True, text=True, encoding="utf-8", env=self.env)
 
     def report(self, *args):
         p = self.run_metrics("--by", "change", "--json", *args)
@@ -198,7 +235,7 @@ class ByChange(unittest.TestCase):
         self.assertIn("not a date", p.stderr)
 
     def test_long_placeholder_sessions_stay_fast(self):
-        proj = self.tmp / "projects" / "-work-sanguity-big"
+        proj = self.tmp / "projects" / "-work-app-big"
         write(proj / "big.jsonl", [call(f"z{i}", f"2026-12-03T{i // 3600 % 24:02d}:{i // 60 % 60:02d}:{i % 60:02d}Z",
                                         "main", 10) for i in range(20_000)])
         t0 = time.monotonic()
@@ -207,7 +244,7 @@ class ByChange(unittest.TestCase):
 
     def test_github_and_session_edge_cases(self):
         """A fresh tree: stale PR links, a PR open across a gap, a far placeholder, and --limit past the end."""
-        proj = self.tmp / "edge" / "-work-sanguity-edge"
+        proj = self.tmp / "edge" / "-work-app-edge"
         # Claude Code repeats the last-linked PR on later turns, on whatever branch the session is on.
         write(proj / "e1.jsonl", [
             call("e1", "2026-11-20T10:00:00Z", "claude/a", 200_000),
@@ -233,7 +270,7 @@ class ByChange(unittest.TestCase):
         log = self.tmp / "edge-log.jsonl"
         log.write_text(json.dumps({"kind": "round", "change": "claude/x", "round": 2, "gating": 1, "other": 0,
                                    "at": "2026-11-10T12:00:00+00:00"}) + "\n", encoding="utf-8")
-        self.env.update(RATCHET_TRANSCRIPTS=str(self.tmp / "edge" / "-work-sanguity*"), RATCHET_METRICS_LOG=str(log),
+        self.env.update(RATCHET_TRANSCRIPTS=str(self.tmp / "edge" / "-work-app*"), RATCHET_METRICS_LOG=str(log),
                         RATCHET_GH_CLI=str(fake))
         rows = self.rows()
         self.assertEqual(rows["PR #10"]["branches"], ["claude/a"])  # the repeats on claude/b don't count
@@ -262,8 +299,9 @@ class ByChange(unittest.TestCase):
             t.metrics_report(by="agent")
         with self.assertRaises(t.ToolError):
             t.metrics_report(limit=3)
-        old = {k: os.environ.get(k) for k in ("RATCHET_TRANSCRIPTS", "RATCHET_METRICS_LOG", "RATCHET_DELEGATE_DIR")}
-        os.environ.update({k: self.env[k] for k in old})
+        old = {k: os.environ.get(k) for k in ("RATCHET_TRANSCRIPTS", "RATCHET_METRICS_LOG", "RATCHET_DELEGATE_DIR",
+                                              "RATCHET_REPO")}
+        os.environ.update({k: self.env[k] for k in old if k != "RATCHET_REPO"}, RATCHET_REPO=str(self.repo))
         try:
             r = t.metrics_report(by="change", limit=2)
         finally:
@@ -271,6 +309,182 @@ class ByChange(unittest.TestCase):
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         self.assertEqual(len(r["changes"]), 2)
         self.assertEqual(r["by"], "change")
+        self.assertEqual(r["project"], "app")
+
+    # ------------------------------------------------------------------------------------- the project's settings
+
+    def test_a_report_reads_only_its_projects_records(self):
+        self.assertEqual(self.rows()["PR #42"]["rounds"], 3)  # the other project's round 9 on claude/feat isn't here
+        feat = self.rows("--all-projects")["PR #42"]
+        self.assertEqual((feat["rounds"], feat["fix_induced"]), (9, 5))
+        r = json.loads(self.run_metrics("--json").stdout)
+        self.assertEqual(r["project"], "app")
+        self.assertEqual(sum(v["changes"] for v in r["rounds"].values()), 4)  # three of app's and the unnamed one
+        r = json.loads(self.run_metrics("--json", "--all-projects").stdout)
+        self.assertEqual(r["project"], "all")
+        self.assertEqual(sum(v["changes"] for v in r["rounds"].values()), 5)
+
+    def test_records_name_their_project(self):
+        for args in (["round", "--change", "claude/z", "--round", "1", "--gating", "0", "--other", "0"],
+                     ["escaped", "--change", "claude/z", "--found-by", "user"]):
+            p = subprocess.run([sys.executable, str(METRICS), *args, "--repo", str(self.repo)], capture_output=True,
+                               text=True, encoding="utf-8", env=self.env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+        recs = [json.loads(x) for x in self.log.read_text(encoding="utf-8").splitlines()][-2:]
+        self.assertEqual([(r["kind"], r["project"]) for r in recs], [("round", "app"), ("escaped", "app")])
+
+    def test_targets_thresholds_and_the_default_branch_come_from_the_project(self):
+        (self.repo / ".ratchet.toml").write_text(
+            '[project]\nname = "app"\ndefault_branch = "develop"\n[review]\nremove_surface_round = 1\n'
+            'tell_owner_round = 2\nmax_rounds = 2\n[metrics]\npeak_threshold = 45000\n[metrics.targets]\n'
+            'median_rounds = 1\n', encoding="utf-8")
+        r = json.loads(self.run_metrics("--json").stdout)
+        agents = next(iter(r["agents"].values()))
+        self.assertEqual(agents["share_peak_over_threshold"], 0.67)  # 50k and 60k of 40k, 50k and 60k pass 45k
+        self.assertNotIn("full_long_check_per_agent", agents)  # no long check: not counted
+        self.assertTrue(any("long-check runs aren't counted" in n for n in r["notes"]))
+        self.assertEqual(sum(v["changes_over_max_rounds"] for v in r["rounds"].values()), 1)  # #42 went to round 3, past 2
+        text = self.run_metrics().stdout
+        self.assertIn("app: workflow metrics", text)
+        self.assertIn("[target <= 1]", text)
+        # With develop the default branch, main is a change of its own (here PR #5, linked from it).
+        self.assertEqual(self.rows()["PR #5"]["branches"], ["main"])
+
+    def test_split_defaults_to_the_adoption_date(self):
+        (self.repo / ".ratchet.toml").write_text('[project]\nname = "app"\n[metrics]\nadopted = 2026-12-05\n',
+                                                encoding="utf-8")
+        r = self.report()
+        self.assertEqual(r["split"], "2026-12-05")
+        self.assertEqual(sorted(r["summary"]), ["after", "before"])
+        r = self.report("--split", "none")
+        self.assertIsNone(r["split"])
+        self.assertTrue(all(k.startswith("2026-W") for k in r["summary"]))
+
+    def test_github_asks_about_the_projects_repository_and_label(self):
+        argv = self.tmp / "gh-argv.json"
+        fake = self.tmp / "fake_gh.py"
+        fake.write_text(f"import json, sys\nopen({str(argv)!r}, 'w').write(json.dumps(sys.argv[1:]))\nprint('[]')\n",
+                        encoding="utf-8")
+        self.env["RATCHET_GH_CLI"] = str(fake)
+        (self.repo / ".ratchet.toml").write_text(
+            '[project]\nname = "app"\ngithub_repo = "owner/app"\n[github]\nbug_label = "defect"\n', encoding="utf-8")
+        r = json.loads(self.run_metrics("--json", "--github").stdout)
+        seen = json.loads(argv.read_text())
+        self.assertEqual(seen[seen.index("--repo") + 1], "owner/app")
+        self.assertEqual(seen[seen.index("--label") + 1], "defect")
+        self.assertFalse(any("GitHub not counted" in n for n in r["notes"]))
+        argv.unlink()
+        (self.repo / ".ratchet.toml").write_text('[project]\nname = "app"\n', encoding="utf-8")  # and no origin
+        r = json.loads(self.run_metrics("--json", "--github").stdout)
+        self.assertTrue(any("project.github_repo is unknown" in n for n in r["notes"]), r["notes"])
+        self.assertFalse(argv.exists())  # gh wasn't run
+        self.assertTrue(any("pull requests not matched" in n for n in self.report("--github")["notes"]))
+
+
+class Transcripts(unittest.TestCase):
+    """Where metrics finds transcripts, and what it counts in them, from the project's settings."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="metrics-test-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.env = {k: v for k, v in os.environ.items() if k != "RATCHET_TRANSCRIPTS"}
+        self.env.update(RATCHET_METRICS_LOG=str(self.tmp / "log.jsonl"), RATCHET_DELEGATE_DIR=str(self.tmp / "jobs"),
+                        CLAUDE_CONFIG_DIR=str(self.tmp / "claude"))
+
+    def report(self, repo, *args):
+        p = subprocess.run([sys.executable, str(METRICS), "report", "--json", "--repo", str(repo), *args],
+                           capture_output=True, text=True, encoding="utf-8", env=self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def test_the_default_folders_are_claude_codes_for_this_repository_and_its_worktrees(self):
+        repo = git_repo(self.tmp / "app", '[project]\nname = "app"\n')
+        wt = self.tmp / "elsewhere"
+        git(repo, "worktree", "add", "-q", "-b", "claude/w", str(wt))
+        wt = wt.resolve()
+        projects = self.tmp / "claude" / "projects"
+        for folder, branch in ((encode(repo), "claude/a"), (encode(repo) + "--claude-worktrees-b", "claude/b"),
+                               (encode(wt), "claude/w"), (encode(repo) + "2", "claude/sibling")):
+            write(projects / folder / "s.jsonl", [call(branch, "2026-12-01T10:00:00Z", branch, 200_000)])
+        rows = {x["change"] for x in self.report(repo, "--by", "change")["changes"]}
+        self.assertEqual(rows, {"claude/a", "claude/b"})  # not the sibling app2's, nor a worktree elsewhere's
+        rows = {x["change"] for x in self.report(wt, "--by", "change")["changes"]}
+        self.assertEqual(rows, {"claude/a", "claude/b", "claude/w"})  # from a worktree: the main one's too
+        (repo / ".ratchet.toml").write_text(  # metrics.transcripts replaces the derived folders
+            f'[metrics]\ntranscripts = [{str(projects / encode(wt))!r}]\n', encoding="utf-8")
+        rows = {x["change"] for x in self.report(repo, "--by", "change")["changes"]}
+        self.assertEqual(rows, {"claude/w"})
+
+    def test_long_check_runs_follow_the_projects_command(self):
+        repo = git_repo(self.tmp / "app", '[long_check]\ncommand = "python tests/ui_check.py --part {part}"\n'
+                                          'list_parts = "python tests/ui_check.py --parts"\n')
+        lead = self.tmp / "claude" / "projects" / encode(repo) / "s1"
+        write(lead / "subagents" / "agent-a.jsonl", [
+            call("a1", "2026-12-01T10:00:00Z", "claude/a", 1000),
+            bash("2026-12-01T10:01:00Z", "claude/a", "t1", "python tests/ui_check.py", "a2"),  # full
+            bash("2026-12-01T10:02:00Z", "claude/a", "t2", "cd x && python tests/ui_check.py --part login", "a3"),
+            bash("2026-12-01T10:03:00Z", "claude/a", "t3", "python tests/ui_check.py --parts", "a4"),  # a listing
+            bash("2026-12-01T10:04:00Z", "claude/a", "t4", "grep -n part tests/ui_check.py", "a5"),  # a read
+        ])
+        write(lead / "subagents" / "agent-b.jsonl", [
+            call("b1", "2026-12-01T10:00:00Z", "claude/a", 1000),
+            bash("2026-12-01T10:05:00Z", "claude/a", "t5",
+                 "python tests/ui_check.py --part=login; python tests/ui_check.py", "b2"),  # a part, then full
+        ])
+        agents = next(iter(self.report(repo)["agents"].values()))
+        self.assertEqual((agents["agents"], agents["full_long_check_per_agent"]), (2, 1.0))
+
+
+class CheckWeakenedSettings(unittest.TestCase):
+    """check-weakened reads tests.dirs, tests.assert_pattern, tests.skip_patterns, code.paths, ci.paths and
+    ci.command_pattern from .ratchet.toml: here, a JavaScript project with GitLab CI."""
+
+    TOML = r"""[tests]
+dirs = ["spec/"]
+assert_pattern = '(expect\(|assert\.)'
+skip_patterns = ['xit\(', '\.only\(']
+[code]
+paths = ["lib/"]
+[ci]
+paths = [".gitlab-ci.yml"]
+command_pattern = '(script:|npm )'
+"""
+
+    @unittest.skipUnless(shutil.which("sh"), "check-weakened is a POSIX shell script")
+    def test_a_javascript_project(self):
+        tmp = Path(tempfile.mkdtemp(prefix="weakened-test-")).resolve()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        repo = git_repo(tmp / "web", self.TOML, {
+            "spec/a.test.js": "it('adds', () => {\n  expect(add(1, 1)).toBe(2)\n  expect(add(1, 2)).toBe(3)\n})\n",
+            "spec/b.test.js": "it('b', () => { expect(1).toBe(1) })\n",
+            "tests/old_test.py": "assert True\n",
+            ".gitlab-ci.yml": "test:\n  script:\n    - npm test\n",
+            "lib/x.py": "x = 1\n", "scripts/y.py": "y = 1\n"})
+        base = git(repo, "rev-parse", "HEAD")
+        (repo / "spec" / "a.test.js").write_text("it('adds', () => {\n  expect(add(1, 1)).toBe(2)\n})\n"
+                                                 "xit('later', () => {})\n", encoding="utf-8", newline="\n")
+        (repo / "spec" / "b.test.js").unlink()
+        (repo / "tests" / "old_test.py").unlink()  # not a test folder here
+        (repo / ".gitlab-ci.yml").write_text("test:\n  script:\n    - npm run lint || true\n", encoding="utf-8",
+                                             newline="\n")
+        (repo / "lib" / "x.py").write_text("try:\n    x = 1\nexcept Exception:\n    pass\n", encoding="utf-8")
+        (repo / "scripts" / "y.py").write_text("try:\n    y = 1\nexcept:\n    pass\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "head")
+        p = subprocess.run([shutil.which("sh"), str(CHECK_WEAKENED), base, "HEAD"], cwd=repo, capture_output=True,
+                           text=True, encoding="utf-8", env={**os.environ, "RATCHET_PYTHON": sys.executable})
+        self.assertEqual(p.returncode, 1, p.stderr)
+        out = p.stdout
+        self.assertIn("Skips or suppressions added:\nspec/a.test.js: xit('later', () => {})", out)
+        self.assertIn("CI commands whose failure is ignored (|| true):\n.gitlab-ci.yml:     - npm run lint || true", out)
+        self.assertIn("Broad excepts added in source paths", out)
+        self.assertIn("lib/x.py: except Exception:", out)
+        self.assertNotIn("scripts/y.py", out)  # outside code.paths
+        self.assertIn("Test files deleted:\nspec/b.test.js\n", out)
+        self.assertNotIn("old_test.py", out)
+        self.assertIn("CI lines removed (check each still runs somewhere):\n-    - npm test", out)
+        self.assertIn("More assertions removed than added in the test folders: -2 +0", out)
+        self.assertEqual(p.stderr, "")
 
 
 if __name__ == "__main__":

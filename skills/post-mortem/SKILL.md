@@ -11,14 +11,18 @@ causes. Your entries are the only input, so make them specific enough to act on 
 saw the session.
 
 The script is `scripts/suggestion-box` inside this skill's folder, wherever the skill is installed: in the
-ratchet plugin, or in `.agents/skills/sanguity-post-mortem/` of a checkout. Run it as
+ratchet plugin, or in `.agents/skills/ratchet-post-mortem/` of a checkout. Run it as
 `python3 <this skill's folder>/scripts/suggestion-box` (use `python` where there is no `python3`), with `--help` for
 every option.
 
 The database is `$RATCHET_SUGGESTIONS_DB`, or `~/.claude/ratchet-suggestions.db` when that isn't set, for every
 agent, not only Claude Code. Every installed copy of the script, plugin or `.agents/skills`, writes to that one
-database, so the box shows all agents' entries together. When one copy is newer and has upgraded the database, an
-older copy refuses to open it until it is updated: update the plugin, or run `python bootstrap.py skills` again in the
+database, so the box shows all agents' entries together, from every project that uses ratchet. Each entry carries
+its project: pass `--project <project.name>` (from the `project_config` tool) to `add`, `seen` and `none`. Without
+it, the script takes the folder name of the git repository it runs in, which in a worktree is the worktree's name.
+`summary` and `list` take `--project` too, to show one project.
+
+When one copy is newer and has upgraded the database, an older copy refuses to open it until it is updated: update the plugin, or run `python bootstrap.py skills` again in the
 ratchet repository for the copies in `.agents/skills`. A sandboxed agent (Codex in `workspace-write`,
 Antigravity run with `--sandbox`, Gemini CLI with its sandbox on) may be refused writes outside the workspace; then
 ask the owner to allow that path or to set `RATCHET_SUGGESTIONS_DB` to one the sandbox can write.
@@ -43,9 +47,9 @@ Do this once the work is verified, before your final message. It takes a minute,
 ```sh
 python3 <this skill's folder>/scripts/suggestion-box add --kind friction --area script:check-weakened \
   --summary "check-weakened flags every '|| true' in .github/, including the ones a comment explains" \
-  --evidence ".github/workflows/check.yml:88, run on 4f2a91c" --cost "2 extra report lines, 1 owner question" \
+  --evidence ".github/workflows/ci.yml:88, run on 4f2a91c" --cost "2 extra report lines, 1 owner question" \
   --proposal "skip a hit whose line carries '# weakened: <reason>'" --fixer plugin --severity 1 \
-  --task "#1336 lab names" --agent "<your model>"
+  --task "#123 short title" --project <project.name> --agent "<your model>"
 ```
 
 | Field | What goes in it |
@@ -59,8 +63,8 @@ python3 <this skill's folder>/scripts/suggestion-box add --kind friction --area 
 | `--fixer` | Who can make that change: `user` (the owner: a setting, a permission, an answer, a decision), `agent` (you, the agent reporting it, in a later session, with the owner's go-ahead; `claude` is the old name and is stored as `agent`), `plugin` (the ratchet plugin's skills, scripts or server), `unknown`. |
 | `--severity` | `1` minor, `2` costly (it cost real time or tokens), `3` blocking (you couldn't finish, or nearly shipped something wrong). |
 
-Never put secrets, health data, real names or anything from real records in an entry. Describe the shape of the
-problem, not the data.
+Never put secrets, personal or sensitive user data, real names or anything from real records in an entry. Describe
+the shape of the problem, not the data.
 
 Then mention it in one line of your final message, for example "Suggestion box: 2 entries (#14, #15), 1 sighting
 of #9." If there was nothing, say nothing.

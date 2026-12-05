@@ -18,26 +18,41 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from mcp import Client  # noqa: E402
 
+from ratchet_mcp import config as rc  # noqa: E402
 from ratchet_mcp import delegate as d  # noqa: E402
 from ratchet_mcp import tools as t  # noqa: E402
-from ratchet_mcp.server import DEV_PATH, MAIN_PATH, build_app, build_dev_server, build_main_server  # noqa: E402
+from ratchet_mcp.server import (DEFAULT_PORT, DEV_PATH, MAIN_INSTRUCTIONS, MAIN_PATH, build_app,  # noqa: E402
+                                build_dev_server, build_main_server, transcripts_glob)
 
-DEV_ONLY = {"fixture_repo", "run_script", "plugin_check", "metrics_log", "audit_status", "server_info"}
-WORKFLOW = {"review_package", "check_weakened", "select_tests", "revert_proof", "self_check", "verify_report",
-            "metrics_round", "metrics_escaped", "metrics_report", "metrics_next",
+DEV_ONLY = {"fixture_repo", "run_script", "plugin_check", "metrics_log", "server_info"}
+WORKFLOW = {"project_config", "review_package", "check_weakened", "select_tests", "revert_proof", "self_check",
+            "verify_report", "metrics_round", "metrics_escaped", "metrics_report", "metrics_next",
             "delegate_start", "delegate_status", "delegate_cancel", "models", "github_issues"}
 
+# Answers the ten classes a project without ui.paths enables (no A11Y or DESIGN).
 GOOD_REPORT = """STATUS: done
 HEAD: {head}   COMMITS: Collapse inner spaces when normalising names
-RAN: python tests/test_x.py exit=0: pass ("fails before" shown on BASE)
-REVERT PROOF: test_inner_spaces red with x.py reverted, green restored; tree clean
+RAN: python tests/test_app.py exit=0: pass ("fails before" shown on BASE)
+REVERT PROOF: test_inner_spaces red with app.py reverted, green restored; tree clean
 SELF-CHECK: ACC N/A (no route) ENC N/A (no column) IN N/A (no input path) OUT N/A (no output) NET N/A (none)
-  CFG N/A (no settings) FAIL CLEAR server/x.py:9 DATA N/A (no delete) A11Y N/A (no page) DESIGN N/A (no page)
-  DOC N/A (no docs) TEST CLEAR tests/test_x.py:14
+  CFG N/A (no settings) FAIL CLEAR src/app.py:13 DATA N/A (no delete)
+  DOC N/A (no docs) TEST CLEAR tests/test_app.py:14
 DEVIATIONS: none
 NOTICED, NOT FIXED: none
 NEEDS: nothing
 """
+
+
+def configured(test: unittest.TestCase, scenario: str, toml: str | None) -> dict:
+    """A fresh fixture repository whose .ratchet.toml is replaced by `toml` (None: removed), deleted after the test."""
+    f = t.fixture_repo(scenario)
+    test.addCleanup(shutil.rmtree, f["path"], True)
+    p = Path(f["path"]) / ".ratchet.toml"
+    if toml is None:
+        p.unlink()
+    else:
+        p.write_text(toml, encoding="utf-8", newline="\n")
+    return f
 
 
 def run(coro):
@@ -84,16 +99,21 @@ class ToolTests(Fixtures):
         with self.assertRaises(t.ToolError):
             t.check_weakened(base="nope", head="HEAD", repo=self.fx["fix"]["path"])
 
-    def test_select_tests_maps_server_to_test(self):
+    def test_select_tests_maps_source_to_test(self):
         r = t.select_tests(**self.args("fix"))
-        self.assertEqual(r["tests"], ["tests/test_x.py"])
-        self.assertIn("server/x.py changed", r["reasons"]["tests/test_x.py"])
+        self.assertEqual(r["tests"], ["tests/test_app.py"])
+        self.assertIn("src/app.py changed", r["reasons"]["tests/test_app.py"])  # the default tests.map
+        self.assertIn("changed test file", r["reasons"]["tests/test_app.py"])
         self.assertEqual(r["unmapped"], [])
+        self.assertEqual(r["command"], "python tests/test_app.py")  # the fixture's tests.run_one
+        self.assertNotIn("config", r)  # the fixture has a .ratchet.toml
+        self.assertNotIn("long_check", r)
 
     def test_select_tests_docs_only(self):
         r = t.select_tests(**self.args("clean"))
-        self.assertEqual(r["tests"], [])  # test_doc_places.py doesn't exist in the fixture
-        self.assertEqual(r["unmapped"], ["docs/database.md"])
+        self.assertEqual(r["tests"], [])
+        self.assertIsNone(r["command"])
+        self.assertEqual(r["unmapped"], ["docs/usage.md"])
 
     def test_revert_proof_proves_a_fix(self):
         f = self.fx["fix"]
@@ -118,13 +138,14 @@ class ToolTests(Fixtures):
         with self.assertRaises(t.ToolError):
             t.revert_proof(test_command="  ", **self.args("fix"))
 
-    def test_self_check_template_has_twelve_lines(self):
+    def test_self_check_template_has_a_line_per_default_class(self):
         r = t.self_check(**self.args("fix"))
         lines = r["template"].splitlines()
-        self.assertEqual([ln.split(":")[0] for ln in lines], list(t.CLASSES))
+        self.assertEqual([ln.split(":")[0] for ln in lines], list(rc.DEFAULT_CLASSES))  # no ui.paths: no A11Y, DESIGN
+        self.assertEqual(r["classes"], list(rc.DEFAULT_CLASSES))
         self.assertIn("FAIL", r["applies"])
         self.assertIn("TEST", r["applies"])
-        self.assertIn("A11Y", r["not_applicable"])
+        self.assertNotIn("A11Y", list(r["applies"]) + r["not_applicable"])
         clean = t.self_check(**self.args("clean"))
         self.assertIn("DOC", clean["applies"])
         self.assertIn("TEST", clean["not_applicable"])
@@ -140,7 +161,7 @@ class ToolTests(Fixtures):
         self.assertEqual(r["risks"], [])
         weak = t.review_package(**self.args("weakened"))
         self.addCleanup(lambda: os.path.exists(weak["path"]) and os.remove(weak["path"]))
-        self.assertEqual([x["risk"] for x in weak["risks"]], ["CI"])
+        self.assertEqual([x["risk"] for x in weak["risks"]], ["ci"])  # the default review.risks
 
     def test_review_package_refuses_an_empty_range(self):
         f = self.fx["fix"]
@@ -159,7 +180,7 @@ class ToolTests(Fixtures):
         f = self.fx["weakened"]
         bad = GOOD_REPORT.format(head=f["head"][:12]).replace("STATUS: done", "STATUS: finished") \
             .replace("Collapse inner spaces when normalising names", "Something else") \
-            .replace("FAIL CLEAR server/x.py:9", "FAIL should be fine").replace(" DOC N/A (no docs)", "")
+            .replace("FAIL CLEAR src/app.py:13", "FAIL should be fine").replace("  DOC N/A (no docs)", "")
         r = t.verify_report(base=f["base"], report=bad, repo=f["path"])
         self.assertFalse(r["ok"])
         joined = "\n".join(r["problems"])
@@ -226,10 +247,35 @@ class ToolTests(Fixtures):
         self.assertEqual(rep["finder: gemini-4-carbon-high"]["only_it"], 1)
         self.assertEqual(rep["finder: opus"]["rejected_share"], 0.33)
 
+    def test_metrics_next_follows_the_projects_round_limits(self):
+        f = configured(self, "fix", "[review]\nremove_surface_round = 2\ntell_owner_round = 3\nmax_rounds = 4\n")
+        log = mock.patch.dict(os.environ, {"RATCHET_METRICS_LOG": os.path.join(f["path"], "limits.jsonl")})
+        log.start()
+        self.addCleanup(log.stop)
+        t.metrics_round(change="lim", round=2, gating=1, other=0, repo=f["path"])
+        self.assertTrue(any("remove-surface" in x for x in t.metrics_next("lim", repo=f["path"])["next"]))
+        t.metrics_round(change="lim", round=3, gating=1, other=0, repo=f["path"])
+        nxt = t.metrics_next("lim", repo=f["path"])["next"]
+        self.assertTrue(any("tell the owner" in x for x in nxt), nxt)
+        self.assertFalse(any("max_rounds" in x for x in nxt), nxt)
+        t.metrics_round(change="lim", round=4, gating=1, other=0, repo=f["path"])
+        self.assertTrue(any("max_rounds (4)" in x for x in t.metrics_next("lim", repo=f["path"])["next"]))
+        # Without a repository the defaults apply (round 4: a remove-surface pass, not yet the owner), and it says so.
+        old = os.environ.pop("RATCHET_REPO", None)
+        try:
+            r = t.metrics_next("lim")
+            self.assertEqual(r["config"], "no repository given; using the default settings")
+            self.assertTrue(any("remove-surface" in x for x in r["next"]), r["next"])
+        finally:
+            if old:
+                os.environ["RATCHET_REPO"] = old
+
     def test_metrics_report_json(self):
-        r = t.metrics_report(split="2026-12-05")
-        self.assertEqual(r["split"], "2026-12-05")
+        r = t.metrics_report(split="2026-01-15")
+        self.assertEqual(r["split"], "2026-01-15")
         self.assertIn("agents", r)
+        f = configured(self, "clean", '[metrics]\nadopted = "2026-02-01"\n')
+        self.assertEqual(t.metrics_report(repo=f["path"])["split"], "2026-02-01")  # metrics.adopted is the default
 
     def test_crlf_files_are_found(self):
         import subprocess as sp
@@ -330,14 +376,6 @@ class ToolTests(Fixtures):
                 else:
                     os.environ[k] = v
 
-    def test_audit_status_lists_every_candidate(self):
-        r = t.audit_status()
-        ids = [x["id"] for x in r["items"]]
-        self.assertIn("H1", ids)
-        self.assertIn("L7", ids)
-        self.assertEqual(len(ids), len(set(ids)))
-        self.assertTrue(all(x["status"] != "unknown" for x in r["items"]), r["items"])
-
     def test_run_script_refuses_unknown_name(self):
         with self.assertRaises(t.ToolError):
             t.run_script("rm", ["-rf"], self.fx["fix"]["path"])
@@ -375,10 +413,12 @@ class ToolTests(Fixtures):
                         with self.assertRaises(t.ToolError) as e:
                             call(*args)
                         self.assertIn("not a git ref", str(e.exception))
+        # delegate_start refuses everything while delegation is off, so try it where the project turns it on.
+        on = configured(self, "fix", "[delegate]\nenabled = true\n")
         for bad in (f"--output={out}", "-p"):
             with self.subTest(tool="delegate_start", base=bad):
                 with self.assertRaises(t.ToolError) as e:
-                    d.delegate_start("TASK: x", base=bad, branch="ref-guard-test", repo=f["path"])
+                    d.delegate_start("TASK: x", base=bad, branch="ref-guard-test", repo=on["path"])
                 self.assertIn("not a git ref", str(e.exception))
             for script in ("check-weakened", "review-package"):
                 for args in ([bad, f["head"]], [f["base"], bad]):
@@ -387,6 +427,129 @@ class ToolTests(Fixtures):
                         self.assertEqual(r["exit"], 2, r)
                         self.assertIn("not a git ref", r["stderr"])
         self.assertFalse(list(Path(f["path"]).glob("written*")))
+
+
+class ConfigTests(unittest.TestCase):
+    """A project's .ratchet.toml changes what the tools do, and each call reads its own repository's file."""
+
+    def test_project_config_reports_the_file_and_its_problems(self):
+        f = configured(self, "fix", '[project]\nname = "shop"\n[tests]\nrun_on = "x"\n')
+        s = t.project_config(f["path"])
+        self.assertEqual(s["source"], str(Path(f["path"]) / ".ratchet.toml"))
+        self.assertEqual(s["values"]["project"]["name"], "shop")
+        self.assertTrue(any("tests.run_on" in p for p in s["problems"]), s["problems"])
+        r = t.select_tests(**{k: f[k] for k in ("base", "head")}, repo=f["path"])
+        self.assertTrue(any("tests.run_on" in p for p in r["config_problems"]), r)
+        self.assertEqual(r["tests"], ["tests/test_app.py"])  # the bad key is reported; the rest still works
+
+    def test_without_a_file_the_defaults_apply_and_the_result_says_so(self):
+        f = configured(self, "fix", None)
+        s = t.project_config(f["path"])
+        self.assertIsNone(s["source"])
+        self.assertEqual(s["notes"], [rc.NO_FILE_NOTE])
+        args = {k: f[k] for k in ("base", "head")}
+        for name, r in (("select_tests", t.select_tests(**args, repo=f["path"])),
+                        ("self_check", t.self_check(**args, repo=f["path"])),
+                        ("check_weakened", t.check_weakened(**args, repo=f["path"]))):
+            with self.subTest(tool=name):
+                self.assertEqual(r["config"], rc.NO_FILE_NOTE)
+        r = t.select_tests(**args, repo=f["path"])
+        self.assertEqual(r["command"], "python -m pytest tests/test_app.py")  # the default tests.run_one
+
+    def test_tests_settings_change_select_tests(self):
+        toml = """[tests]
+run_one = "pytest -q {files}"
+map = []
+rules = [{paths = '^src/', tests = ["tests/test_app.py"], why = "src changed: the app tests judge it"}]
+line_rules = [{paths = '^src/', lines = 'split\\(', tests = ["tests/test_*.py"], why = "splits text"}]
+[long_check]
+command = "python long_check.py --part {part}"
+list_parts = "python long_check.py --parts"
+paths = '^docs/'
+parallel = 2
+"""
+        f = configured(self, "fix", toml)
+        r = t.select_tests(f["base"], f["head"], repo=f["path"])
+        self.assertEqual(r["tests"], ["tests/test_app.py"])
+        self.assertEqual(r["reasons"]["tests/test_app.py"],
+                         ["src changed: the app tests judge it", "splits text", "changed test file"])
+        self.assertNotIn("src/app.py changed", r["reasons"]["tests/test_app.py"])  # map = [] turned the default off
+        self.assertEqual(r["command"], "pytest -q tests/test_app.py")
+        docs = configured(self, "clean", toml)
+        r = t.select_tests(docs["base"], docs["head"], repo=docs["path"])
+        self.assertEqual(r["unmapped"], [])  # long_check.paths covers docs/ here
+        self.assertEqual(r["long_check_paths"], ["docs/usage.md"])
+        self.assertIn("python long_check.py --part <part>", r["long_check"])
+        self.assertIn("2 at a time", r["long_check"])
+
+    def test_selfcheck_settings_change_the_classes(self):
+        f = configured(self, "fix", '[selfcheck]\nclasses = ["TEST", "FAIL", "DOC"]\n')
+        r = t.self_check(f["base"], f["head"], repo=f["path"])
+        self.assertEqual([ln.split(":")[0] for ln in r["template"].splitlines()], ["FAIL", "DOC", "TEST"])
+        report = GOOD_REPORT.format(head=f["head"][:12])
+        self.assertTrue(t.verify_report(f["base"], report, repo=f["path"])["ok"])
+        self_check_lines = report.split("SELF-CHECK:")[1].split("DEVIATIONS:")[0]
+        three = report.replace(self_check_lines,
+                               " FAIL CLEAR src/app.py:13 DOC N/A (no docs) TEST CLEAR tests/test_app.py:14\n")
+        self.assertEqual(t.verify_report(f["base"], three, repo=f["path"])["problems"], [])
+        default = configured(self, "fix", "")
+        self.assertIn("SELF-CHECK doesn't answer: ACC, ENC, IN, OUT, NET, CFG, DATA",
+                      t.verify_report(default["base"], three.replace(f["head"][:12], default["head"][:12]),
+                                      repo=default["path"])["problems"])
+        ui = configured(self, "fix", "[ui]\npaths = '^src/'\n[selfcheck.paths]\nNET = 'app\\.py$'\n")
+        r = t.self_check(ui["base"], ui["head"], repo=ui["path"])
+        self.assertEqual(r["classes"], list(rc.CLASS_IDS))  # ui.paths brings A11Y and DESIGN in
+        self.assertIn("A11Y", r["applies"])
+        self.assertIn("DESIGN", r["applies"])
+        self.assertIn("NET", r["applies"])  # selfcheck.paths overrides NET's pattern
+        prop = configured(self, "fix", "[tests]\nproperty_paths = '^src/app'\n")
+        self.assertTrue(any("property-style" in x for x in t.self_check(prop["base"], prop["head"],
+                                                                         repo=prop["path"])["flags"]))
+        self.assertEqual(t.self_check(**{k: f[k] for k in ("base", "head")}, repo=f["path"])["flags"], [])
+
+    def test_review_settings_change_review_package(self):
+        toml = "[review]\nguard_pattern = '^\\s*return'\nrisks = [{name = \"core\", paths = '^src/'}]\n"
+        f = configured(self, "fix", toml)
+        r = t.review_package(f["base"], f["head"], repo=f["path"])
+        self.addCleanup(lambda: os.path.exists(r["path"]) and os.remove(r["path"]))
+        self.assertEqual(r["risks"], [{"risk": "core", "paths": ["src/app.py"]}])
+        self.assertEqual([g["line"] for g in r["deleted_guards"]], ["return s.strip()"])
+        plain = configured(self, "fix", "")
+        p = t.review_package(plain["base"], plain["head"], repo=plain["path"])
+        self.addCleanup(lambda: os.path.exists(p["path"]) and os.remove(p["path"]))
+        self.assertEqual((p["risks"], p["deleted_guards"]), ([], []))
+
+    def test_one_process_serves_two_projects_each_with_its_own_settings(self):
+        a = configured(self, "fix", '[project]\nname = "alpha"\n[tests]\nrun_one = "alpha-test {files}"\n')
+        b = configured(self, "fix", '[project]\nname = "beta"\n[tests]\nrun_one = "beta-test {files}"\n'
+                                    '[selfcheck]\nclasses = ["FAIL", "TEST"]\n')
+
+        async def go():
+            out = []
+            async with Client(build_main_server()) as c:
+                for f in (a, b, a, b):
+                    args = {"base": f["base"], "head": f["head"], "repo": f["path"]}
+                    sel = (await c.call_tool("select_tests", args)).structured_content
+                    chk = (await c.call_tool("self_check", args)).structured_content
+                    cfg = (await c.call_tool("project_config", {"repo": f["path"]})).structured_content
+                    out.append((sel["command"], len(chk["template"].splitlines()), cfg["values"]["project"]["name"]))
+            return out
+        self.assertEqual(run(go()), [("alpha-test tests/test_app.py", len(rc.DEFAULT_CLASSES), "alpha"),
+                                     ("beta-test tests/test_app.py", 2, "beta")] * 2)
+        # An edit is seen on the next call, without a restart.
+        p = Path(b["path"]) / ".ratchet.toml"
+        p.write_text('[tests]\nrun_one = "gamma {files}"\n', encoding="utf-8")
+        os.utime(p, ns=(time.time_ns() + 10**9,) * 2)
+        self.assertEqual(t.select_tests(b["base"], b["head"], repo=b["path"])["command"], "gamma tests/test_app.py")
+
+    def test_server_text_is_generic(self):
+        self.assertEqual(DEFAULT_PORT, 8766)
+        self.assertIn("project_config", MAIN_INSTRUCTIONS)
+        for word in ("Sanguity", "sanguity", "DeterminismAudit", "audit_status"):
+            for path in ("tools.py", "server.py", "github.py", "selfcheck.py", "__init__.py"):
+                with self.subTest(word=word, file=path):
+                    self.assertNotIn(word, (Path(t.__file__).parent / path).read_text(encoding="utf-8"))
+        self.assertTrue(transcripts_glob("/work/shop").endswith("-work-shop*") or os.environ.get("RATCHET_TRANSCRIPTS"))
 
 
 def git_repo(tmp: Path) -> callable:
@@ -407,7 +570,7 @@ class CheckWeakenedCI(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="cw-ci-"))
         self.addCleanup(shutil.rmtree, tmp, True)
         run = git_repo(tmp)
-        wf = tmp / ".github" / "workflows" / "check.yml"
+        wf = tmp / ".github" / "workflows" / "ci.yml"
         wf.parent.mkdir(parents=True)
         def check(before, after):
             wf.write_text("jobs:\n" + before, encoding="utf-8", newline="\n")
@@ -536,7 +699,7 @@ class ServerTests(Fixtures):
                 self.assertIn("no such commit", r.content[0].text)
                 ok = await c.call_tool("select_tests", self.args("fix"))
                 self.assertFalse(ok.is_error)
-                self.assertEqual(ok.structured_content["tests"], ["tests/test_x.py"])
+                self.assertEqual(ok.structured_content["tests"], ["tests/test_app.py"])
         run(go())
 
     def test_annotations_and_schemas(self):
@@ -592,7 +755,7 @@ class HttpTests(Fixtures):
             async with Client(self.url(MAIN_PATH)) as c:
                 main = {x.name for x in (await c.list_tools()).tools}
                 r = await c.call_tool("self_check", self.args("fix"))
-                self.assertEqual(len(r.structured_content["template"].splitlines()), 12)
+                self.assertEqual(len(r.structured_content["template"].splitlines()), len(rc.DEFAULT_CLASSES))
             async with Client(self.url(DEV_PATH)) as c:
                 dev = {x.name for x in (await c.list_tools()).tools}
                 info = (await c.call_tool("server_info", {})).structured_content

@@ -27,11 +27,11 @@ class Connect(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, True)
 
     def test_cursor_and_gemini_get_stdio_entries(self):
-        bootstrap.connect("cursor", False, "/work/sanguity", self.root)
+        bootstrap.connect("cursor", False, "/work/project", self.root)
         cfg = json.loads((self.root / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
         e = cfg["mcpServers"]["ratchet"]
         self.assertEqual(e["args"], ["-m", "ratchet_mcp", "--stdio", "main"])
-        self.assertEqual(e["env"], {"RATCHET_REPO": "/work/sanguity"})
+        self.assertEqual(e["env"], {"RATCHET_REPO": "/work/project"})
         self.assertNotIn("ratchet-dev", cfg["mcpServers"])
         bootstrap.connect("gemini", True, None, self.root)
         g = json.loads((self.root / ".gemini" / "settings.json").read_text(encoding="utf-8"))
@@ -53,14 +53,14 @@ class Connect(unittest.TestCase):
         p = self.root / ".codex" / "config.toml"
         p.parent.mkdir()
         p.write_text('model = "x"\n', encoding="utf-8")
-        bootstrap.connect("codex", True, r"C:\work\sanguity", self.root)
+        bootstrap.connect("codex", True, r"C:\work\project", self.root)
         first = p.read_text(encoding="utf-8")
-        bootstrap.connect("codex", True, r"C:\work\sanguity", self.root)
+        bootstrap.connect("codex", True, r"C:\work\project", self.root)
         self.assertEqual(p.read_text(encoding="utf-8"), first)
         cfg = tomllib.loads(first)
         self.assertEqual(cfg["model"], "x")
         self.assertEqual(cfg["mcp_servers"]["ratchet"]["args"][-1], "main")
-        self.assertEqual(cfg["mcp_servers"]["ratchet-dev"]["env"]["RATCHET_REPO"], r"C:\work\sanguity")
+        self.assertEqual(cfg["mcp_servers"]["ratchet-dev"]["env"]["RATCHET_REPO"], r"C:\work\project")
         bootstrap.connect("codex", False, None, self.root)
         cfg = tomllib.loads(p.read_text(encoding="utf-8"))
         self.assertNotIn("ratchet-dev", cfg["mcp_servers"])
@@ -86,10 +86,23 @@ class Connect(unittest.TestCase):
         cfg = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
         self.assertEqual(cfg["mcpServers"]["ratchet"]["type"], "http")
         self.assertTrue(cfg["mcpServers"]["ratchet"]["url"].endswith("/mcp"))
+        # .mcp.json's fallback port is bootstrap's default, so Claude Code finds the server bootstrap starts
+        self.assertIn(f":-{bootstrap.DEFAULT_PORT}}}/", cfg["mcpServers"]["ratchet"]["url"])
+
+    def test_the_three_manifests_agree(self):
+        plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+        py = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        self.assertEqual(plugin["name"], bootstrap.NAME)
+        self.assertEqual(market["plugins"][0]["name"], bootstrap.NAME)
+        self.assertEqual(plugin["version"], market["plugins"][0]["version"])
+        self.assertEqual(plugin["version"], py["version"])
+        self.assertEqual(py["name"], "ratchet-mcp")
+        self.assertIn("ratchet-mcp", py["scripts"])
 
 
 def git_repo(root: Path) -> Path:
-    repo = root / "sanguity"
+    repo = root / "project"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     return repo
@@ -105,7 +118,7 @@ def status(repo: Path) -> str:
 
 
 class Checkout(unittest.TestCase):
-    """What bootstrap writes into the Sanguity checkout: stdio configs and the portable skills, all locally excluded."""
+    """What bootstrap writes into your project checkout: stdio configs and the portable skills, all locally excluded."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="bootstrap-test-"))
@@ -138,51 +151,53 @@ class Checkout(unittest.TestCase):
     def test_skills_are_installed_renamed_and_marked(self):
         out = bootstrap.install_skills(self.repo)
         self.assertTrue(all(l.startswith("ok") for l in out), out)
-        for name in ("ratchet", "sanguity-post-mortem"):
+        for name in ("ratchet", "ratchet-post-mortem"):
             d = self.repo / ".agents" / "skills" / name
             self.assertRegex((d / "SKILL.md").read_text(encoding="utf-8"), rf"(?m)^name: {name}$")
             self.assertEqual(json.loads((d / bootstrap.SKILL_MARKER).read_text(encoding="utf-8"))["version"],
                              bootstrap.plugin_version())
             self.assertFalse(list(d.rglob("__pycache__")))
         self.assertTrue((self.repo / ".agents/skills/ratchet/scripts/review-package").exists())
-        self.assertTrue((self.repo / ".agents/skills/sanguity-post-mortem/scripts/suggestion-box").exists())
+        # the scripts in the copy read .ratchet.toml through the config module beside them
+        self.assertTrue((self.repo / ".agents/skills/ratchet/scripts/ratchet_config.py").exists())
+        self.assertTrue((self.repo / ".agents/skills/ratchet-post-mortem/scripts/suggestion-box").exists())
         self.assertIn(".agents/skills/ratchet/", excluded(self.repo).splitlines())
         self.assertEqual(bootstrap.skills_state(str(self.repo)),
                          f"ratchet installed {bootstrap.plugin_version()}; "
-                         f"sanguity-post-mortem installed {bootstrap.plugin_version()}")
+                         f"ratchet-post-mortem installed {bootstrap.plugin_version()}")
         self.assertEqual(status(self.repo), "")  # nothing of ours shows as untracked
 
     def test_reinstall_replaces_ours_but_not_a_foreign_folder(self):
         bootstrap.install_skills(self.repo)
         stale = self.repo / ".agents/skills/ratchet/old-file"
         stale.write_text("x", encoding="utf-8")
-        foreign = self.repo / ".agents/skills/sanguity-post-mortem"
+        foreign = self.repo / ".agents/skills/ratchet-post-mortem"
         shutil.rmtree(foreign)
         foreign.mkdir()
         (foreign / "SKILL.md").write_text("mine", encoding="utf-8")
         out = bootstrap.install_skills(self.repo)
         self.assertFalse(stale.exists())
         self.assertEqual((foreign / "SKILL.md").read_text(encoding="utf-8"), "mine")
-        self.assertTrue(any(l.startswith("SKIP .agents/skills/sanguity-post-mortem") for l in out), out)
+        self.assertTrue(any(l.startswith("SKIP .agents/skills/ratchet-post-mortem") for l in out), out)
 
     def test_skill_state_is_reported_per_skill(self):
-        self.assertIn("ratchet not installed; sanguity-post-mortem not installed",
+        self.assertIn("ratchet not installed; ratchet-post-mortem not installed",
                       bootstrap.skills_state(str(self.repo)))
         bootstrap.install_skills(self.repo)
         m = self.repo / ".agents/skills/ratchet" / bootstrap.SKILL_MARKER
         m.write_text(json.dumps({"version": "0.0.1"}), encoding="utf-8")
-        foreign = self.repo / ".agents/skills/sanguity-post-mortem"
+        foreign = self.repo / ".agents/skills/ratchet-post-mortem"
         shutil.rmtree(foreign)
         foreign.mkdir()
         self.assertEqual(bootstrap.skills_state(str(self.repo)),
                          "ratchet stale 0.0.1 (run skills); "
-                         "sanguity-post-mortem present but not ours (left alone)")
+                         "ratchet-post-mortem present but not ours (left alone)")
         # a tracked copy is the project's, marker or not
         shutil.rmtree(foreign)
         bootstrap.install_skills(self.repo)
-        subprocess.run(["git", "-c", "core.autocrlf=false", "add", "-f", ".agents/skills/sanguity-post-mortem"],
+        subprocess.run(["git", "-c", "core.autocrlf=false", "add", "-f", ".agents/skills/ratchet-post-mortem"],
                        cwd=self.repo, check=True)
-        self.assertIn("sanguity-post-mortem present but not ours", bootstrap.skills_state(str(self.repo)))
+        self.assertIn("ratchet-post-mortem present but not ours", bootstrap.skills_state(str(self.repo)))
 
     def test_a_failed_install_leaves_the_earlier_copy_and_a_rerun_repairs(self):
         real = shutil.copytree
@@ -215,7 +230,7 @@ class Checkout(unittest.TestCase):
         self.assertTrue(all(l.startswith("ok") for l in out), out)
         self.assertEqual(json.loads(marker.read_text(encoding="utf-8"))["version"], bootstrap.plugin_version())
         self.assertEqual(sorted(p.name for p in (self.repo / ".agents/skills").iterdir()),
-                         ["sanguity-post-mortem", "ratchet"])  # no temporary folders left
+                         sorted(bootstrap.PORTABLE_SKILLS.values()))  # no temporary folders left
 
     def test_a_missing_name_line_is_a_fail_line_not_an_exit(self):
         with mock.patch.object(bootstrap.re, "subn", return_value=("x", 0)):
@@ -241,16 +256,18 @@ class Checkout(unittest.TestCase):
         self.assertTrue(target.exists())
         self.assertIn("ratchet present but not ours", bootstrap.skills_state(str(self.repo)))
 
-    def test_only_our_folders_are_excluded(self):
-        (self.repo / ".git" / "info" / "exclude").write_text(".agents/skills/sanguity-*/\n", encoding="utf-8")
+    def test_only_our_folders_are_excluded_and_other_lines_are_kept(self):
+        (self.repo / ".git" / "info" / "exclude").write_text("# mine\n*.log\n", encoding="utf-8")
         bootstrap.install_skills(self.repo)
-        other = self.repo / ".agents/skills/sanguity-other"
+        bootstrap.install_skills(self.repo)
+        other = self.repo / ".agents/skills/ratchet-other"
         other.mkdir()
         (other / "SKILL.md").write_text("x", encoding="utf-8")
         lines = excluded(self.repo).splitlines()
-        self.assertNotIn(".agents/skills/sanguity-*/", lines)  # the old glob is dropped
-        self.assertIn(".agents/skills/sanguity-post-mortem/", lines)
-        self.assertIn(".agents/skills/sanguity-other/", status(self.repo))
+        self.assertEqual(lines[:2], ["# mine", "*.log"])
+        self.assertEqual(lines.count(".agents/skills/ratchet-post-mortem/"), 1)
+        self.assertEqual(lines.count(bootstrap.EXCLUDE_HEAD), 1)
+        self.assertIn(".agents/skills/ratchet-other/", status(self.repo))
 
     def test_a_failing_git_writes_nothing_in_the_checkout(self):
         real = subprocess.run
@@ -326,18 +343,98 @@ class Checkout(unittest.TestCase):
         shutil.rmtree(self.repo / ".agents")
         with redirect_stdout(io.StringIO()):
             bootstrap.main(["skills", "--repo", str(wt)])  # one linked worktree, named directly
-        self.assertTrue((wt / ".agents/skills/sanguity-post-mortem/SKILL.md").exists())
+        self.assertTrue((wt / ".agents/skills/ratchet-post-mortem/SKILL.md").exists())
         self.assertFalse((self.repo / ".agents").exists())
 
     def test_setup_says_when_skills_were_not_installed(self):
         lines, skills = bootstrap.setup_clients(["cursor"], False, None, self.here)
         self.assertFalse(skills)
         self.assertTrue(any("weren't installed" in l and "skills --repo PATH" in l for l in lines), lines)
-        self.assertNotIn(".agents/skills", bootstrap.done_line(8765, skills))
+        self.assertNotIn(".agents/skills", bootstrap.done_line(bootstrap.DEFAULT_PORT, skills))
         lines, skills = bootstrap.setup_clients(["cursor"], False, str(self.repo), self.here)
         self.assertTrue(skills)
         self.assertTrue(any("worktree" in l for l in lines), lines)
-        self.assertIn(".agents/skills", bootstrap.done_line(8765, skills))
+        self.assertIn(".agents/skills", bootstrap.done_line(bootstrap.DEFAULT_PORT, skills))
+
+
+def run_main(argv: list[str]) -> tuple[str, str, int]:
+    """bootstrap.main with its output captured: (stdout, stderr, exit code)."""
+    out, err, code = io.StringIO(), io.StringIO(), 0
+    with redirect_stdout(out), mock.patch.object(sys, "stderr", err):
+        try:
+            bootstrap.main(argv)
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else 1
+    return out.getvalue(), err.getvalue(), code
+
+
+class Init(unittest.TestCase):
+    """`init` starts a project's .ratchet.toml from the template, and setup and check say when there is none."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="bootstrap-test-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.repo = git_repo(self.root)
+        self.cfg = self.repo / bootstrap.CONFIG_NAME
+
+    def test_init_writes_the_template_and_says_what_next(self):
+        out, err, code = run_main(["init", "--repo", str(self.repo)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.cfg.read_bytes(), bootstrap.TEMPLATE.read_bytes().replace(b"\r\n", b"\n"))
+        self.assertNotIn(b"\r\n", self.cfg.read_bytes())
+        self.assertIn(str(self.cfg), out)
+        self.assertIn("run_one", out)
+        self.assertIn("check --repo", out)
+        self.assertIn("commit", out)
+        # everything in the template is commented out: the project gets the defaults, with no problems
+        cfg = bootstrap.load_project_config(str(self.repo))
+        self.assertIsNotNone(cfg)
+        self.assertEqual(cfg.problems, [])
+        self.assertEqual(Path(cfg.source).resolve(), self.cfg.resolve())
+
+    def test_init_never_overwrites(self):
+        self.cfg.write_text("[tests]\nrun_all = \"make test\"\n", encoding="utf-8")
+        out, err, code = run_main(["init", "--repo", str(self.repo)])
+        self.assertNotEqual(code, 0)
+        self.assertIn("already exists", err)
+        self.assertEqual(self.cfg.read_text(encoding="utf-8"), "[tests]\nrun_all = \"make test\"\n")
+
+    def test_init_needs_a_checkout(self):
+        with mock.patch.dict(os.environ, {"RATCHET_REPO": ""}), mock.patch.object(bootstrap, "load_state",
+                                                                                   return_value={}):
+            out, err, code = run_main(["init"])
+        self.assertNotEqual(code, 0)
+        self.assertIn("--repo", err)
+        _, err, code = run_main(["init", "--repo", str(self.root / "nowhere")])
+        self.assertNotEqual(code, 0)
+        self.assertIn("isn't a git checkout", err)
+
+    def test_no_checkout_is_guessed(self):
+        # only --repo, $RATCHET_REPO or the saved one; no folder beside the plugin is taken for the project
+        with mock.patch.dict(os.environ, {"RATCHET_REPO": ""}), mock.patch.object(bootstrap, "load_state",
+                                                                                   return_value={}):
+            self.assertIsNone(bootstrap.resolve_repo(None))
+
+    def test_setup_and_check_say_when_there_is_no_config(self):
+        line = bootstrap.no_config_line(str(self.repo))
+        self.assertIn(f"bootstrap.py init --repo {self.repo}", line)
+        self.assertIsNone(bootstrap.no_config_line(None))
+        self.assertTrue(any("init --repo" in l for l in bootstrap.config_lines(str(self.repo))))
+        run_main(["init", "--repo", str(self.repo)])
+        self.assertIsNone(bootstrap.no_config_line(str(self.repo)))
+        self.assertTrue(bootstrap.config_lines(str(self.repo))[0].lstrip().startswith("ok"))
+
+    def test_check_reports_problems_in_the_config(self):
+        self.cfg.write_text("[tests]\nrun_onee = \"pytest {files}\"\n", encoding="utf-8")
+        lines = bootstrap.config_lines(str(self.repo))
+        self.assertTrue(lines[0].lstrip().startswith("note"), lines)
+        self.assertTrue(any("run_onee" in l for l in lines[1:]), lines)
+
+    def test_done_line_names_the_project(self):
+        self.cfg.write_text("[project]\nname = \"Widgets\"\n", encoding="utf-8")
+        self.assertEqual(bootstrap.project_name(str(self.repo)), "Widgets")
+        self.assertIn("for work in Widgets", bootstrap.done_line(bootstrap.DEFAULT_PORT, False, "Widgets"))
+        self.assertIn("your project", bootstrap.done_line(bootstrap.DEFAULT_PORT, False))
 
 
 class StdioFromConfig(unittest.TestCase):

@@ -1,6 +1,7 @@
-"""Issues and milestones on GitHub: which issues a pull request or branch will close, set against its milestone, and
-what is left to close by hand after the merge. It reads GitHub through the `gh` CLI and changes nothing there: the
-commands it returns are for the agent to run once the owner agrees.
+"""Issues and milestones on GitHub: which issues a pull request or branch will close, set against its milestone when
+the project uses milestones (github.milestones in .ratchet.toml), and what is left to close by hand after the merge.
+It reads GitHub through the `gh` CLI and changes nothing there: the commands it returns are for the agent to run once
+the owner agrees.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .tools import _commit, git, resolve_repo
+from .tools import _cfg, _commit, _noted, git, resolve_repo
 
 # An issue reference: a full issue URL, owner/name#N, or #N; not part of a word, an HTML entity (&#7;) or a path.
 REF = (r"(?:https://github\.com/(?P<uslug>[\w.-]+/[\w.-]+)/issues/(?P<unum>\d+)"
@@ -91,21 +92,35 @@ def _milestone(r: Path, slug: str, title: str) -> dict:
     return found[0]
 
 
-def github_issues(pr: int | None = None, branch: str | None = None, base: str = "origin/main",
+def _default_base(r: Path, branch: str) -> str:
+    """origin/<branch> when that ref exists here, else <branch> itself."""
+    p = subprocess.run(["git", "rev-parse", "--verify", "-q", f"origin/{branch}^{{commit}}"], cwd=r,
+                       capture_output=True, text=True)
+    return f"origin/{branch}" if p.returncode == 0 else branch
+
+
+def github_issues(pr: int | None = None, branch: str | None = None, base: str | None = None,
                   milestone: str | None = None, repo: str | None = None) -> dict[str, Any]:
-    """Which issues a pull request (or, before there is one, a branch's commits) will close, set against a milestone,
-    for the workflow's "Issues and milestones". Give pr, or branch (commits base..branch are read for Closes/Fixes
-    #N). milestone is a title, by default the pull request's. Returns will_close (for a pull request GitHub's own
-    list, plus issues its commits close), will_not_close (open issues on the milestone that nothing closes),
-    not_on_milestone (issues it closes that sit on another milestone or none), mentioned_only (named without a
-    closing keyword), and once the pull request is merged, still_open (issues it named that are still open) with the
-    `gh` commands that close them and, when nothing else is open, the milestone. It reads GitHub and changes nothing;
-    run the commands only once the owner agrees."""
+    """Which issues a pull request (or, before there is one, a branch's commits) will close, for the workflow's
+    "Issues and milestones". Give pr, or branch (commits base..branch are read for Closes/Fixes #N; base defaults to
+    origin/<project.default_branch>, or that branch when there is no origin copy). The repository is
+    project.github_repo (by default read from the origin remote), else what `gh repo view` says. Returns will_close
+    (for a pull request GitHub's own list, plus issues its commits close), mentioned_only (named without a closing
+    keyword), and once the pull request is merged, still_open (issues it named that are still open) with the `gh`
+    commands that close them. When the project sets github.milestones, or a milestone title is given, the issues are
+    also set against that milestone (by default the pull request's): will_not_close (open issues on the milestone that
+    nothing closes), not_on_milestone (issues it closes that sit on another milestone or none) and, once nothing else
+    on it is open, the command that closes the milestone. It reads GitHub and changes nothing; run the commands only
+    once the owner agrees."""
     if (pr is None) == (branch is None):
         raise ToolError("give pr or branch, not both")
     r = resolve_repo(repo)
-    slug = gh_json(r, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
+    cfg = _cfg(r)
+    use_ms = bool(cfg.get("github.milestones")) or milestone is not None
+    slug = cfg.get("project.github_repo") or gh_json(r, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
     out: dict[str, Any] = {"repo": slug}
+    if not use_ms:
+        out["milestones"] = "off: the project doesn't set github.milestones, and no milestone was given"
     from_commits: set[int] = set()
     if pr is not None:
         p = gh_json(r, "pr", "view", str(pr), "--json",
@@ -123,6 +138,7 @@ def github_issues(pr: int | None = None, branch: str | None = None, base: str = 
         if len(p.get("closingIssuesReferences") or []) >= 100:
             out["warning"] = "GitHub lists at most 100 closing issues for a pull request; there may be more"
     else:
+        base = base or _default_base(r, cfg.get("project.default_branch"))
         for ref in (base, branch):
             _commit(r, ref)  # refuses a ref starting with "-"
         log = git(r, "log", "--format=%B%x00", "--end-of-options", f"{base}..{branch}")
@@ -131,10 +147,10 @@ def github_issues(pr: int | None = None, branch: str | None = None, base: str = 
         out.update({"branch": branch, "base": base, "commits": len([x for x in log.split("\x00") if x.strip()]),
                     "note": "read from commit messages; GitHub closes these when the commits reach the default "
                             "branch, or when a pull request lists them"})
-    ms = milestone or pr_ms
+    ms = (milestone or pr_ms) if use_ms else None
     ms_info = _milestone(r, slug, ms) if ms else None
     out["milestone"] = ms
-    if pr is not None and not pr_ms:
+    if use_ms and pr is not None and not pr_ms:
         out["pr_not_on_milestone"] = True
     if from_commits:
         out["closed_by_commits"] = sorted(from_commits)
@@ -170,7 +186,7 @@ def github_issues(pr: int | None = None, branch: str | None = None, base: str = 
                      "will_not_close": len(out["will_not_close"])}
     cmds: list[str] = []
     q = shlex.quote
-    if pr is not None and not pr_ms and ms:
+    if use_ms and pr is not None and not pr_ms and ms:
         cmds.append(f"gh pr edit {pr} --repo {slug} --milestone {q(ms)}")
     for i in out["not_on_milestone"]:
         cmds.append(f"gh issue edit {i['number']} --repo {slug} --milestone {q(ms)}")
@@ -181,16 +197,23 @@ def github_issues(pr: int | None = None, branch: str | None = None, base: str = 
             cmds.append(f"gh issue close {i['number']} --repo {slug} --comment {q(f'Done in #{pr}.')}")
         if ms_info and not out["will_not_close"] and ms_info.get("state") == "open":
             out["close_milestone"] = f"gh api -X PATCH repos/{slug}/milestones/{ms_info['number']} -f state=closed"
-        out["next"] = ("Merged. still_open lists issues it named that GitHub didn't close: check each was really done, "
-                       "then close it. will_not_close lists open issues on the milestone it never named: they "
-                       "belong to other work, or need closing with their own reason, so no command is given. Close "
-                       "the milestone once nothing on it is open. Run commands only with the owner's go-ahead.")
-    else:
+        out["next"] = "Merged. still_open lists issues it named that GitHub didn't close: check each was really done, " \
+                      "then close it."
+        if ms:
+            out["next"] += (" will_not_close lists open issues on the milestone it never named: they belong to other "
+                            "work, or need closing with their own reason, so no command is given. Close the milestone "
+                            "once nothing on it is open.")
+        out["next"] += " Run commands only with the owner's go-ahead."
+    elif ms:
         out["next"] = ("Before the merge: add `Closes #N` to the pull request body for each will_not_close issue this "
                        "work does, move each not_on_milestone issue (or leave it, if it belongs elsewhere), and put "
                        "the pull request on the milestone. The commands do the moves; run them with the owner's "
                        "go-ahead. Rerun after the merge for what is left.")
+    else:
+        out["next"] = ("Before the merge: add `Closes #N` to the pull request body for each issue this work finishes "
+                       "that will_close doesn't list yet (mentioned_only shows the ones it names without a closing "
+                       "keyword). Rerun after the merge for what is left.")
     out["commands"] = cmds
     if cmds or out.get("close_milestone"):
         out["shell"] = SHELL_NOTE
-    return out
+    return _noted(out, cfg)

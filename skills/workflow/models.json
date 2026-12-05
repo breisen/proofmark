@@ -1,8 +1,8 @@
 {
-  "about": "Which model does which job in the Sanguity workflow. The `models` MCP tool reads this file, checks what Antigravity offers and how much of its quota is left, and picks. Without the tool, read it yourself: for each role, use the first `claude` entry your session can run, and the first `antigravity` entry `agy models` lists whose usage group has at least 20% left in both its five-hour and weekly windows. `antigravity_when` says when to use Antigravity at all. Antigravity runs one job at a time. Optional keys: `small` replaces `claude` for a small change with no risk line; `risky` names the role to use instead when review_package lists a security risk; `escalate` is the ladder to climb, one step at a time, when the same class fails two rounds in a row; `ask_first` is a stronger model that is never picked, only offered, and used only when the owner approves it that time; `short` means that when RATCHET_CLAUDE_SHORT is set, the role's Antigravity choice comes first.",
+  "about": "Which model does which job in the ratchet workflow. A project can use its own table instead (`models.file` in .ratchet.toml). The `models` MCP tool reads this file, checks what Antigravity offers and how much of its quota is left, and picks. Without the tool, read it yourself: for each role, use the first `claude` entry your session can run, and the first `antigravity` entry `agy models` lists whose usage group has at least 20% left in both its five-hour and weekly windows. `antigravity_when` says when to use Antigravity at all, and never unless the project sets `delegate.enabled`. Antigravity runs one job at a time. Optional keys: `small` replaces `claude` for a small change with no risk line; `risky` names the role to use instead when review_package lists a security risk; `escalate` is the ladder to climb, one step at a time, when the same class fails two rounds in a row; `ask_first` is a stronger model that is never picked, only offered, and used only when the owner approves it that time (the project's `models.ask_first` names which models are kept that way); `short` means that when RATCHET_CLAUDE_SHORT is set, the role's Antigravity choice comes first.",
   "updated": "2026-12-05",
-  "fable": "Owner, 2026-12-05: no Fable unless absolutely necessary, and ask first. So no role picks Fable; the roles where it would help most offer it under `ask_first`.",
-  "trial": "2026-12-05, through agy at high effort: one review of a small diff with 5 planted bugs and a decoy, and one small implementation checked by 22 hidden tests. Review: Opus 5/5 in 26s, Carbon 5/5 in 356s, Sonnet 4/5 in 16s, Hydrogen 4/5 in 30s, Neon 4/5 in 105s; none flagged the decoy, and Carbon was the only Gemini model to catch the subtle one (Greek mu against the micro sign). Implementation: all 22/22; Sonnet 43s, Opus 49s, Hydrogen 87s, Neon 262s, Carbon 553s. One small trial: it orders the lists, it doesn't rank the models.",
+  "ask_first_policy": "Models in the project's `models.ask_first` (by default fable: not unless absolutely necessary, and ask first) are never picked; the roles where a stronger model would help most offer it under `ask_first`. The owner can change the list per project.",
+  "trial": "One owner's trial, through agy at high effort: one review of a small diff with 5 planted bugs and a decoy, and one small implementation checked by 22 hidden tests. Review: Opus 5/5 in 26s, Carbon 5/5 in 356s, Sonnet 4/5 in 16s, Hydrogen 4/5 in 30s, Neon 4/5 in 105s; none flagged the decoy, and Carbon was the only Gemini model to catch the subtle one (Greek mu against the micro sign). Implementation: all 22/22; Sonnet 43s, Opus 49s, Hydrogen 87s, Neon 262s, Carbon 553s. One small trial: it orders the lists, it doesn't rank the models.",
   "roles": [
     {
       "role": "lead",
@@ -14,7 +14,7 @@
     },
     {
       "role": "closing-check",
-      "what": "Reviewers of a milestone's or release's closing check (§6), one per area.",
+      "what": "Reviewers of a milestone's or release's closing check (§6), one per area (`review.areas`).",
       "claude": [["opus", "high"]],
       "risky": "security-review",
       "escalate": [["opus", "xhigh"], ["opus", "max"]],
@@ -34,7 +34,7 @@
     },
     {
       "role": "security-review",
-      "what": "Re-review of a security fix, and findings in the security classes (ACC, IN, OUT, NET, ENC).",
+      "what": "Re-review of a security fix, and findings in the project's risk classes (`review.risk_classes`, by default ACC, IN, OUT, NET and ENC).",
       "claude": [["opus", "max"]],
       "ask_first": [["fable", "high"]],
       "antigravity": [],
@@ -57,7 +57,7 @@
       "what": "One extra reviewer from another model family, beside pr-review or closing-check reviewers. It gets the same review package.",
       "claude": [],
       "antigravity": ["gemini-4-carbon-high", "gemini-4-hydrogen-high", "gemini-4-neon-high"],
-      "antigravity_when": "always, when Antigravity is signed in and the Gemini group has quota: a different family misses different things",
+      "antigravity_when": "always, when the project sets `delegate.enabled`, Antigravity is signed in and the Gemini group has quota: a different family misses different things",
       "why": "Its value is being a different family, so never a Claude model through Antigravity. Carbon is Google's strongest Gemini 4 model and the only one that found all five planted bugs in the trial; it is slow (about six minutes on a small diff), which doesn't matter beside a review round. Hydrogen found as many as Neon in a third of the time, so it is the fallback. Google publishes no code-review benchmark for any of them."
     },
     {
@@ -101,12 +101,12 @@
     },
     {
       "role": "app-test",
-      "what": "The app user tester (app-test skill): the running app as five kinds of user, with no source.",
+      "what": "The app user tester (app-test skill): the running app as each of the project's `app_test.personas`, with no source. Only when the project sets `app_test.start`.",
       "claude": [["opus", "high"], ["sonnet", "high"]],
       "escalate": [["opus", "xhigh"]],
       "antigravity": [],
       "antigravity_when": "never: the tester drives a local install it was given",
-      "why": "The tester must run what it claims, over many browser steps, which is Opus's strength; high, since a tester that skips a case reports a pass. Not Fable: the owner keeps it for when it is absolutely necessary."
+      "why": "The tester must run what it claims, over many browser steps, which is Opus's strength; high, since a tester that skips a case reports a pass. No ask-first model: those are kept for when they are absolutely necessary."
     }
   ]
 }

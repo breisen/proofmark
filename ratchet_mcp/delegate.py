@@ -1,5 +1,9 @@
 """Hand a lean brief to the Antigravity CLI (`agy`, Gemini) working in its own git worktree, and check what comes back.
 
+Delegation is optional and off by default: a project turns it on with `[delegate] enabled = true` in its .ratchet.toml,
+read from the job's repository on each call. The tools stay registered either way (one server serves many projects);
+delegate_start refuses for a project that hasn't turned it on.
+
 A delegated task can run for an hour, longer than a tool call should block, so it is start and poll: delegate_start
 launches a detached runner (delegate_runner.py) that outlives this server, delegate_status reads the job's files, and
 delegate_cancel stops it. A job lives on disk in $RATCHET_DELEGATE_DIR (default ~/.cache/ratchet/delegate),
@@ -34,6 +38,7 @@ from typing import Any, Iterator
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from . import config as rc
 from .tools import PLUGIN_ROOT, _commit, git, resolve_repo, verify_report
 
 WINDOWS = os.name == "nt"
@@ -460,7 +465,7 @@ def _launch_runner(d: Path) -> dict:
 
 
 def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, model: str | None = None,
-                   effort: str | None = None, timeout_minutes: float = 60, kind: str = "change",
+                   effort: str | None = None, timeout_minutes: float | None = None, kind: str = "change",
                    read_paths: list[str] | None = None) -> dict[str, Any]:
     """Start agy (Antigravity CLI) on a brief in a new git worktree on a new branch from base, and return at once;
     poll delegate_status for the result. kind "change" (a lean brief: agy commits its work and ends with a REPORT) or
@@ -470,13 +475,12 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
     while another runs. branch must be a new short branch name that no tag or other ref uses. model is an agy model
     id (the models tool picks one for a role); effort is low, medium, high, xhigh or max. read_paths are files or
     folders outside the worktree agy may read, such as a review package (their folders are added to its workspace).
-    The job is killed after timeout_minutes."""
+    The job is killed after timeout_minutes (default: the project's delegate.timeout_minutes). Refuses unless the
+    project's .ratchet.toml sets delegate.enabled."""
     if not brief.strip():
         raise ToolError("brief is empty")
     if kind not in KINDS:
         raise ToolError(f"kind must be one of {', '.join(KINDS)}")
-    if not 0 < timeout_minutes <= 24 * 60:
-        raise ToolError("timeout_minutes must be more than 0 and at most 1440")
     if effort is not None and effort not in EFFORTS:
         raise ToolError(f"effort must be one of {', '.join(EFFORTS)}")
     if model is not None and not re.fullmatch(r"[\w.:/-]+", model):
@@ -488,6 +492,16 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
             raise ToolError(f"read_paths: {rp} doesn't exist")
         extra_dirs.append(str((p if p.is_dir() else p.parent).resolve()))
     r = resolve_repo(repo)
+    cfg = rc.load(r)
+    if not cfg.get("delegate.enabled"):
+        raise ToolError(f"delegation is off for {cfg.get('project.name')}: its .ratchet.toml doesn't set "
+                        "`[delegate] enabled = true`. Do the job with a Claude Code agent instead, or ask the owner to "
+                        "turn delegation on")
+    if timeout_minutes is None:
+        timeout_minutes = cfg.get("delegate.timeout_minutes")
+    if (isinstance(timeout_minutes, bool) or not isinstance(timeout_minutes, (int, float))
+            or not 0 < timeout_minutes <= 24 * 60):
+        raise ToolError("timeout_minutes must be more than 0 and at most 1440")
     b = _commit(r, base)
     _check_branch(r, branch)
     agy = find_agy()

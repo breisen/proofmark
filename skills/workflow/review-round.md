@@ -1,16 +1,17 @@
 # Review round prompt
 
 One prompt per reviewer: one area for a closing check, or one diff for a change. Send the contract and the
-evidence, never your own verdict.
+evidence, never your own verdict. Fill the angle brackets from the project's settings (§0 of the workflow skill).
 
 ```
-CONTEXT: Sanguity, a self-hosted app holding a household's medical records. <What this code does, who may
-  call it (role, share link, phone secret), what it writes.>
-PACKAGE: <path from the review_package tool, or <this skill's folder>/scripts/review-package BASE HEAD>; round <n>. Read it first. Look outside the diff only
-  for a named risk, and say which.
+CONTEXT: <project.name>: <project.description>. <What this code does, who may call it (one of the
+  actors below), what it writes.>
+PACKAGE: <path from the review_package tool, or <this skill's folder>/scripts/review-package BASE HEAD>; round <n>.
+  Read it first. Look outside the diff only for a named risk, and say which.
 CONTRACT: <the issue's Done when, copied>
+FIRM RULES: <rules.file>, and <rules.extra, one per line>.
 TASK: find defects, not style. For each finding, give:
-  - the actor (anon | share-link holder | phone-secret holder | viewer | member | admin | import-file author)
+  - the actor (<review.actors, joined with " | ">)
   - a failing input or state, and the behavior you observed
   - file:line
   - severity (blocking | important | minor), and whether it gates (a regression in a changed path, data
@@ -19,10 +20,10 @@ TASK: find defects, not style. For each finding, give:
   - pre-existing: yes or no
   Drop a finding when its actor already has the power it grants, or when no real caller reaches the path.
   Drop non-gating 50-confidence findings. Reproduce wherever you can (a test, a request, a browser step).
-CLASSES: round 1: every class in the workflow skill's §3 (ACC ENC IN OUT NET CFG FAIL DATA A11Y DESIGN DOC
-  TEST). Answer each as FOUND, CLEAR (what you checked, file:line) or N/A (why). DOC includes help text, settings
-  descriptions and empty states. At a closing check, also ERRORS: each message a user can see in the area says
-  what happened and what to do next. Round 2 and later: only the classes the fixes touched.
+CLASSES: round 1: every class in <selfcheck.classes> (the workflow skill's §3 says what each checks). Answer each
+  as FOUND, CLEAR (what you checked, file:line) or N/A (why). DOC includes help text, settings descriptions and,
+  in a project with a UI, empty states. At a closing check, also ERRORS: each message a user can see in the area
+  says what happened and what to do next. Round 2 and later: only the classes the fixes touched.
 EVIDENCE: <test commands and exit codes; revert proof per fix; check-weakened output>
 RESOLVED: <earlier finding ids and their fixes. Don't report them again; do attack the code the fixes added.>
 RULES: fictional data only. Restore anything you change and show `git status` clean. Don't commit, push or start
@@ -33,7 +34,7 @@ OUTPUT: the findings table; then CANNOT VERIFY FROM DIFF (requirements whose pro
 
 | id | actor | severity | gates | conf | class | file:line | pre-existing | failing input → observed behavior |
 |---|---|---|---|---|---|---|---|---|
-| r1-1 | share-link holder | blocking | yes | 100 | ACC | server/x.py:42 | no | … |
+| r1-1 | signed-in user | blocking | yes | 100 | ACC | src/x.py:42 | no | … |
 
 ## Verifier prompt (§6 step 4)
 

@@ -17,10 +17,12 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from ratchet_mcp import config as rc  # noqa: E402
 from ratchet_mcp import delegate as d  # noqa: E402
 from ratchet_mcp import tools as t  # noqa: E402
 
 WINDOWS = os.name == "nt"
+DELEGATE_ON = "\n[delegate]\nenabled = true\ntimeout_minutes = 30\n"
 
 FAKE_AGY = r'''"""A fake agy: records its argv, then does what FAKE_AGY_MODE says."""
 import json, os, subprocess, sys, time
@@ -154,6 +156,12 @@ class Delegate(unittest.TestCase):
         cls.fx = t.fixture_repo("fix")
         cls.repo = Path(cls.fx["path"])
         cls.base = cls.fx["head"]
+        # Delegation is off by default: this project turns it on, with its own default timeout.
+        toml = cls.repo / ".ratchet.toml"
+        toml.write_text(toml.read_text(encoding="utf-8") + DELEGATE_ON, encoding="utf-8", newline="\n")
+        for args in (["add", ".ratchet.toml"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit",
+                                                "-q", "-m", "turn delegation on"]):
+            subprocess.run(["git", *args], cwd=cls.repo, check=True, capture_output=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -254,6 +262,8 @@ class Delegate(unittest.TestCase):
         self.assertEqual(argv[argv.index("--output-format") + 1], "json")
         self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-neon-high")
         self.assertEqual(argv[argv.index("--effort") + 1], "high")
+        self.assertEqual(r["timeout_minutes"], 30)  # the project's delegate.timeout_minutes
+        self.assertEqual(argv[argv.index("--print-timeout") + 1], "1800s")
         prompt = argv[argv.index("-p") + 1]
         self.assertTrue(prompt.startswith("TASK: add a delegated note"))
         self.assertIn(f"BRANCH: delegate/note   BASE: {self.base}", prompt)
@@ -640,6 +650,27 @@ class Delegate(unittest.TestCase):
         self.assertIn("RATCHET_AGY_CLI", str(cm.exception))
         self.assertEqual(t.git(self.repo, "branch", "--list", "delegate/x"), "")
         self.assertFalse(self.lock().exists())
+
+    def test_it_refuses_unless_the_project_turns_it_on(self):
+        toml = self.repo / ".ratchet.toml"
+        on = toml.read_text(encoding="utf-8")
+        self.addCleanup(rc.clear_cache)
+        self.addCleanup(toml.write_text, on, encoding="utf-8", newline="\n")
+        for off in (on.replace(DELEGATE_ON, ""), on.replace("enabled = true", "enabled = false")):
+            toml.write_text(off, encoding="utf-8", newline="\n")
+            rc.clear_cache()
+            with self.assertRaises(t.ToolError) as cm:
+                self.start("delegate/off")
+            self.assertIn("delegation is off for fixture", str(cm.exception))
+            self.assertIn("enabled = true", str(cm.exception))
+            self.assertEqual(t.git(self.repo, "branch", "--list", "delegate/off"), "")
+            self.assertFalse(self.lock().exists())
+            self.assertFalse(self.argv_file.exists())  # agy never ran
+        toml.write_text(on, encoding="utf-8", newline="\n")
+        rc.clear_cache()
+        with self.assertRaises(t.ToolError) as cm:  # on again: a bad timeout is still refused
+            self.start("delegate/off", timeout_minutes=0)
+        self.assertIn("timeout_minutes", str(cm.exception))
 
     def test_a_brief_without_task_or_report_is_warned_about(self):
         os.environ["FAKE_AGY_MODE"] = "fail"

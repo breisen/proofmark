@@ -2,8 +2,14 @@
 # check-weakened BASE [HEAD]
 # Lists what a diff does that can turn a check green, or hide a failure, without fixing anything: skips and
 # suppressions added, broad excepts added, test files or CI steps removed, more assertions removed than added in
-# tests/. Each hit needs a reason (a comment beside it, or a line in the report), or it is a blocking finding.
-# Exit 1 when there are hits, 0 when none. Local only: no network, no hooks.
+# the test folders. Each hit needs a reason (a comment beside it, or a line in the report), or it is a blocking
+# finding. Exit 1 when there are hits, 0 when none. Local only: no network, no hooks.
+#
+# Run it in the repository. Its settings come from the project's .ratchet.toml, read with ratchet_config.py beside
+# this script (Python 3.11+: $RATCHET_PYTHON, else python3, else python): tests.dirs, tests.assert_pattern,
+# tests.skip_patterns, code.paths (empty: every path outside tests.dirs and docs.paths), ci.paths and
+# ci.command_pattern. The patterns are matched by awk and grep -E, so keep them to what POSIX extended regular
+# expressions and Python's re both read (grep's \b works; awk's doesn't).
 set -eu
 [ $# -ge 1 ] || { echo "usage: check-weakened BASE [HEAD]" >&2; exit 2; }
 base=$1 head=${2:-HEAD}
@@ -11,74 +17,125 @@ for ref in "$base" "$head"; do
   case $ref in ''|-*) echo "check-weakened: not a git ref: $ref" >&2; exit 2 ;; esac
   git rev-parse --verify -q "$ref^{commit}" >/dev/null || { echo "check-weakened: no such commit: $ref" >&2; exit 2; }
 done
+
+# The settings, as shell assignments: one Python start for all of them. Lists come one item per line.
+here=$(dirname "$(printf '%s' "$0" | tr '\\' '/')")
+cfg_prog='
+import shlex, sys
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+sys.path.insert(0, sys.argv[1])
+import ratchet_config as rc
+c = rc.load(sys.argv[2])
+def out(name, v):
+    print(name + "=" + shlex.quote("\n".join(v) if isinstance(v, list) else str(v)))
+tests = c.get("tests.dirs")
+code = c.get("code.paths") or ["."] + [":(exclude)" + p for p in tests + c.get("docs.paths")]
+out("tests_dirs", tests)
+out("code_paths", code)
+out("ci_paths", c.get("ci.paths"))
+out("ci_re", c.get("ci.command_pattern"))
+out("assert_re", c.get("tests.assert_pattern"))
+out("skip_re", "|".join(c.get("tests.skip_patterns")))
+for p in c.problems:
+    print("echo " + shlex.quote("check-weakened: .ratchet.toml: " + p) + " >&2")
+'
+settings=
+for py in "${RATCHET_PYTHON:-}" python3 python; do
+  [ -n "$py" ] || continue
+  if settings=$("$py" -c "$cfg_prog" "$here" "$(pwd)" 2>/dev/null); then break; fi
+  settings=
+done
+[ -n "$settings" ] ||
+  { echo "check-weakened: needs Python 3.11+ to read .ratchet.toml (set RATCHET_PYTHON)" >&2; exit 2; }
+eval "$settings"
+
+# From here a list expands, unquoted, to one word per line and never to file names.
+nl='
+'
+IFS=$nl
+set -f
+
 hits=0
 say() { printf '%s\n' "$1"; hits=1; }
 
-# Added lines matching a pattern, as "path: line".
+# Added lines matching a pattern, as "path: line", in the given pathspecs.
 added() {
   # The pattern goes through the environment: `awk -v` would eat its backslashes and break the regexp.
-  git diff -U0 "$base" "$head" -- "${2:-.}" | re="$1" awk '
+  re=$1
+  shift
+  git diff -U0 "$base" "$head" -- "$@" | re="$re" awk '
     /^\+\+\+ / { f = substr($0, 7); next }
     /^\+/ && $0 ~ ENVIRON["re"] { print f ": " substr($0, 2) }'
 }
 
-skips=$(added 'unittest\.skip|skipTest|skipIf|skipUnless|expectedFailure|pytest\.mark\.(skip|xfail)|# *type: *ignore|# *nosec|# *pragma: *no cover|continue-on-error|if: *false|--no-verify|eslint-disable|# *noqa: *S[0-9]')
+# Suppressions any project can add, then the project's own test-skip markers (tests.skip_patterns).
+suppress='unittest\.skip|skipTest|skipIf|skipUnless|expectedFailure|# *type: *ignore|# *nosec|# *pragma: *no cover|continue-on-error|if: *false|--no-verify|eslint-disable|# *noqa: *S[0-9]'
+skips=$(added "$suppress${skip_re:+|$skip_re}" .)
 [ -z "$skips" ] || say "Skips or suppressions added:
 $skips
 "
 
-cont=$(added '\|\| *true' .github/)
-[ -z "$cont" ] || say "CI commands whose failure is ignored (|| true):
+if [ -n "$ci_paths" ]; then
+  cont=$(added '\|\| *true' $ci_paths)
+  [ -z "$cont" ] || say "CI commands whose failure is ignored (|| true):
 $cont
 "
+fi
 
-broad=$(added 'except *(\(.*)?(Exception|BaseException)|except *:' server/)
-[ -z "$broad" ] || say "Broad excepts added in server/ (each must refuse, or say why carrying on is safe):
+broad=$(added 'except *(\(.*)?(Exception|BaseException)|except *:' $code_paths)
+[ -z "$broad" ] || say "Broad excepts added in source paths (each must refuse, or say why carrying on is safe):
 $broad
 "
 
-gone=$(git diff --diff-filter=D --name-only "$base" "$head" -- tests/)
-[ -z "$gone" ] || say "Test files deleted:
+if [ -n "$tests_dirs" ]; then
+  gone=$(git diff --diff-filter=D --name-only "$base" "$head" -- $tests_dirs)
+  [ -z "$gone" ] || say "Test files deleted:
 $gone
 "
+fi
 
-# A removed run line is reported unless an added run line in the same file keeps every word of it and adds only
-# words that aren't flags (a file appended to a py_compile list, say). A comment, or an added flag such as --ignore,
-# -k or --collect-only, doesn't excuse it, and each added line excuses one removed line at most.
-ci=$(git diff -U0 "$base" "$head" -- .github/workflows/ | awk '
-  /^\+\+\+ / { f = substr($0, 7); next }
-  /^--- / { next }
-  /^-/ { if ($0 ~ /(run:|python )/) { nr++; rf[nr] = f; rl[nr] = substr($0, 2) } next }
-  /^\+/ { na++; af[na] = f; al[na] = substr($0, 2); next }
-  END {
-    for (i = 1; i <= nr; i++) {
-      kept = 0
-      n = split(rl[i], tok, /[ \t]+/)
-      split("", need)
-      for (k = 1; k <= n; k++) if (tok[k] != "") need[tok[k]] = 1
-      for (j = 1; j <= na && !kept; j++) {
-        if (af[j] != rf[i] || used[j]) continue
-        if (al[j] !~ /(run:|python )/ || al[j] ~ /^[ \t]*#/) continue
-        split("", have)
-        m = split(al[j], words, /[ \t]+/)
-        ok = 1
-        for (k = 1; k <= m; k++) {
-          have[words[k]] = 1
-          if (words[k] ~ /^-/ && !(words[k] in need)) ok = 0
+# A removed run line (one matching ci.command_pattern) is reported unless an added run line in the same file keeps
+# every word of it and adds only words that aren't flags (a file appended to a py_compile list, say). A comment, or an
+# added flag such as --ignore, -k or --collect-only, doesn't excuse it, and each added line excuses one removed line
+# at most.
+if [ -n "$ci_paths" ] && [ -n "$ci_re" ]; then
+  ci=$(git diff -U0 "$base" "$head" -- $ci_paths | cre="$ci_re" awk '
+    /^\+\+\+ / { f = substr($0, 7); next }
+    /^--- / { next }
+    /^-/ { if (substr($0, 2) ~ ENVIRON["cre"]) { nr++; rf[nr] = f; rl[nr] = substr($0, 2) } next }
+    /^\+/ { na++; af[na] = f; al[na] = substr($0, 2); next }
+    END {
+      for (i = 1; i <= nr; i++) {
+        kept = 0
+        n = split(rl[i], tok, /[ \t]+/)
+        split("", need)
+        for (k = 1; k <= n; k++) if (tok[k] != "") need[tok[k]] = 1
+        for (j = 1; j <= na && !kept; j++) {
+          if (af[j] != rf[i] || used[j]) continue
+          if (al[j] !~ ENVIRON["cre"] || al[j] ~ /^[ \t]*#/) continue
+          split("", have)
+          m = split(al[j], words, /[ \t]+/)
+          ok = 1
+          for (k = 1; k <= m; k++) {
+            have[words[k]] = 1
+            if (words[k] ~ /^-/ && !(words[k] in need)) ok = 0
+          }
+          for (k = 1; k <= n && ok; k++) if (tok[k] != "" && !(tok[k] in have)) ok = 0
+          if (ok) { kept = 1; used[j] = 1 }
         }
-        for (k = 1; k <= n && ok; k++) if (tok[k] != "" && !(tok[k] in have)) ok = 0
-        if (ok) { kept = 1; used[j] = 1 }
+        if (!kept) print "-" rl[i]
       }
-      if (!kept) print "-" rl[i]
-    }
-  }')
-[ -z "$ci" ] || say "CI lines removed (check each still runs somewhere):
+    }')
+  [ -z "$ci" ] || say "CI lines removed (check each still runs somewhere):
 $ci
 "
+fi
 
-minus=$(git diff -U0 "$base" "$head" -- tests/ | grep -cE '^-[^-].*(self\.assert|assert |expect\()' || true)
-plus=$(git diff -U0 "$base" "$head" -- tests/ | grep -cE '^\+[^+].*(self\.assert|assert |expect\()' || true)
-[ "$minus" -le "$plus" ] || say "More assertions removed than added in tests/: -$minus +$plus (a loosened or dropped check?)"
+if [ -n "$tests_dirs" ] && [ -n "$assert_re" ]; then
+  minus=$(git diff -U0 "$base" "$head" -- $tests_dirs | grep -E '^-[^-]' | cut -c2- | grep -cE "$assert_re" || true)
+  plus=$(git diff -U0 "$base" "$head" -- $tests_dirs | grep -E '^\+[^+]' | cut -c2- | grep -cE "$assert_re" || true)
+  [ "$minus" -le "$plus" ] || say "More assertions removed than added in the test folders: -$minus +$plus (a loosened or dropped check?)"
+fi
 
 [ $hits -eq 1 ] || echo "check-weakened: nothing found in $base..$head"
 exit $hits

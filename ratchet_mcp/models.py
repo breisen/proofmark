@@ -1,5 +1,5 @@
-"""Which model does which job: the role table in skills/workflow/models.json, checked against what Antigravity offers
-right now and how much of its quota is left.
+"""Which model does which job: the role table (skills/workflow/models.json, or the project's own under `models.file`),
+checked against what Antigravity offers right now and how much of its quota is left.
 
 Claude Code's models can't be listed from here, so the ones a session may use come from $RATCHET_CLAUDE_MODELS (a
 comma list of fable, opus, sonnet, haiku; all four when unset). Antigravity's come from `agy models` and `agy usage`,
@@ -7,8 +7,12 @@ cached for ten minutes in the delegate jobs folder. agy is only queried under th
 processes at once can wipe its sign-in token: while a delegated job runs, the last check is shown instead.
 
 A role's choice can shift with the job: `size="small"` takes its `small` list, `risk=True` its `risky` role, and
-`escalate=n` the n-th step of its `escalate` ladder. A model under `ask_first` (Fable) is never picked, only offered:
-the owner approves it each time. With $RATCHET_CLAUDE_SHORT set, roles marked `short` prefer Antigravity.
+`escalate=n` the n-th step of its `escalate` ladder. A model the project lists in `models.ask_first` is never picked,
+only offered: the owner approves it each time. A role's own `ask_first` model the project doesn't list there becomes
+the top step of its ladder instead. With $RATCHET_CLAUDE_SHORT set, roles marked `short` prefer Antigravity.
+
+The settings come from the project's .ratchet.toml (the call's `repo`, else $RATCHET_REPO; defaults without either).
+Antigravity is asked only when the project sets `delegate.enabled`.
 """
 from __future__ import annotations
 
@@ -22,8 +26,9 @@ from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from . import config as rc
 from . import delegate as d
-from .tools import PLUGIN_ROOT
+from .tools import PLUGIN_ROOT, resolve_repo
 
 ROLES_FILE = PLUGIN_ROOT / "skills" / "workflow" / "models.json"
 CACHE = "models-cache.json"
@@ -42,10 +47,32 @@ def claude_short() -> bool:
     return os.environ.get("RATCHET_CLAUDE_SHORT", "").strip().lower() not in ("", "0", "false", "no")
 
 
-def load_roles() -> dict:
-    data = json.loads(ROLES_FILE.read_text(encoding="utf-8"))
-    if not isinstance(data.get("roles"), list):
-        raise ToolError(f"{ROLES_FILE} has no roles list")
+def project_config(repo: str | None = None) -> rc.Config | None:
+    """The project's settings: `repo`, else $RATCHET_REPO. None when neither names one (the defaults apply)."""
+    if not repo and not os.environ.get("RATCHET_REPO"):
+        return None
+    return rc.load(resolve_repo(repo))
+
+
+def roles_file(cfg: rc.Config | None = None) -> Path:
+    """models.file (relative to the repository root, or absolute), else the bundled table."""
+    f = cfg.get("models.file") if cfg else ""
+    if not f:
+        return ROLES_FILE
+    p = Path(os.path.expanduser(f))
+    return p if p.is_absolute() else cfg.root / p
+
+
+def load_roles(path: Path | None = None) -> dict:
+    path = path or ROLES_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        raise ToolError(f"can't read the role table {path} (models.file): {e}")
+    except json.JSONDecodeError as e:
+        raise ToolError(f"the role table {path} isn't JSON: {e}")
+    if not isinstance(data, dict) or not isinstance(data.get("roles"), list):
+        raise ToolError(f"{path} has no roles list")
     return data
 
 
@@ -194,37 +221,45 @@ def quota_left(group: str, usage: list[dict]) -> tuple[bool, str]:
 
 
 def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, escalate: int = 0,
-         short: bool = False) -> dict:
+         short: bool = False, ask_first: list[str] | None = None) -> dict:
     """One role: the first Claude Code model the session may use, and the first Antigravity model on offer with
     quota, with the reason any earlier choice was passed over. size="small" uses the role's `small` list; escalate=n
     the n-th step of its `escalate` ladder (past its end, the last step, and the owner is asked); short puts
-    Antigravity first for a role marked `short`."""
+    Antigravity first for a role marked `short`. ask_first: the models never picked, only offered (the project's
+    `models.ask_first`; its default when None). The role's own `ask_first` model, when the project doesn't hold it
+    back, is the top step of its ladder."""
+    held = set(rc.DEFAULTS["models"]["ask_first"] if ask_first is None else ask_first)
     passed: list[str] = []
     notes: list[str] = []
+    offers = [x for x in entry.get("ask_first", []) if x[0] in held]
+    ladder = list(entry.get("escalate", [])) + [x for x in entry.get("ask_first", []) if x[0] not in held]
     choices = entry.get("claude", [])
     if escalate:
-        ladder = entry.get("escalate", [])
         if not ladder:
             notes.append(f"{entry['role']} has no escalation ladder: change the approach instead, or ask the owner"
-                         + (" (ask_first offers a stronger model)" if entry.get("ask_first") else ""))
+                         + (" (ask_first offers a stronger model)" if offers else ""))
         else:
             step = min(escalate, len(ladder))
             choices = [ladder[step - 1]] + choices
             notes.append(f"escalation step {step} of {len(ladder)}")
             if escalate >= len(ladder):
                 notes.append("top of the ladder: if this fails again, ask the owner"
-                             + (" (ask_first offers a stronger model)" if entry.get("ask_first") else ""))
+                             + (" (ask_first offers a stronger model)" if offers else ""))
     elif size == "small" and entry.get("small"):
         choices = entry["small"]
         notes.append("small change with no risk line: the role's `small` list")
     c_pick = None
     for model, effort in choices:
+        if model in held:  # a table that lists it outright: offer it instead
+            passed.append(f"claude {model}: the project asks first (models.ask_first)")
+            offers.append([model, effort])
+            continue
         if model in claude:
             c_pick = {"model": model, "effort": effort}
             break
         passed.append(f"claude {model}: not in RATCHET_CLAUDE_MODELS")
     ask = None
-    for model, effort in entry.get("ask_first", []):
+    for model, effort in offers:
         if model in claude:
             ask = {"model": model, "effort": effort,
                    "note": "never picked: use it only when the owner approves it for this job, asked each time"}
@@ -262,18 +297,21 @@ def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, esca
 
 
 def models(role: str | None = None, refresh: bool = False, size: str | None = None, risk: bool = False,
-           escalate: int = 0) -> dict[str, Any]:
-    """Which model to use for a job in the workflow. For each role (lead, closing-check, closing-verifier,
-    security-review, pr-review, second-opinion, implement, fix, search, design-judge, app-test), or only `role`: the
-    Claude Code model and effort to give an agent or workflow stage, and the Antigravity model to pass to
-    delegate_start when the role's antigravity_when says to use it, chosen from what `agy models` lists now and
-    skipping any usage group under 20% left. Antigravity is checked at most every ten minutes unless refresh is true,
-    and not while a delegated job runs.
-    size: "small" (a Small task in §1's table, with no risk line) or "normal". risk: true when review_package lists
-    auth, share links or phone receiver, or the change touches ACC, IN, OUT, NET or ENC; a review role then takes the
-    security-review model. escalate: 1, 2, … for each time the same class has failed two rounds in a row; it climbs the
-    role's ladder. A model under ask_first (Fable) is offered, never picked: ask the owner before using it."""
-    table = load_roles()
+           escalate: int = 0, repo: str | None = None) -> dict[str, Any]:
+    """Which model to use for a job in the workflow. For each role in the table (models.json, or the project's
+    `models.file`), or only `role`: the Claude Code model and effort to give an agent or workflow stage, and, when the
+    project sets delegate.enabled, the Antigravity model to pass to delegate_start when the role's antigravity_when says
+    to use it, chosen from what `agy models` lists now and skipping any usage group under 20% left. Antigravity is
+    checked at most every ten minutes unless refresh is true, and not while a delegated job runs.
+    size: "small" (a Small task in §1's table, with no risk line) or "normal". risk: true when review_package lists a
+    risk (the project's review.risks), or the change touches a class in review.risk_classes; a review role then takes
+    the security-review model. escalate: 1, 2, … for each time the same class has failed two rounds in a row; it climbs
+    the role's ladder. A model in the project's models.ask_first is offered, never picked: ask the owner before using
+    it. repo: the project whose .ratchet.toml applies (default $RATCHET_REPO; defaults without either)."""
+    cfg = project_config(repo)
+    path = roles_file(cfg)
+    table = load_roles(path)
+    held = cfg.get("models.ask_first") if cfg else None
     by_name = {r["role"]: r for r in table["roles"]}
     names = list(by_name)
     if role is not None and role not in names:
@@ -283,7 +321,11 @@ def models(role: str | None = None, refresh: bool = False, size: str | None = No
     if not isinstance(escalate, int) or isinstance(escalate, bool) or escalate < 0:
         raise ToolError("escalate must be a whole number, 0 or more")
     claude = claude_models()
-    ag = query_antigravity(refresh)
+    if cfg is not None and cfg.get("delegate.enabled"):
+        ag = query_antigravity(refresh)
+    else:
+        ag = {"available": False, "models": [], "usage": [], "cached": False,
+              "reason": "the project doesn't set delegate.enabled, so nothing is delegated to Antigravity"}
     short = claude_short()
     roles = []
     for r in table["roles"]:
@@ -291,20 +333,26 @@ def models(role: str | None = None, refresh: bool = False, size: str | None = No
             continue
         if risk and r.get("risky") in by_name:
             target = by_name[r["risky"]]
-            p = pick(target, claude, ag, None, escalate, short)
+            p = pick(target, claude, ag, None, escalate, short, held)
             p["notes"] = [f"risk: {r['role']} takes the {target['role']} model"] + p.get("notes", [])
             p["role"], p["what"] = r["role"], r.get("what")
         else:
-            p = pick(r, claude, ag, None if risk else size, escalate, short)
+            p = pick(r, claude, ag, None if risk else size, escalate, short, held)
         roles.append(p)
+    try:
+        shown = str(path.relative_to(PLUGIN_ROOT))
+    except ValueError:
+        shown = str(path)
     return {
         "roles": roles,
         "claude_models": claude,
+        "ask_first": list(rc.DEFAULTS["models"]["ask_first"] if held is None else held),
         **({"claude_short": True} if short else {}),
         "antigravity": {"available": ag.get("available", False), "reason": ag.get("reason"),
                         "models": [m["id"] for m in ag.get("models", [])], "usage": ag.get("usage", []),
                         "checked_at": ag.get("checked_at"), "cached": ag.get("cached", False),
                         **({"note": ag["note"]} if ag.get("note") else {})},
         "rule": "Antigravity runs one job at a time: one delegate_start at once, never as part of a parallel fan-out.",
-        "table": str(ROLES_FILE.relative_to(PLUGIN_ROOT)),
+        "table": shown,
+        **({"config_problems": cfg.problems} if cfg is not None and cfg.problems else {}),
     }

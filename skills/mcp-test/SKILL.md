@@ -39,4 +39,4 @@ is to weigh all of them. Each brief says "report in the format your instructions
   that changed, with the first black-box report so it can say what is now different.
 - A CONFIRMED white-box finding becomes a test in the server's suite before the fix is called done.
 - Findings about descriptions or the skill text (class DESC, aspect ease) are edits to words, and ship with the fix.
-- Log nothing to the Sanguity metrics; these rounds measure the plugin, not Sanguity.
+- Log nothing to the project's metrics; these rounds measure the MCP server under test, not the project's work.

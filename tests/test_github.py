@@ -25,7 +25,7 @@ with open(os.environ["FAKE_GH_CALLS"], "a", encoding="utf-8") as f:
     f.write(" ".join(args) + "\n")
 data = json.load(open(os.environ["FAKE_GH_DATA"], encoding="utf-8"))
 if args[:2] == ["repo", "view"]:
-    out = {"nameWithOwner": "sanguity/sanguity"}
+    out = {"nameWithOwner": "owner/app"}
 elif args[:2] == ["pr", "view"]:
     out = data["prs"].get(args[2])
 elif args[:2] == ["issue", "list"]:
@@ -50,7 +50,7 @@ if out is None:
 print(json.dumps(out))
 '''
 
-MS = {"title": "Lab names"}
+MS = {"title": "Price labels"}
 OTHER = {"title": "Redesign backlog"}
 
 
@@ -63,17 +63,17 @@ DATA = {
                "14": issue(14, "CLOSED"), "20": issue(20, ms=None), "30": issue(30, ms={"title": "Small"}),
                "31": issue(31, "CLOSED", ms={"title": "Small"})},
     "prs": {
-        "5": {"number": 5, "title": "Lab names (#10)", "url": "https://github.com/sanguity/sanguity/pull/5",
+        "5": {"number": 5, "title": "Price labels (#10)", "url": "https://github.com/owner/app/pull/5",
               "body": "Closes #10, fixes #13. See #20; colour #151213.", "state": "OPEN", "mergedAt": None,
               "milestone": None, "closingIssuesReferences": [{"number": 10}, {"number": 13}]},
-        "6": {"number": 6, "title": "Lab names", "url": "u", "body": "Closes #10", "state": "MERGED",
+        "6": {"number": 6, "title": "Price labels", "url": "u", "body": "Closes #10", "state": "MERGED",
               "mergedAt": "2026-12-05T00:00:00Z", "milestone": MS, "closingIssuesReferences": [{"number": 10}]},
         "7": {"number": 7, "title": "Small", "url": "u", "body": "Closes #30", "state": "MERGED",
               "mergedAt": "2026-12-05T00:00:00Z", "milestone": {"title": "Small"},
               "closingIssuesReferences": [{"number": 30}]},
     },
     "commits": {"5": ["Names (#11)\n\nResolves other/repo#12", "Tidy\n\nFixes #14"]},
-    "milestones": [{"number": 7, "title": "Lab names", "state": "open"},
+    "milestones": [{"number": 7, "title": "Price labels", "state": "open"},
                    {"number": 3, "title": "Redesign backlog", "state": "open"},
                    {"number": 9, "title": "Small", "state": "open"}],
 }
@@ -81,10 +81,10 @@ DATA = {
 
 class Refs(unittest.TestCase):
     def test_closing_keywords_and_mentions(self):
-        text = ("Closes #1. fixes: #2\nResolved #3, close sanguity/sanguity#4 and fixes other/repo#5.\n"
-                "See #6 and &#7; not an issue: a#8. FIXES #9. Fixes https://github.com/sanguity/sanguity/issues/10, "
-                "fixes https://github.com/other/repo/issues/11, see https://github.com/sanguity/sanguity/issues/12.")
-        closing, mentioned = g.refs(text, "sanguity/sanguity")
+        text = ("Closes #1. fixes: #2\nResolved #3, close owner/app#4 and fixes other/repo#5.\n"
+                "See #6 and &#7; not an issue: a#8. FIXES #9. Fixes https://github.com/owner/app/issues/10, "
+                "fixes https://github.com/other/repo/issues/11, see https://github.com/owner/app/issues/12.")
+        closing, mentioned = g.refs(text, "owner/app")
         self.assertEqual(closing, {1, 2, 3, 4, 9, 10})
         self.assertEqual(mentioned, {1, 2, 3, 4, 6, 9, 10, 12})
 
@@ -108,8 +108,10 @@ class Tool(unittest.TestCase):
         run("commit", "-q", "--allow-empty", "-m", "base")
         run("checkout", "-q", "-b", "work")
         run("commit", "-q", "--allow-empty", "-m", "Names (#11)", "-m", "Closes #10\n\nFixes #13; see #14.")
-        run("commit", "-q", "--allow-empty", "-m", "More", "-m", "fixes sanguity/sanguity#12")
+        run("commit", "-q", "--allow-empty", "-m", "More", "-m", "fixes owner/app#12")
         self.repo = str(repo)
+        self.toml = repo / ".ratchet.toml"
+        self.toml.write_text("[github]\nmilestones = true\n", encoding="utf-8")  # the tests below use milestones
         patcher = mock.patch.dict(os.environ, {"RATCHET_GH_CLI": str(fake), "FAKE_GH_DATA": str(self.tmp / "data.json"),
                                                "FAKE_GH_CALLS": str(self.calls)})
         patcher.start()
@@ -119,18 +121,18 @@ class Tool(unittest.TestCase):
         return [r["number"] for r in rows]
 
     def test_a_branch_is_read_from_its_commits(self):
-        r = g.github_issues(branch="work", base="main", milestone="Lab names", repo=self.repo)
+        r = g.github_issues(branch="work", base="main", milestone="Price labels", repo=self.repo)
         self.assertEqual(r["commits"], 2)
         self.assertEqual(self.nums(r["will_close"]), [10, 12, 13])
         self.assertEqual(self.nums(r["will_not_close"]), [11])  # named, but without a closing keyword
         self.assertEqual(self.nums(r["not_on_milestone"]), [13])
         self.assertEqual(self.nums(r["mentioned_only"]), [11, 14])
         self.assertEqual(r["counts"], {"will_close": 3, "milestone_open": 3, "will_not_close": 1})
-        self.assertEqual(r["commands"], ["gh issue edit 13 --repo sanguity/sanguity --milestone 'Lab names'"])
+        self.assertEqual(r["commands"], ["gh issue edit 13 --repo owner/app --milestone 'Price labels'"])
         self.assertNotIn("still_open", r)
 
     def test_an_open_pull_request_uses_githubs_own_list(self):
-        r = g.github_issues(pr=5, repo=self.repo, milestone="Lab names")
+        r = g.github_issues(pr=5, repo=self.repo, milestone="Price labels")
         self.assertEqual(self.nums(r["will_close"]), [10, 13, 14])  # not other/repo#12; #14 from a commit
         self.assertEqual(r["closed_by_commits"], [14])
         self.assertEqual(r["commits"], 2)
@@ -139,24 +141,52 @@ class Tool(unittest.TestCase):
         self.assertEqual(self.nums(r["mentioned_only"]), [11, 20])  # not the colour #151213
         self.assertNotIn("issue view 151213", self.calls.read_text(encoding="utf-8"))
         self.assertIn("POSIX", r["shell"])
-        self.assertEqual(r["commands"][0], "gh pr edit 5 --repo sanguity/sanguity --milestone 'Lab names'")
+        self.assertEqual(r["commands"][0], "gh pr edit 5 --repo owner/app --milestone 'Price labels'")
         self.assertIn("Before the merge", r["next"])
         self.assertFalse(r["merged"])
 
     def test_a_merged_pull_request_lists_what_is_left_to_close(self):
         r = g.github_issues(pr=6, repo=self.repo)
-        self.assertEqual(r["milestone"], "Lab names")  # the pull request's own
+        self.assertEqual(r["milestone"], "Price labels")  # the pull request's own
         self.assertTrue(r["merged"])
         # GitHub hasn't closed #10 yet in this data. #11 and #12 were never named: listed, not closed.
         self.assertEqual(self.nums(r["still_open"]), [10])
         self.assertEqual(self.nums(r["will_not_close"]), [11, 12])
-        self.assertEqual(r["commands"], ["gh issue close 10 --repo sanguity/sanguity --comment 'Done in #6.'"])
+        self.assertEqual(r["commands"], ["gh issue close 10 --repo owner/app --comment 'Done in #6.'"])
         self.assertNotIn("close_milestone", r)  # #11 and #12 are still open on it
         self.assertNotIn("pr_not_on_milestone", r)
 
         r = g.github_issues(pr=7, repo=self.repo)
         self.assertEqual(self.nums(r["still_open"]), [30])
-        self.assertEqual(r["close_milestone"], "gh api -X PATCH repos/sanguity/sanguity/milestones/9 -f state=closed")
+        self.assertEqual(r["close_milestone"], "gh api -X PATCH repos/owner/app/milestones/9 -f state=closed")
+
+    def test_without_milestones_it_lists_what_closes_and_nothing_about_milestones(self):
+        self.toml.unlink()  # no .ratchet.toml: github.milestones is off by default
+        r = g.github_issues(pr=5, repo=self.repo)
+        self.assertEqual(r["config"], "no .ratchet.toml; using defaults")
+        self.assertIn("off", r["milestones"])
+        self.assertIsNone(r["milestone"])
+        self.assertEqual(self.nums(r["will_close"]), [10, 13, 14])
+        self.assertEqual(self.nums(r["mentioned_only"]), [11, 20])
+        self.assertEqual((r["will_not_close"], r["not_on_milestone"], r["commands"]), ([], [], []))
+        self.assertNotIn("pr_not_on_milestone", r)
+        self.assertNotIn("milestone", r["next"])
+        self.assertNotIn("milestones", self.calls.read_text(encoding="utf-8"))
+        merged = g.github_issues(pr=7, repo=self.repo)
+        self.assertEqual(merged["commands"], ["gh issue close 30 --repo owner/app --comment 'Done in #7.'"])
+        self.assertNotIn("close_milestone", merged)
+        # A milestone given by name still works with the setting off.
+        named = g.github_issues(branch="work", base="main", milestone="Price labels", repo=self.repo)
+        self.assertEqual(self.nums(named["not_on_milestone"]), [13])
+
+    def test_the_repository_and_base_come_from_the_config(self):
+        self.toml.write_text('[project]\ngithub_repo = "owner/app"\ndefault_branch = "main"\n', encoding="utf-8")
+        r = g.github_issues(branch="work", repo=self.repo)  # base: no origin/main here, so main
+        self.assertEqual((r["repo"], r["base"], r["commits"]), ("owner/app", "main", 2))
+        self.assertEqual(self.nums(r["will_close"]), [10, 12, 13])
+        self.assertNotIn("repo view", self.calls.read_text(encoding="utf-8"))  # not asked of gh
+        subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "main"], cwd=self.repo, check=True)
+        self.assertEqual(g.github_issues(branch="work", repo=self.repo)["base"], "origin/main")
 
     def test_it_only_reads(self):
         g.github_issues(pr=6, repo=self.repo)
@@ -175,8 +205,8 @@ class Tool(unittest.TestCase):
             g.github_issues(pr=99, repo=self.repo)
         self.assertIn("not found", str(e.exception))
         with self.assertRaises(ToolError) as e:
-            g.github_issues(pr=5, milestone="Lab nmaes", repo=self.repo)
-        self.assertIn("no milestone titled 'Lab nmaes'", str(e.exception))
+            g.github_issues(pr=5, milestone="Price lables", repo=self.repo)
+        self.assertIn("no milestone titled 'Price lables'", str(e.exception))
         out = Path(self.repo) / "written"
         for bad in (f"--output={out}", "-p"):
             with self.assertRaises(ToolError):

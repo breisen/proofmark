@@ -18,9 +18,11 @@ Reviewing (when the owner checks the box):
   suggestion-box reopen ID
   suggestion-box export [--format md|json] [--status open|all]
 
-The database is $RATCHET_SUGGESTIONS_DB, or ~/.claude/ratchet-suggestions.db. The project defaults to the name of
-the git repository the command runs in. Fixer 'agent' was 'claude' before schema 2; 'claude' is still accepted and
-stored as 'agent'.
+The database is $RATCHET_SUGGESTIONS_DB, or ~/.claude/ratchet-suggestions.db, one for every project on the machine;
+each entry names its project. The project defaults to project.name in the .ratchet.toml of the repository the
+command runs in (read with the workflow skill's ratchet_config.py), which is the main worktree's folder name unless
+the file sets it, so entries from a worktree go to its project. Fixer 'agent' was 'claude' before schema 2; 'claude'
+is still accepted and stored as 'agent'.
 """
 import argparse
 import datetime as dt
@@ -154,15 +156,56 @@ def connect():
     return db
 
 
+def _config_module():
+    """ratchet_config.py from the workflow skill beside this one: skills/workflow/scripts in the plugin,
+    .agents/skills/ratchet/scripts in a checkout's copy. None when it isn't there or can't load (Python before 3.11)."""
+    skills = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for folder in ("workflow", "ratchet"):
+        path = os.path.join(skills, folder, "scripts", "ratchet_config.py")
+        if not os.path.isfile(path):
+            continue
+        try:
+            import importlib.util
+            mod = sys.modules.get("ratchet_config")
+            if mod is None:
+                spec = importlib.util.spec_from_file_location("ratchet_config", path)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+            return mod
+        except Exception:  # a missing tomllib, a broken copy: fall back to git's folder name
+            return None
+    return None
+
+
+def _git(*args):
+    kw = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW
+    try:
+        r = subprocess.run(["git", *args], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL, **kw)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
 def project_name(given):
+    """--project, else project.name from the repository's .ratchet.toml (by default the main worktree's folder name,
+    so a worktree's entries go to its project), else the main worktree's folder name from git, else the current
+    folder's name."""
     if given:
         return given
-    try:
-        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10)
-        if r.returncode == 0 and r.stdout.strip():
-            return os.path.basename(r.stdout.strip().rstrip("/\\"))
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+    rc = _config_module()
+    if rc is not None:
+        try:
+            name = rc.load(os.getcwd()).get("project.name")
+            if name:
+                return name
+        except Exception:  # a config that can't be read must not stop a record
+            pass
+    common = _git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common and os.path.basename(os.path.dirname(os.path.normpath(common))):
+        return os.path.basename(os.path.dirname(os.path.normpath(common)))
+    top = _git("rev-parse", "--show-toplevel")
+    if top:
+        return os.path.basename(top.rstrip("/\\"))
     return os.path.basename(os.getcwd()) or "unknown"
 
 

@@ -281,6 +281,69 @@ class SuggestionBox(unittest.TestCase):
         self.assertIn("bootstrap.py skills", r.stderr)  # a copy in .agents/skills is updated that way
 
 
+def git(cwd, *args):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+
+
+class ProjectName(unittest.TestCase):
+    """The project an entry is filed under, when --project isn't given."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="suggestion-box-")).resolve()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.db = str(self.dir / "box.db")
+
+    def project_of(self, cwd, script=SCRIPT):
+        env = {**os.environ, "RATCHET_SUGGESTIONS_DB": self.db}
+        r = subprocess.run([sys.executable, str(script), "none", "--task", "t"], capture_output=True, text=True,
+                           env=env, cwd=cwd)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        con = sqlite3.connect(self.db)
+        try:
+            return con.execute("SELECT project FROM tasks ORDER BY id DESC LIMIT 1").fetchone()[0]
+        finally:
+            con.close()
+
+    def repo(self, name, toml=None):
+        r = self.dir / name
+        r.mkdir()
+        git(r, "init", "-q", "-b", "main")
+        git(r, "config", "user.email", "t@example.com")
+        git(r, "config", "user.name", "T")
+        (r / "README.md").write_text("x\n", encoding="utf-8")
+        if toml is not None:
+            (r / ".ratchet.toml").write_text(toml, encoding="utf-8")
+        git(r, "add", "-A")
+        git(r, "commit", "-q", "-m", "init")
+        return r
+
+    def test_the_name_in_ratchet_toml_wins(self):
+        r = self.repo("checkout", '[project]\nname = "app"\n')
+        (r / "sub").mkdir()
+        self.assertEqual(self.project_of(r / "sub"), "app")
+
+    def test_a_worktree_files_under_its_main_checkout(self):
+        r = self.repo("shop")
+        git(r, "worktree", "add", "-q", "-b", "claude/x", str(self.dir / "shop-claude-x"))
+        self.assertEqual(self.project_of(self.dir / "shop-claude-x"), "shop")  # not the worktree's folder name
+
+    def test_outside_git_the_folder_name(self):
+        d = self.dir / "loose"
+        d.mkdir()
+        self.assertEqual(self.project_of(d), "loose")
+
+    def test_a_checkout_copy_reads_the_workflow_skills_config(self):
+        """bootstrap.py skills copies both skills into .agents/skills: ratchet/ and ratchet-post-mortem/."""
+        skills = self.dir / "copy" / ".agents" / "skills"
+        (skills / "ratchet-post-mortem" / "scripts").mkdir(parents=True)
+        (skills / "ratchet" / "scripts").mkdir(parents=True)
+        shutil.copy(SCRIPT, skills / "ratchet-post-mortem" / "scripts" / "suggestion-box")
+        shutil.copy(SCRIPT.parents[2] / "workflow" / "scripts" / "ratchet_config.py", skills / "ratchet" / "scripts")
+        r = self.repo("named", '[project]\nname = "from-config"\n')
+        self.assertEqual(self.project_of(r, skills / "ratchet-post-mortem" / "scripts" / "suggestion-box"),
+                         "from-config")
+
+
 V1_SCHEMA = """
 CREATE TABLE entries (
   id INTEGER PRIMARY KEY,

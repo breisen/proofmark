@@ -1,0 +1,238 @@
+# .ratchet.toml: this project's settings for the ratchet workflow. Commit it at the repository root.
+#
+# Every setting below is commented out and shows its default. Uncomment a line and change it only where this project
+# differs. An unknown key or a wrong type is reported as a problem (`ratchet_config.py check`), never ignored.
+# Optional features stay off until you set the key that turns them on.
+#
+# Values that belong to one machine (paths, URLs, commands with local paths) go in RATCHET_* environment variables,
+# never here: RATCHET_DEV_DEPLOY and RATCHET_DEV_URL win over [deploy]; RATCHET_METRICS_LOG, RATCHET_TRANSCRIPTS and
+# RATCHET_SUGGESTIONS_DB have no key here.
+#
+# Regexes are written as '...' literal strings, so a backslash is just a backslash.
+
+# Large files many changes touch. A structural edit to one lands first, alone.
+#shared_files = []
+
+#[project]
+# Shown in reports, metrics records and suggestion-box entries. Empty: the main worktree's folder name.
+#name = ""
+# One line of context for reviewers: what the project is and whose data it holds.
+#description = ""
+# owner/name on GitHub. Empty: read from the origin remote's URL.
+#github_repo = ""
+# The branch changes merge into. Empty: origin's HEAD, else main.
+#default_branch = ""
+
+#[docs]
+# Where an agent finds the code map: what lives where, and how to run things.
+#map = ["README.md", "CONTRIBUTING.md"]
+# What counts as docs (the DOC self-check class). Folders end in /; the rest are globs.
+#paths = ["docs/", "*.md"]
+# A code-graph output folder (e.g. "graphify-out"). When set, agents ask the graph first.
+#code_graph_dir = ""
+
+#[rules]
+# The project's firm rules. Agents read it before building.
+#file = "CONTRIBUTING.md"
+# Firm rules stated here, one sentence each. Shown by project_config and in briefs.
+#extra = []
+# Test and demo data is fictional, never real people's.
+#fictional_data = true
+
+#[code]
+# Source paths for self-check scans and check-weakened's broad-except scan. Empty: every path not in tests or docs.
+#paths = []
+
+#[tests]
+# Folders that hold tests.
+#dirs = ["tests/"]
+# Which changed files are runnable tests (a regex on the repo-relative path).
+#files = '^tests/(.*/)?test_[^/]*\.py$'
+# Runs some test files; {files} becomes the space-separated paths.
+#run_one = "python -m pytest {files}"
+# Runs the whole suite.
+#run_all = "python -m pytest"
+# Always run these tests when a matching path changes. Each: {paths = 'regex', tests = ["..."], why = "..."}.
+#rules = []
+# The same, when an added line in a matching path matches `lines`: {paths, lines, tests, why}.
+#line_rules = []
+# How check-weakened counts assertions.
+#assert_pattern = '(self\.assert|\bassert\b|expect\()'
+# How check-weakened spots a skipped test (regexes).
+#skip_patterns = ["@skip", "pytest.mark.skip", '\.skip\(', "xfail"]
+# Parser and importer paths whose diffs get one property-style test (the TEST class). Empty: none.
+#property_paths = ""
+# Which tests cover a source file: `source` is a regex with a (?P<name>...) group, `tests` a glob with {name}.
+# Add one [[tests.map]] block per rule.
+#[[tests.map]]
+#source = '^(src/|lib/)?(.*/)?(?P<name>\w+)\.py$'
+#tests = "tests/**/test_{name}*.py"
+
+#[long_check]
+# A slow suite, such as browser tests. Off while command is "". Use {part} when it runs in parts,
+# e.g. "python tests/ui_check.py --part {part}".
+#command = ""
+# A command that prints the part names, one per line.
+#list_parts = ""
+# How many parts run at once.
+#parallel = 4
+# Changes that need the slow suite (a regex). select_tests notes it.
+#paths = ""
+# How metrics recognises a full run in transcripts. Empty: the command's first two words.
+#run_pattern = ""
+
+#[ui]
+# Paths that make up the user interface (a regex). Off while "": no A11Y or DESIGN class, no design review.
+#paths = ""
+# Widths, in CSS pixels, a page must work at.
+#viewports = [375, 1280]
+# Widths screenshots are taken at.
+#screenshot_widths = [412, 1400]
+# A command that checks accessibility. Empty: check by hand.
+#a11y_check = ""
+
+#[selfcheck]
+# The self-check classes this project uses, from ACC ENC IN OUT NET CFG FAIL DATA A11Y DESIGN DOC TEST.
+# Default: the ten below, plus A11Y and DESIGN when ui.paths is set.
+#classes = ["ACC", "ENC", "IN", "OUT", "NET", "CFG", "FAIL", "DATA", "DOC", "TEST"]
+# Per class, a regex of paths that replaces the generic one, e.g. { ACC = '^app/(routes|auth)/' }.
+#paths = {}
+# Per class, a regex of added lines that replaces the generic one.
+#lines = {}
+
+#[review]
+# Who may call the code, for reviewers to name in a finding.
+#actors = ["anonymous visitor", "signed-in user", "admin", "whoever controls untrusted input"]
+# What a removed guard looks like (a regex on a deleted line).
+#guard_pattern = '^\s*(raise|if not|assert|return .*(40[134]|forbidden|unauthori[sz]ed))'
+# Findings in these classes go to the security-review model.
+#risk_classes = ["ACC", "IN", "OUT", "NET", "ENC"]
+# How a closing check splits the project: one [[review.areas]] block each, {name, paths = 'regex'}.
+# Empty: by top-level folder.
+#areas = []
+# The round from which a fix should remove surface rather than add guards.
+#remove_surface_round = 3
+# The round at which the lead tells the owner the change isn't converging.
+#tell_owner_round = 5
+# The last review round.
+#max_rounds = 5
+# Paths that get the deep review pass: one [[review.risks]] block each, {name, paths = 'regex'}.
+#[[review.risks]]
+#name = "auth"
+#paths = '(auth|login|session|token|permission)'
+#[[review.risks]]
+#name = "data"
+#paths = '(migration|schema|models?)[/._]'
+#[[review.risks]]
+#name = "ci"
+#paths = '^\.github/'
+#[[review.risks]]
+#name = "test helpers"
+#paths = '^tests/.*(conftest|helpers?|fixtures?)'
+
+#[changelog]
+# The changelog a user-visible change gets an entry in. "" means the project keeps none.
+#file = "CHANGELOG.md"
+# The heading new entries go under.
+#section = "## [Unreleased]"
+
+#[git]
+# How pull requests are merged: rebase, squash or merge.
+#merge_method = "rebase"
+# ask: open a pull request only when the owner says so. auto: open one when the work is ready.
+#open_prs = "ask"
+
+#[github]
+# Use milestones as release bars.
+#milestones = false
+# The milestone findings that don't gate go to.
+#backlog_milestone = "Backlog"
+# The label on bug issues.
+#bug_label = "bug"
+# Labels for backlog issues.
+#backlog_labels = ["polish", "pre-existing"]
+# Labels for serious issues, most serious first.
+#severity_labels = ["security", "privacy", "safety"]
+# The issue that gets status comments. 0: none.
+#tracking_issue = 0
+
+#[ci]
+# Where CI configuration lives.
+#paths = [".github/workflows/"]
+# What a command line in CI configuration looks like (a regex).
+#command_pattern = '(run:|script:|python |pytest|npm |make )'
+
+#[schema]
+# A database schema change is a new numbered step, and the lead reserves step numbers in briefs.
+#numbered_steps = false
+# The doc that describes the schema.
+#doc = ""
+
+#[metrics]
+# The date the workflow went in (YYYY-MM-DD): the default --split for reports. Empty: by ISO week.
+#adopted = ""
+# Folders of transcripts to read. Empty: Claude Code's project folders for this repository and its worktrees.
+#transcripts = []
+# The context size, in tokens, past which an agent counts as a peak.
+#peak_threshold = 300000
+# The figure each metric should stay at or under.
+#[metrics.targets]
+#share_peak_over_threshold = 0.05
+#full_long_check_per_agent = 0.05
+#median_rounds = 3
+#changes_over_max_rounds = 0
+#fix_induced_per_round = 0.5
+
+#[models]
+# A models table to use instead of the bundled skills/workflow/models.json.
+#file = ""
+# Models that are only offered, never picked: the owner approves each use.
+#ask_first = ["fable"]
+
+#[delegate]
+# Let the lead hand jobs to Antigravity (delegate_start).
+#enabled = false
+# How long a delegated job may run.
+#timeout_minutes = 60
+
+#[design]
+# Used only when ui.paths is set.
+# The doc that sets the visual direction.
+#guide = ""
+# Who uses the app, in a phrase.
+#audience = "people using it to get a task done"
+# Whose eyes the design review looks through.
+#personas = ["a first-time user", "someone on a phone with text at 200%", "a hurried expert"]
+# A test that keeps styles on the design tokens.
+#token_test = ""
+# Project-specific tips for checking a page.
+#notes = []
+
+#[app_test]
+# A tester uses the running app as its users do. On trial; off while start is "".
+# Starts a throwaway instance on fictional data, e.g. "python -m app --port {port}".
+#start = ""
+# Fills that instance with fictional data.
+#seed = ""
+# Where the instance answers.
+#url = ""
+# The accounts the tester signs in as.
+#accounts = ["admin", "user"]
+# The kinds of user the tester plays.
+#personas = ["a first-time user", "a regular user", "someone on a phone with large text"]
+# Paths hidden from the tester. Empty: the whole repository except user_docs.
+#hidden_paths = []
+# Docs the tester may read, as a user would.
+#user_docs = ["README.md"]
+
+#[deploy]
+# Redeploy the dev instance from the default branch after every merge, and check it answers.
+#dev_after_merge = false
+# The command that deploys dev. RATCHET_DEV_DEPLOY wins.
+#dev_command = ""
+# Where dev answers. RATCHET_DEV_URL wins.
+#dev_url = ""
+
+#[handoff]
+# Where a lead writes its handoff notes. {project} becomes project.name.
+#dir = "~/.ratchet/handoff/{project}"

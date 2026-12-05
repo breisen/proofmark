@@ -4,25 +4,29 @@ it runs before anything is installed. Every step is safe to run again.
 
   python bootstrap.py setup [--client NAME ...] [--repo PATH] [--dev] [--port N]
       check, install, start, verify, then connect each client named. The one command an agent needs.
-  python bootstrap.py check                prerequisites: Python 3.11+, git, sh, and which agent CLIs are on PATH
+  python bootstrap.py check                prerequisites: Python 3.11+, git, sh, which agent CLIs are on PATH, and
+                                           whether your project's .ratchet.toml is there and valid
   python bootstrap.py install              create .venv and install the server into it
-  python bootstrap.py start | stop | status   the HTTP server in the background (http://127.0.0.1:8765/mcp, /mcp/dev)
+  python bootstrap.py start | stop | status   the HTTP server in the background (http://127.0.0.1:8766/mcp, /mcp/dev)
   python bootstrap.py verify [--dev]       connect as an agent would, over HTTP and stdio, and list the tools
   python bootstrap.py connect NAME [--dev] write NAME's MCP config for this project, or print it
   python bootstrap.py skills [--repo PATH] [--all-worktrees]
-                                           copy the workflow and post-mortem skills into the Sanguity checkout's
+                                           copy the workflow and post-mortem skills into your project checkout's
                                            .agents/skills, for agents other than Claude Code. A new git worktree
                                            doesn't get them (or the configs): pass it as --repo, or --all-worktrees
+  python bootstrap.py init [--repo PATH]   start your project's .ratchet.toml from templates/ratchet.toml (never
+                                           over an existing one)
 
 Clients (NAME): claude, copilot (both read .mcp.json and use the HTTP server, so it must be running), antigravity,
 codex, gemini, cursor (each gets a project config that launches the server over stdio itself; nothing needs to keep
 running). The Antigravity CLI (agy) is antigravity, though it runs Gemini; gemini is Gemini CLI, for a Gemini API key
-or Gemini Code Assist. Those configs hold this machine's paths: they are git-ignored here, and when the Sanguity
+or Gemini Code Assist. Those configs hold this machine's paths: they are git-ignored here, and when your project
 checkout is known they are written there too, never over a file git tracks, and one bootstrap creates is listed in its
 .git/info/exclude. When git fails in the checkout (e.g. "dubious ownership"), nothing is written there.
 
---repo is the Sanguity checkout the tools work in when a call names none. It is remembered in .ratchet-mcp/state.json.
-Without it, $RATCHET_REPO, then the remembered one, then a sibling folder named `sanguity` that is a git checkout.
+--repo is your project checkout: the tools work in it when a call names none. It is remembered in
+.ratchet-mcp/state.json. Without it, $RATCHET_REPO, then the remembered one. The project's settings are its committed
+.ratchet.toml; without one the tools use generic defaults.
 """
 from __future__ import annotations
 
@@ -47,13 +51,16 @@ PIDFILE = STATE_DIR / "server.pid"
 LOG = STATE_DIR / "server.log"
 NAME = "ratchet"
 DEV_NAME = "ratchet-dev"
-DEFAULT_PORT = 8765
+DEFAULT_PORT = 8766  # not 8765, so it can run beside another MCP server that took that one
 CLIENTS = ("claude", "antigravity", "copilot", "codex", "gemini", "cursor")
 CLIENT_CLIS = {"claude": "claude", "antigravity": "agy", "codex": "codex", "gemini": "gemini", "cursor": "cursor",
                "copilot (VS Code)": "code"}
 # Skills other agents load from <workspace>/.agents/skills (Antigravity, Codex). Claude Code gets them from the plugin.
-PORTABLE_SKILLS = {"workflow": "ratchet", "post-mortem": "sanguity-post-mortem"}
+PORTABLE_SKILLS = {"workflow": "ratchet", "post-mortem": "ratchet-post-mortem"}
 SKILL_MARKER = ".installed-by-ratchet"
+CONFIG_NAME = ".ratchet.toml"
+TEMPLATE = ROOT / "templates" / "ratchet.toml"
+CONFIG_SCRIPT = ROOT / "skills" / "workflow" / "scripts" / "ratchet_config.py"
 STDIO_CLIENTS = ("antigravity", "codex", "gemini", "cursor")
 WINDOWS = os.name == "nt"
 
@@ -102,9 +109,9 @@ def base_url(p: int) -> str:
 
 
 def resolve_repo(given: str | None) -> str | None:
-    """The Sanguity checkout: --repo, then $RATCHET_REPO, then what was saved, then a sibling `sanguity` checkout."""
+    """Your project checkout: --repo, then $RATCHET_REPO, then what was saved."""
     for cand, why in ((given, "--repo"), (os.environ.get("RATCHET_REPO"), "RATCHET_REPO"),
-                      (load_state().get("repo"), "saved"), (str(ROOT.parent / "sanguity"), "sibling folder")):
+                      (load_state().get("repo"), "saved")):
         if not cand:
             continue
         p = Path(os.path.expanduser(cand)).resolve()
@@ -126,7 +133,53 @@ def plugin_version() -> str:
         return "unknown"
 
 
-# ------------------------------------------------------------------------------- files in the Sanguity checkout
+def load_project_config(repo: str | Path):
+    """The checkout's resolved .ratchet.toml (a ratchet_config.Config), or None when the config code can't load.
+    The one source is skills/workflow/scripts/ratchet_config.py, standard library only like this script."""
+    try:
+        mod = sys.modules.get("ratchet_config")
+        if mod is None or Path(getattr(mod, "__file__", "") or "").resolve() != CONFIG_SCRIPT:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("ratchet_config", CONFIG_SCRIPT)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["ratchet_config"] = mod
+            try:
+                spec.loader.exec_module(mod)
+            except BaseException:
+                sys.modules.pop("ratchet_config", None)
+                raise
+        return mod.load(repo)
+    except Exception:  # a broken install must not stop setup; the line says so instead
+        return None
+
+
+def config_lines(repo: str | None) -> list[str]:
+    """What `check` (and so setup) says about the checkout's .ratchet.toml."""
+    if not repo:
+        return []
+    if not (Path(repo) / CONFIG_NAME).is_file():
+        return [f"  info {CONFIG_NAME}: none in {repo}; the tools use generic defaults "
+                f"(`python bootstrap.py init --repo {repo}` starts one)"]
+    cfg = load_project_config(repo)
+    if cfg is None:
+        return [f"  note {CONFIG_NAME}: found, but {CONFIG_SCRIPT} couldn't load to check it"]
+    if not cfg.problems:
+        return [f"  ok   {CONFIG_NAME}: {cfg.source} (project {cfg.get('project.name') or Path(repo).name})"]
+    return ([f"  note {CONFIG_NAME}: {len(cfg.problems)} problem(s) in {cfg.source}; each bad key keeps its default"]
+            + [f"       {p}" for p in cfg.problems])
+
+
+def project_name(repo: str | None) -> str | None:
+    if not repo:
+        return None
+    cfg = load_project_config(repo)
+    try:
+        return (cfg.get("project.name") if cfg else None) or Path(repo).name
+    except Exception:
+        return Path(repo).name
+
+
+# --------------------------------------------------------------------------------- files in your project checkout
 
 def is_checkout(repo: str | Path | None) -> bool:
     return bool(repo) and (Path(repo) / ".git").exists()
@@ -158,7 +211,6 @@ def ignored(repo: Path, rel: str) -> bool:
 
 
 EXCLUDE_HEAD = "# ratchet (bootstrap.py): files with this machine's paths, and installed skills"
-OLD_EXCLUDES = (".agents/skills/sanguity-*/",)  # an 0.8.0 pre-release excluded this glob; it hid folders not ours
 
 
 def git_exclude(repo: Path, patterns: list[str]) -> list[str]:
@@ -168,12 +220,11 @@ def git_exclude(repo: Path, patterns: list[str]) -> list[str]:
     path = Path(out) if Path(out).is_absolute() else Path(repo) / out
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     lines = text.splitlines()
-    kept = [l for l in lines if l not in OLD_EXCLUDES]
-    new = [p for p in patterns if p not in kept]
-    if new or kept != lines:
-        add = ([EXCLUDE_HEAD] if new and EXCLUDE_HEAD not in kept else []) + new
+    new = [p for p in patterns if p not in lines]
+    if new:
+        add = ([EXCLUDE_HEAD] if EXCLUDE_HEAD not in lines else []) + new
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(l + "\n" for l in kept + add), encoding="utf-8", newline="\n")
+        path.write_text("".join(l + "\n" for l in lines + add), encoding="utf-8", newline="\n")
     return new
 
 
@@ -225,7 +276,7 @@ def build_skill(src: Path, dest: Path, name: str, version: str) -> None:
 
 
 def install_skills(repo: Path) -> list[str]:
-    """Copy the portable skills into <repo>/.agents/skills/sanguity-*, replacing an earlier copy of ours. A folder we
+    """Copy the portable skills into <repo>/.agents/skills/ratchet*, replacing an earlier copy of ours. A folder we
     didn't write (no marker), a link, or anything git tracks is left alone; so is everything when git fails."""
     out: list[str] = []
     version = plugin_version()
@@ -317,7 +368,9 @@ def cmd_check(a=None) -> bool:
     found = [c for c, exe in CLIENT_CLIS.items() if shutil.which(exe)]
     say(f"  info agent CLIs on PATH: {', '.join(found) or 'none'} (any agent works; this only decides what `connect` can run)")
     repo = resolve_repo(getattr(a, "repo", None) if a else None)
-    say(f"  info Sanguity checkout: {repo or 'none found; tools then need `repo` on each call (pass --repo to set one)'}")
+    say(f"  info project checkout: {repo or 'none found; tools then need `repo` on each call (pass --repo to set one)'}")
+    for line in config_lines(repo):
+        say(line)
     return ok
 
 
@@ -430,10 +483,12 @@ def cmd_stop(a=None) -> None:
 def cmd_status(a=None) -> None:
     p = port(a)
     h = health(p)
-    repo = resolve_repo(getattr(a, "repo", None) if a else None)  # --repo, $RATCHET_REPO, saved, sibling
+    repo = resolve_repo(getattr(a, "repo", None) if a else None)  # --repo, $RATCHET_REPO, saved
     say(f"  server: {'running ' + base_url(p) + ' (version ' + str(h.get('version')) + ')' if h else 'not running'}")
     say(f"  installed: {'yes' if venv_python().exists() else 'no'}   checkout: {repo or 'none'}")
     say(f"  portable skills: {skills_state(repo)}")
+    for line in config_lines(repo):
+        say(line)
 
 
 # ------------------------------------------------------------------------------------------------------- verify
@@ -613,7 +668,7 @@ def cmd_connect(a) -> None:
 def cmd_skills(a) -> None:
     repo = resolve_repo(a.repo)
     if not repo:
-        fail("no Sanguity checkout: pass --repo PATH")
+        fail("no project checkout: pass --repo PATH")
     targets = [Path(repo)]
     if getattr(a, "all_worktrees", False):
         try:
@@ -637,7 +692,7 @@ def setup_clients(clients: list[str], dev: bool, repo: str | None, root: Path = 
     if not any(c != "claude" for c in clients):
         return out, False
     if not repo:
-        out.append("6. The portable skills weren't installed: there is no Sanguity checkout. Run "
+        out.append("6. The portable skills weren't installed: there is no project checkout. Run "
                    "`python bootstrap.py skills --repo PATH` to put them in its .agents/skills.")
         return out, False
     out.append(f"6. Installing the portable skills into {repo}")
@@ -646,10 +701,42 @@ def setup_clients(clients: list[str], dev: bool, repo: str | None, root: Path = 
     return out, any(l.startswith("ok") for l in lines)
 
 
-def done_line(p: int, skills: bool) -> str:
+def done_line(p: int, skills: bool, project: str | None = None) -> str:
     return (f"Done. Tools: {base_url(p)}/mcp (agents) and /mcp/dev (development). In Claude Code load the skill "
-            f"`ratchet:workflow` for Sanguity work" +
+            f"`ratchet:workflow` for work in {project or 'your project'}" +
             ("; other agents find it as `ratchet` in the checkout's .agents/skills." if skills else "."))
+
+
+def init_next_steps(repo: str) -> list[str]:
+    cfg = Path(repo) / CONFIG_NAME
+    return [f"Next: open {cfg}. Every setting is commented out and shows its default; uncomment only what differs.",
+            "  At least set [tests] run_one and run_all to this project's test commands, and [rules] file to where "
+            "its firm rules are.",
+            "  Turn on the optional parts it uses (long_check, ui, app_test, changelog, ...) by setting the key each "
+            "names.",
+            f"  Check it: python {CONFIG_SCRIPT} check --repo {repo}",
+            f"  Then commit {CONFIG_NAME}, so every worktree and every agent gets the same settings."]
+
+
+def cmd_init(a) -> None:
+    repo = resolve_repo(a.repo)
+    if not repo:
+        fail("no project checkout: pass --repo PATH")
+    dest = Path(repo) / CONFIG_NAME
+    try:
+        text = TEMPLATE.read_bytes()
+    except OSError as e:
+        fail(f"can't read the template {TEMPLATE}: {e}")
+    try:
+        with open(dest, "xb") as f:  # "x": never over a file that is already there, even one made a moment ago
+            f.write(text.replace(b"\r\n", b"\n"))
+    except FileExistsError:
+        fail(f"{dest} already exists; it is left as it is. Edit it, or move it away and run init again")
+    except OSError as e:
+        fail(f"can't write {dest}: {e}")
+    say(f"  ok   wrote {dest} from {TEMPLATE.relative_to(ROOT).as_posix()}")
+    for line in init_next_steps(repo):
+        say(f"  {line}")
 
 
 # -------------------------------------------------------------------------------------------------------- setup
@@ -667,15 +754,28 @@ def cmd_setup(a) -> None:
         fail("verification failed; see above and .ratchet-mcp/server.log")
     clients = a.clients or []
     skills = False
+    repo = resolve_repo(a.repo)
     if clients:
-        lines, skills = setup_clients(clients, a.dev, resolve_repo(a.repo))
+        lines, skills = setup_clients(clients, a.dev, repo)
         for line in lines:
             say(line)
     else:
         say("5. No --client given. Claude Code and Copilot already read .mcp.json; for others run "
             "`python bootstrap.py connect antigravity|codex|gemini|cursor`.")
     say("")
-    say(done_line(port(a), skills))
+    say(done_line(port(a), skills, project_name(repo)))
+    line = no_config_line(repo)
+    if line:
+        say(line)
+
+
+def no_config_line(repo: str | None) -> str | None:
+    """Setup's last word when the project has no .ratchet.toml yet."""
+    if not repo or (Path(repo) / CONFIG_NAME).is_file():
+        return None
+    return (f"{repo} has no {CONFIG_NAME}, so the tools use generic defaults (pytest, tests/ ...). Run "
+            f"`python bootstrap.py init --repo {repo}` to start one from the template, fill in its test commands "
+            f"and rules, and commit it.")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -684,7 +784,7 @@ def main(argv: list[str] | None = None) -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p, client_arg: str | None = None):
-        p.add_argument("--repo", help="the Sanguity checkout the tools default to")
+        p.add_argument("--repo", help="your project checkout (where its .ratchet.toml goes); the tools default to it")
         p.add_argument("--port", type=int, help=f"HTTP port (default $RATCHET_MCP_PORT or {DEFAULT_PORT})")
         p.add_argument("--dev", action="store_true", help="also wire the development endpoint")
         if client_arg == "option":
@@ -701,12 +801,13 @@ def main(argv: list[str] | None = None) -> None:
     common(sub.add_parser("status"))
     common(sub.add_parser("verify"))
     common(sub.add_parser("connect"), "positional")
-    sk = common(sub.add_parser("skills", help="install the portable skills into the Sanguity checkout"))
+    sk = common(sub.add_parser("skills", help="install the portable skills into your project checkout"))
     sk.add_argument("--all-worktrees", action="store_true",
                     help="install into every worktree of the checkout (`git worktree list`)")
+    common(sub.add_parser("init", help="write a commented .ratchet.toml into your project checkout"))
     a = ap.parse_args(argv)
     {"setup": cmd_setup, "install": cmd_install, "start": cmd_start, "stop": cmd_stop, "status": cmd_status,
-     "connect": cmd_connect, "skills": cmd_skills}.get(a.cmd, lambda _a: None)(a)
+     "connect": cmd_connect, "skills": cmd_skills, "init": cmd_init}.get(a.cmd, lambda _a: None)(a)
     if a.cmd == "check" and not cmd_check(a):
         sys.exit(1)
     if a.cmd == "verify" and not cmd_verify(a):

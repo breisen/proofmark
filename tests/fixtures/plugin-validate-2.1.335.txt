@@ -1,6 +1,6 @@
-Validating marketplace manifest: /work/ratchet\.claude-plugin\marketplace.json
+Validating marketplace manifest: /work/proofmark\.claude-plugin\marketplace.json
 
-Validating plugin: /work/ratchet\CLAUDE.md
+Validating plugin: /work/proofmark\CLAUDE.md
 
 ⚠ Found 1 warning:
 
@@ -8,17 +8,17 @@ Validating plugin: /work/ratchet\CLAUDE.md
 
 Provides:
 
-  ❯ mcpServers: ratchet http http://127.0.0.1:${RATCHET_MCP_PORT:-8765}/mcp
-  ❯ skills: ratchet:mcp-test
-  ❯ skills: ratchet:post-mortem
-  ❯ skills: ratchet:workflow
-  ❯ agents: ratchet:mcp-blackbox-tester
-  ❯ agents: ratchet:mcp-ux-tester
-  ❯ agents: ratchet:mcp-whitebox-tester
+  ❯ mcpServers: proofmark http http://127.0.0.1:${PROOFMARK_MCP_PORT:-8765}/mcp
+  ❯ skills: proofmark:mcp-test
+  ❯ skills: proofmark:post-mortem
+  ❯ skills: proofmark:workflow
+  ❯ agents: proofmark:mcp-blackbox-tester
+  ❯ agents: proofmark:mcp-ux-tester
+  ❯ agents: proofmark:mcp-whitebox-tester
 
 Hosts not read for: skills (3), mcpServers (1)
 
-Plugin directory checks for /work/ratchet. The plugin directory is the catalog that plugins are submitted to; this is a subset of what it runs.
+Plugin directory checks for /work/proofmark. The plugin directory is the catalog that plugins are submitted to; this is a subset of what it runs.
 
 ✘ Found 1 problem the plugin directory refuses a submission for:
 

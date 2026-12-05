@@ -1,12 +1,12 @@
 {
-  "name": "ratchet",
-  "version": "0.1.0",
-  "description": "How work on any repository goes from issue to merge: sizing, firm rules, a configurable self-check, tests that bite, review rounds that converge, lean agent briefs and landing. A project adopts it by committing a .ratchet.toml.",
+  "name": "proofmark",
+  "version": "0.2.0",
+  "description": "How work on any repository goes from issue to merge: sizing, firm rules, a configurable self-check, tests that bite, review rounds that converge, lean agent briefs and landing. A project adopts it by committing a .proofmark.toml.",
   "author": {
     "name": "breisen",
     "url": "https://github.com/breisen"
   },
-  "homepage": "https://github.com/breisen/ratchet",
-  "repository": "https://github.com/breisen/ratchet",
+  "homepage": "https://github.com/breisen/proofmark",
+  "repository": "https://github.com/breisen/proofmark",
   "skills": "./skills"
 }

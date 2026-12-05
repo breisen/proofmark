@@ -1,7 +1,7 @@
 """Which model does which job: the role table (skills/workflow/models.json, or the project's own under `models.file`),
 checked against what Antigravity offers right now and how much of its quota is left.
 
-Claude Code's models can't be listed from here, so the ones a session may use come from $RATCHET_CLAUDE_MODELS (a
+Claude Code's models can't be listed from here, so the ones a session may use come from $PROOFMARK_CLAUDE_MODELS (a
 comma list of fable, opus, sonnet, haiku; all four when unset). Antigravity's come from `agy models` and `agy usage`,
 cached for ten minutes in the delegate jobs folder. agy is only queried under the delegate lock, because two agy
 processes at once can wipe its sign-in token: while a delegated job runs, the last check is shown instead.
@@ -9,9 +9,9 @@ processes at once can wipe its sign-in token: while a delegated job runs, the la
 A role's choice can shift with the job: `size="small"` takes its `small` list, `risk=True` its `risky` role, and
 `escalate=n` the n-th step of its `escalate` ladder. A model the project lists in `models.ask_first` is never picked,
 only offered: the owner approves it each time. A role's own `ask_first` model the project doesn't list there becomes
-the top step of its ladder instead. With $RATCHET_CLAUDE_SHORT set, roles marked `short` prefer Antigravity.
+the top step of its ladder instead. With $PROOFMARK_CLAUDE_SHORT set, roles marked `short` prefer Antigravity.
 
-The settings come from the project's .ratchet.toml (the call's `repo`, else $RATCHET_REPO; defaults without either).
+The settings come from the project's .proofmark.toml (the call's `repo`, else $PROOFMARK_REPO; defaults without either).
 Antigravity is asked only when the project sets `delegate.enabled`.
 """
 from __future__ import annotations
@@ -43,13 +43,13 @@ SIZES = ("small", "normal")
 
 
 def claude_short() -> bool:
-    """$RATCHET_CLAUDE_SHORT: the owner said Claude usage is short."""
-    return os.environ.get("RATCHET_CLAUDE_SHORT", "").strip().lower() not in ("", "0", "false", "no")
+    """$PROOFMARK_CLAUDE_SHORT: the owner said Claude usage is short."""
+    return os.environ.get("PROOFMARK_CLAUDE_SHORT", "").strip().lower() not in ("", "0", "false", "no")
 
 
 def project_config(repo: str | None = None) -> rc.Config | None:
-    """The project's settings: `repo`, else $RATCHET_REPO. None when neither names one (the defaults apply)."""
-    if not repo and not os.environ.get("RATCHET_REPO"):
+    """The project's settings: `repo`, else $PROOFMARK_REPO. None when neither names one (the defaults apply)."""
+    if not repo and not os.environ.get("PROOFMARK_REPO"):
         return None
     return rc.load(resolve_repo(repo))
 
@@ -77,14 +77,14 @@ def load_roles(path: Path | None = None) -> dict:
 
 
 def claude_models() -> list[str]:
-    """The Claude Code models this session may pick: $RATCHET_CLAUDE_MODELS, else all four."""
-    env = os.environ.get("RATCHET_CLAUDE_MODELS", "").strip()
+    """The Claude Code models this session may pick: $PROOFMARK_CLAUDE_MODELS, else all four."""
+    env = os.environ.get("PROOFMARK_CLAUDE_MODELS", "").strip()
     if not env:
         return list(CLAUDE_ALIASES)
     picked = [m.strip().lower() for m in env.split(",") if m.strip()]
     bad = [m for m in picked if m not in CLAUDE_ALIASES]
     if bad:
-        raise ToolError(f"RATCHET_CLAUDE_MODELS names {', '.join(bad)}; use {', '.join(CLAUDE_ALIASES)}")
+        raise ToolError(f"PROOFMARK_CLAUDE_MODELS names {', '.join(bad)}; use {', '.join(CLAUDE_ALIASES)}")
     return picked
 
 
@@ -257,7 +257,7 @@ def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, esca
         if model in claude:
             c_pick = {"model": model, "effort": effort}
             break
-        passed.append(f"claude {model}: not in RATCHET_CLAUDE_MODELS")
+        passed.append(f"claude {model}: not in PROOFMARK_CLAUDE_MODELS")
     ask = None
     for model, effort in offers:
         if model in claude:
@@ -285,10 +285,10 @@ def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, esca
     if short and entry.get("short"):
         if a_pick:
             res["prefer"] = "antigravity"
-            notes.append("RATCHET_CLAUDE_SHORT is set: delegate it to Antigravity (delegate_start) rather than a "
+            notes.append("PROOFMARK_CLAUDE_SHORT is set: delegate it to Antigravity (delegate_start) rather than a "
                          "Claude agent")
         else:
-            notes.append("RATCHET_CLAUDE_SHORT is set, but no Antigravity model is free: use the Claude pick")
+            notes.append("PROOFMARK_CLAUDE_SHORT is set, but no Antigravity model is free: use the Claude pick")
     if ask:
         res["ask_first"] = ask
     if notes:
@@ -307,7 +307,7 @@ def models(role: str | None = None, refresh: bool = False, size: str | None = No
     risk (the project's review.risks), or the change touches a class in review.risk_classes; a review role then takes
     the security-review model. escalate: 1, 2, … for each time the same class has failed two rounds in a row; it climbs
     the role's ladder. A model in the project's models.ask_first is offered, never picked: ask the owner before using
-    it. repo: the project whose .ratchet.toml applies (default $RATCHET_REPO; defaults without either)."""
+    it. repo: the project whose .proofmark.toml applies (default $PROOFMARK_REPO; defaults without either)."""
     cfg = project_config(repo)
     path = roles_file(cfg)
     table = load_roles(path)

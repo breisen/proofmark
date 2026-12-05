@@ -18,9 +18,9 @@ Reviewing (when the owner checks the box):
   suggestion-box reopen ID
   suggestion-box export [--format md|json] [--status open|all]
 
-The database is $RATCHET_SUGGESTIONS_DB, or ~/.claude/ratchet-suggestions.db, one for every project on the machine;
-each entry names its project. The project defaults to project.name in the .ratchet.toml of the repository the
-command runs in (read with the workflow skill's ratchet_config.py), which is the main worktree's folder name unless
+The database is $PROOFMARK_SUGGESTIONS_DB, or ~/.claude/proofmark-suggestions.db, one for every project on the machine;
+each entry names its project. The project defaults to project.name in the .proofmark.toml of the repository the
+command runs in (read with the workflow skill's proofmark_config.py), which is the main worktree's folder name unless
 the file sets it, so entries from a worktree go to its project. Fixer 'agent' was 'claude' before schema 2; 'claude'
 is still accepted and stored as 'agent'.
 """
@@ -32,7 +32,7 @@ import sqlite3
 import subprocess
 import sys
 
-DB = os.path.expanduser(os.environ.get("RATCHET_SUGGESTIONS_DB", "~/.claude/ratchet-suggestions.db"))
+DB = os.path.expanduser(os.environ.get("PROOFMARK_SUGGESTIONS_DB", "~/.claude/proofmark-suggestions.db"))
 KINDS = ("pain", "friction", "suggestion")
 FIXERS = ("user", "agent", "plugin", "unknown")
 FIXER_ALIASES = {"claude": "agent"}  # the name before schema 2
@@ -141,7 +141,7 @@ def connect():
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version > SCHEMA_VERSION:
         die(f"{DB} was written by a newer suggestion-box (schema {version}). Every installed copy shares this "
-            "database: update the ratchet plugin, or run `python bootstrap.py skills` again for a copy in "
+            "database: update the proofmark plugin, or run `python bootstrap.py skills` again for a copy in "
             ".agents/skills")
     db.execute("PRAGMA foreign_keys = OFF")  # off while a migration rebuilds a table
     while 0 < version < SCHEMA_VERSION:
@@ -157,18 +157,18 @@ def connect():
 
 
 def _config_module():
-    """ratchet_config.py from the workflow skill beside this one: skills/workflow/scripts in the plugin,
-    .agents/skills/ratchet/scripts in a checkout's copy. None when it isn't there or can't load (Python before 3.11)."""
+    """proofmark_config.py from the workflow skill beside this one: skills/workflow/scripts in the plugin,
+    .agents/skills/proofmark/scripts in a checkout's copy. None when it isn't there or can't load (Python before 3.11)."""
     skills = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    for folder in ("workflow", "ratchet"):
-        path = os.path.join(skills, folder, "scripts", "ratchet_config.py")
+    for folder in ("workflow", "proofmark"):
+        path = os.path.join(skills, folder, "scripts", "proofmark_config.py")
         if not os.path.isfile(path):
             continue
         try:
             import importlib.util
-            mod = sys.modules.get("ratchet_config")
+            mod = sys.modules.get("proofmark_config")
             if mod is None:
-                spec = importlib.util.spec_from_file_location("ratchet_config", path)
+                spec = importlib.util.spec_from_file_location("proofmark_config", path)
                 mod = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(mod)
             return mod
@@ -187,7 +187,7 @@ def _git(*args):
 
 
 def project_name(given):
-    """--project, else project.name from the repository's .ratchet.toml (by default the main worktree's folder name,
+    """--project, else project.name from the repository's .proofmark.toml (by default the main worktree's folder name,
     so a worktree's entries go to its project), else the main worktree's folder name from git, else the current
     folder's name."""
     if given:

@@ -1,28 +1,28 @@
 ---
 name: workflow
-description: How to do any piece of work in a project that uses ratchet (a .ratchet.toml at its repository root, or none for the defaults) from issue to merge, efficiently: sizing the task, the project's firm rules, a self-check by class, targeted tests with proof they bite, independent review rounds that converge, briefing parallel agents lean, and landing (commits, changelog, PRs, dev, tags). Use at the start of any fix, feature, batch of issues, review or closing check in such a project, and when briefing an agent for one.
+description: How to do any piece of work in a project that uses proofmark (a .proofmark.toml at its repository root, or none for the defaults) from issue to merge, efficiently: sizing the task, the project's firm rules, a self-check by class, targeted tests with proof they bite, independent review rounds that converge, briefing parallel agents lean, and landing (commits, changelog, PRs, dev, tags). Use at the start of any fix, feature, batch of issues, review or closing check in such a project, and when briefing an agent for one.
 ---
 
-# Ratchet workflow
+# Proofmark workflow
 
 One path from issue to merge. Where this skill and your saved notes or memory (if your agent keeps them)
-disagree, the notes are newer: follow them, and fix this skill in the ratchet repository
+disagree, the notes are newer: follow them, and fix this skill in the proofmark repository
 (`skills/workflow/SKILL.md`), never in an installed copy under `.agents/skills`, which `bootstrap.py` overwrites.
-Sources are in the ratchet README.
+Sources are in the proofmark README.
 
 Any capable coding agent can follow this. Where it says "agent", it means a subagent or a separate session you
 start; where Claude Code does something its own way, that is given as an example.
 
-When the `ratchet` MCP server is connected, its tools do the steps below that need no judgment: use
+When the `proofmark` MCP server is connected, its tools do the steps below that need no judgment: use
 `review_package`, `check_weakened`, `select_tests`, `revert_proof`, `self_check`, `verify_report` and the
 `metrics_*` tools instead of running the scripts or doing the step by hand. Pass `repo` as your checkout or worktree.
 
 ## 0. Read the project's settings
 
-Each project describes itself in `.ratchet.toml` at its repository root. Before anything else, read it resolved:
-the `project_config` tool (`project_config(repo=...)`), or `python3 <this skill's folder>/scripts/ratchet_config.py
+Each project describes itself in `.proofmark.toml` at its repository root. Before anything else, read it resolved:
+the `project_config` tool (`project_config(repo=...)`), or `python3 <this skill's folder>/scripts/proofmark_config.py
 show --repo <checkout>` (`python` where there is no `python3`; `get <key>` prints one value). Without the file you
-get the defaults and the note "no .ratchet.toml; using defaults". If it reports problems, tell the owner: a
+get the defaults and the note "no .proofmark.toml; using defaults". If it reports problems, tell the owner: a
 misspelt or invalid key keeps its default.
 
 Wherever this skill names a key in `code` (`tests.run_one`, `ui.paths`), it means that key's value for this
@@ -70,8 +70,8 @@ a Feature's review gets plain agents. Tokens may be free, but the owner's time i
 
 **Skills in a worktree:** outside Claude Code (which loads this skill from the plugin), the installed copy in
 `.agents/skills` is untracked, so a new worktree lacks it. Read it in the main checkout (the folder above
-`git rev-parse --git-common-dir`), or run `python bootstrap.py skills --repo <worktree>` from the ratchet
-repository. `.ratchet.toml` is tracked, so every worktree has its own.
+`git rev-parse --git-common-dir`), or run `python bootstrap.py skills --repo <worktree>` from the proofmark
+repository. `.proofmark.toml` is tracked, so every worktree has its own.
 
 **The lead's ledger** (Batch and Review): keep `ledger.md` in a temp folder outside the repo (your session's
 scratchpad, where your agent has one; call that folder `$SCRATCH`), never in the repo. Add one line per task as
@@ -85,7 +85,7 @@ New issues use **Problem / Proposal / Done when**. *Done when* is what review ch
 
 - The map is in the files `docs.map` names: what lives where, how to run things, and which test file covers what.
 - When the project sets `docs.code_graph_dir` and that folder exists, ask the code-graph tool that built it first
-  (for example graphify's MCP server: `query_graph`, `affected`). Ratchet doesn't provide these tools; without them,
+  (for example graphify's MCP server: `query_graph`, `affected`). Proofmark doesn't provide these tools; without them,
   read the folder's report directly. Don't build a graph for a single task.
 - Read the code a change calls, not only the lines it edits.
 
@@ -167,14 +167,14 @@ and added lines that `selfcheck.paths` and `selfcheck.lines` give, or generic on
   pending (in Claude Code, a Monitor that polls it), fix each failure on the branch, push, and watch again. Report when
   it's green or blocked on something real; the merge is still the owner's.
 - **After every merge to `project.default_branch`, redeploy dev from it** without asking, when the project sets
-  `deploy.dev_after_merge`: run `deploy.dev_command` (`$RATCHET_DEV_DEPLOY` wins) with the branch name; dev then
-  answers at `deploy.dev_url` (`$RATCHET_DEV_URL` wins). Check it answers, and say so in the report. Deploying a
+  `deploy.dev_after_merge`: run `deploy.dev_command` (`$PROOFMARK_DEV_DEPLOY` wins) with the branch name; dev then
+  answers at `deploy.dev_url` (`$PROOFMARK_DEV_URL` wins). Check it answers, and say so in the report. Deploying a
   branch before its merge changes a shared install: ask first unless the owner asked. With no command set, this
   machine has no dev install.
 - **Never tag or release without stopping to tell the owner**, even when the release bar is met (when the project
   sets `github.milestones`: nothing open on the milestone carries a label in `github.severity_labels`).
-- When the task is done, run the post-mortem skill before your final message (`ratchet:post-mortem` in
-  Claude Code, `ratchet-post-mortem` where it is installed in `.agents/skills`).
+- When the task is done, run the post-mortem skill before your final message (`proofmark:post-mortem` in
+  Claude Code, `proofmark-post-mortem` where it is installed in `.agents/skills`).
 
 ### Issues and milestones
 
@@ -256,9 +256,9 @@ models.json as its `about` says. Tell it about the job:
   others.
 - Claude models through Antigravity use Google's quota, not the owner's Anthropic plan. When the owner says Claude
   usage is short, a self-contained `implement` or `fix` brief can go there (with `delegate.enabled`). With
-  `RATCHET_CLAUDE_SHORT=1` set, the tool says so itself (`prefer: "antigravity"`) for those roles, so the owner
+  `PROOFMARK_CLAUDE_SHORT=1` set, the tool says so itself (`prefer: "antigravity"`) for those roles, so the owner
   needn't tell every session.
-- The owner can leave a model out with `RATCHET_CLAUDE_MODELS` (e.g. `opus,sonnet,haiku` where Fable costs credits).
+- The owner can leave a model out with `PROOFMARK_CLAUDE_MODELS` (e.g. `opus,sonnet,haiku` where Fable costs credits).
 
 ## Reports
 
@@ -300,7 +300,7 @@ helps costs tokens on every load.
 When a session ends mid-work, leave a short note where the next session will find it: the status comment on the
 tracking issue (`github.tracking_issue`, when the project sets it), or the ledger. Without either, write it to
 `<handoff.dir>/<branch>.md` (`{project}` in it is `project.name`; by default
-`~/.ratchet/handoff/<project.name>`), outside the repository, and say where in your last message. Include the
+`~/.proofmark/handoff/<project.name>`), outside the repository, and say where in your last message. Include the
 state, links to the issues, branches and SHAs (link, don't copy), the open Rulings, the next step and the skills to
 load. Never include secrets. For a standing rule (commit attribution, when to ask), name the memory note or skill
 section that holds it rather than paraphrasing it. When the next session may not have that memory (another

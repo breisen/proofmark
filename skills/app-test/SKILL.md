@@ -1,11 +1,11 @@
 ---
 name: app-test
-description: Test the project's running app with one agent, app-user-tester, that uses it as each of the project's personas (app_test.personas in .ratchet.toml) with no source: real goals walked from the screens' words, awkward and hostile input and each actor's limits along the way, errors quoted, load and noise measured, each feature's worth weighed, and a verdict. Only for a project that sets app_test.start. Use before a release, or at a closing check whose milestone changed pages people use, beside the area reviewers. Not for every pull request, and not for MCP servers (that is mcp-test). On trial: its rounds are logged apart and it is kept only if it finds what the reviewers miss.
+description: Test the project's running app with one agent, app-user-tester, that uses it as each of the project's personas (app_test.personas in .proofmark.toml) with no source: real goals walked from the screens' words, awkward and hostile input and each actor's limits along the way, errors quoted, load and noise measured, each feature's worth weighed, and a verdict. Only for a project that sets app_test.start. Use before a release, or at a closing check whose milestone changed pages people use, beside the area reviewers. Not for every pull request, and not for MCP servers (that is mcp-test). On trial: its rounds are logged apart and it is kept only if it finds what the reviewers miss.
 ---
 
 # Testing the app as its users
 
-One agent, `ratchet:app-user-tester`, beside the area reviewers of a closing check (the workflow skill's
+One agent, `proofmark:app-user-tester`, beside the area reviewers of a closing check (the workflow skill's
 §6): they read the code, it uses the app. It doesn't replace them and they don't brief it.
 
 Only when the project sets `app_test.start`; read the `app_test` values with the `project_config` tool (the
@@ -29,7 +29,7 @@ workflow skill's §0).
 
 ## Run
 
-`Agent` with `subagent_type` `ratchet:app-user-tester`. The brief gives the address, the accounts, the personas
+`Agent` with `subagent_type` `proofmark:app-user-tester`. The brief gives the address, the accounts, the personas
 (`app_test.personas`), the scope, the user docs and what is hidden, the actors (`review.actors`), the widths
 (`ui.viewports`, when the project sets `ui.paths`), `project.description`, and any firm rule about what the app
 must never say to its users (from `rules.file` and `rules.extra`), nothing about the implementation, and says

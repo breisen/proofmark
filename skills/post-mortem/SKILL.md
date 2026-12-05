@@ -11,22 +11,22 @@ causes. Your entries are the only input, so make them specific enough to act on 
 saw the session.
 
 The script is `scripts/suggestion-box` inside this skill's folder, wherever the skill is installed: in the
-ratchet plugin, or in `.agents/skills/ratchet-post-mortem/` of a checkout. Run it as
+proofmark plugin, or in `.agents/skills/proofmark-post-mortem/` of a checkout. Run it as
 `python3 <this skill's folder>/scripts/suggestion-box` (use `python` where there is no `python3`), with `--help` for
 every option.
 
-The database is `$RATCHET_SUGGESTIONS_DB`, or `~/.claude/ratchet-suggestions.db` when that isn't set, for every
+The database is `$PROOFMARK_SUGGESTIONS_DB`, or `~/.claude/proofmark-suggestions.db` when that isn't set, for every
 agent, not only Claude Code. Every installed copy of the script, plugin or `.agents/skills`, writes to that one
-database, so the box shows all agents' entries together, from every project that uses ratchet. Each entry carries
+database, so the box shows all agents' entries together, from every project that uses proofmark. Each entry carries
 its project: pass `--project <project.name>` (from the `project_config` tool) to `add`, `seen` and `none`. Without
-it, the script uses project.name from the repository's .ratchet.toml, which by default is the main checkout's
+it, the script uses project.name from the repository's .proofmark.toml, which by default is the main checkout's
 folder name, so entries from a worktree go to its project.
 `summary` and `list` take `--project` too, to show one project.
 
 When one copy is newer and has upgraded the database, an older copy refuses to open it until it is updated: update the plugin, or run `python bootstrap.py skills` again in the
-ratchet repository for the copies in `.agents/skills`. A sandboxed agent (Codex in `workspace-write`,
+proofmark repository for the copies in `.agents/skills`. A sandboxed agent (Codex in `workspace-write`,
 Antigravity run with `--sandbox`, Gemini CLI with its sandbox on) may be refused writes outside the workspace; then
-ask the owner to allow that path or to set `RATCHET_SUGGESTIONS_DB` to one the sandbox can write.
+ask the owner to allow that path or to set `PROOFMARK_SUGGESTIONS_DB` to one the sandbox can write.
 
 ## After each completed task
 
@@ -61,7 +61,7 @@ python3 <this skill's folder>/scripts/suggestion-box add --kind friction --area 
 | `--evidence` | What proves it: a command and its exit code, `file:line`, the error text, a commit. |
 | `--cost` | What it cost this time: tokens, minutes, retries, a wrong turn, a question to the owner. |
 | `--proposal` | The change that would remove the cause. Concrete: a sentence to add, a flag, a permission rule, a test. |
-| `--fixer` | Who can make that change: `user` (the owner: a setting, a permission, an answer, a decision), `agent` (you, the agent reporting it, in a later session, with the owner's go-ahead; `claude` is the old name and is stored as `agent`), `plugin` (the ratchet plugin's skills, scripts or server), `unknown`. |
+| `--fixer` | Who can make that change: `user` (the owner: a setting, a permission, an answer, a decision), `agent` (you, the agent reporting it, in a later session, with the owner's go-ahead; `claude` is the old name and is stored as `agent`), `plugin` (the proofmark plugin's skills, scripts or server), `unknown`. |
 | `--severity` | `1` minor, `2` costly (it cost real time or tokens), `3` blocking (you couldn't finish, or nearly shipped something wrong). |
 
 Never put secrets, personal or sensitive user data, real names or anything from real records in an entry. Describe
@@ -81,7 +81,7 @@ When the owner asks to check, review or go through the suggestion box:
    won't fix, or a duplicate. Don't fix anything before they decide.
 4. Record each decision: `suggestion-box resolve <id> --status fixed|accepted|wontfix|duplicate --note "<what was
    done, with a commit or file>"`; for a duplicate, add `--dup-of <id>` so its sightings move over.
-5. A fix that changes the ratchet plugin follows its README → Changing it. A fixed entry that is seen
+5. A fix that changes the proofmark plugin follows its README → Changing it. A fixed entry that is seen
    again reopens on its own, so a fix that didn't hold shows up.
 
 `suggestion-box export --format md` gives a table to paste into an issue or a status comment.

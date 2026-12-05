@@ -31,7 +31,7 @@ class SuggestionBox(unittest.TestCase):
         self.db = os.path.join(self.dir, "box.db")
 
     def run_box(self, *args, ok=True):
-        env = {**os.environ, "RATCHET_SUGGESTIONS_DB": self.db}
+        env = {**os.environ, "PROOFMARK_SUGGESTIONS_DB": self.db}
         r = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, env=env, cwd=self.dir)
         if ok:
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -277,7 +277,7 @@ class SuggestionBox(unittest.TestCase):
         r = self.run_box("list", ok=False)
         self.assertEqual(r.returncode, 2)
         self.assertIn("newer", r.stderr)
-        self.assertIn("update the ratchet plugin", r.stderr)
+        self.assertIn("update the proofmark plugin", r.stderr)
         self.assertIn("bootstrap.py skills", r.stderr)  # a copy in .agents/skills is updated that way
 
 
@@ -294,7 +294,7 @@ class ProjectName(unittest.TestCase):
         self.db = str(self.dir / "box.db")
 
     def project_of(self, cwd, script=SCRIPT):
-        env = {**os.environ, "RATCHET_SUGGESTIONS_DB": self.db}
+        env = {**os.environ, "PROOFMARK_SUGGESTIONS_DB": self.db}
         r = subprocess.run([sys.executable, str(script), "none", "--task", "t"], capture_output=True, text=True,
                            env=env, cwd=cwd)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -312,12 +312,12 @@ class ProjectName(unittest.TestCase):
         git(r, "config", "user.name", "T")
         (r / "README.md").write_text("x\n", encoding="utf-8")
         if toml is not None:
-            (r / ".ratchet.toml").write_text(toml, encoding="utf-8")
+            (r / ".proofmark.toml").write_text(toml, encoding="utf-8")
         git(r, "add", "-A")
         git(r, "commit", "-q", "-m", "init")
         return r
 
-    def test_the_name_in_ratchet_toml_wins(self):
+    def test_the_name_in_proofmark_toml_wins(self):
         r = self.repo("checkout", '[project]\nname = "app"\n')
         (r / "sub").mkdir()
         self.assertEqual(self.project_of(r / "sub"), "app")
@@ -333,14 +333,14 @@ class ProjectName(unittest.TestCase):
         self.assertEqual(self.project_of(d), "loose")
 
     def test_a_checkout_copy_reads_the_workflow_skills_config(self):
-        """bootstrap.py skills copies both skills into .agents/skills: ratchet/ and ratchet-post-mortem/."""
+        """bootstrap.py skills copies both skills into .agents/skills: proofmark/ and proofmark-post-mortem/."""
         skills = self.dir / "copy" / ".agents" / "skills"
-        (skills / "ratchet-post-mortem" / "scripts").mkdir(parents=True)
-        (skills / "ratchet" / "scripts").mkdir(parents=True)
-        shutil.copy(SCRIPT, skills / "ratchet-post-mortem" / "scripts" / "suggestion-box")
-        shutil.copy(SCRIPT.parents[2] / "workflow" / "scripts" / "ratchet_config.py", skills / "ratchet" / "scripts")
+        (skills / "proofmark-post-mortem" / "scripts").mkdir(parents=True)
+        (skills / "proofmark" / "scripts").mkdir(parents=True)
+        shutil.copy(SCRIPT, skills / "proofmark-post-mortem" / "scripts" / "suggestion-box")
+        shutil.copy(SCRIPT.parents[2] / "workflow" / "scripts" / "proofmark_config.py", skills / "proofmark" / "scripts")
         r = self.repo("named", '[project]\nname = "from-config"\n')
-        self.assertEqual(self.project_of(r, skills / "ratchet-post-mortem" / "scripts" / "suggestion-box"),
+        self.assertEqual(self.project_of(r, skills / "proofmark-post-mortem" / "scripts" / "suggestion-box"),
                          "from-config")
 
 

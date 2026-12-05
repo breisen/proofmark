@@ -29,14 +29,14 @@ class Connect(unittest.TestCase):
     def test_cursor_and_gemini_get_stdio_entries(self):
         bootstrap.connect("cursor", False, "/work/project", self.root)
         cfg = json.loads((self.root / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
-        e = cfg["mcpServers"]["ratchet"]
-        self.assertEqual(e["args"], ["-m", "ratchet_mcp", "--stdio", "main"])
-        self.assertEqual(e["env"], {"RATCHET_REPO": "/work/project"})
-        self.assertNotIn("ratchet-dev", cfg["mcpServers"])
+        e = cfg["mcpServers"]["proofmark"]
+        self.assertEqual(e["args"], ["-m", "proofmark_mcp", "--stdio", "main"])
+        self.assertEqual(e["env"], {"PROOFMARK_REPO": "/work/project"})
+        self.assertNotIn("proofmark-dev", cfg["mcpServers"])
         bootstrap.connect("gemini", True, None, self.root)
         g = json.loads((self.root / ".gemini" / "settings.json").read_text(encoding="utf-8"))
-        self.assertEqual(g["mcpServers"]["ratchet-dev"]["args"][-1], "dev")
-        self.assertNotIn("env", g["mcpServers"]["ratchet"])
+        self.assertEqual(g["mcpServers"]["proofmark-dev"]["args"][-1], "dev")
+        self.assertNotIn("env", g["mcpServers"]["proofmark"])
         self.assertIn("AGENTS.md", g["context"]["fileName"])
 
     def test_existing_config_is_kept(self):
@@ -47,7 +47,7 @@ class Connect(unittest.TestCase):
         cfg = json.loads(p.read_text(encoding="utf-8"))
         self.assertEqual(cfg["mcpServers"]["other"], {"command": "x"})
         self.assertEqual(cfg["keep"], 1)
-        self.assertIn("ratchet", cfg["mcpServers"])
+        self.assertIn("proofmark", cfg["mcpServers"])
 
     def test_codex_block_is_valid_toml_and_replaced_not_repeated(self):
         p = self.root / ".codex" / "config.toml"
@@ -59,12 +59,12 @@ class Connect(unittest.TestCase):
         self.assertEqual(p.read_text(encoding="utf-8"), first)
         cfg = tomllib.loads(first)
         self.assertEqual(cfg["model"], "x")
-        self.assertEqual(cfg["mcp_servers"]["ratchet"]["args"][-1], "main")
-        self.assertEqual(cfg["mcp_servers"]["ratchet-dev"]["env"]["RATCHET_REPO"], r"C:\work\project")
+        self.assertEqual(cfg["mcp_servers"]["proofmark"]["args"][-1], "main")
+        self.assertEqual(cfg["mcp_servers"]["proofmark-dev"]["env"]["PROOFMARK_REPO"], r"C:\work\project")
         bootstrap.connect("codex", False, None, self.root)
         cfg = tomllib.loads(p.read_text(encoding="utf-8"))
-        self.assertNotIn("ratchet-dev", cfg["mcp_servers"])
-        self.assertEqual(p.read_text(encoding="utf-8").count(">>> ratchet"), 1)
+        self.assertNotIn("proofmark-dev", cfg["mcp_servers"])
+        self.assertEqual(p.read_text(encoding="utf-8").count(">>> proofmark"), 1)
 
     def test_claude_and_copilot_point_at_the_project_mcp_json(self):
         lines = bootstrap.connect("claude", False, None, self.root)
@@ -72,7 +72,7 @@ class Connect(unittest.TestCase):
         self.assertFalse(any(self.root.iterdir()))  # nothing written without --dev
         bootstrap.connect("copilot", True, None, self.root)
         v = json.loads((self.root / ".vscode" / "mcp.json").read_text(encoding="utf-8"))
-        self.assertTrue(v["servers"]["ratchet-dev"]["url"].endswith("/mcp/dev"))
+        self.assertTrue(v["servers"]["proofmark-dev"]["url"].endswith("/mcp/dev"))
 
     def test_bad_json_is_refused_not_overwritten(self):
         p = self.root / ".cursor" / "mcp.json"
@@ -84,10 +84,10 @@ class Connect(unittest.TestCase):
 
     def test_project_mcp_json_is_the_http_endpoint(self):
         cfg = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
-        self.assertEqual(cfg["mcpServers"]["ratchet"]["type"], "http")
-        self.assertTrue(cfg["mcpServers"]["ratchet"]["url"].endswith("/mcp"))
+        self.assertEqual(cfg["mcpServers"]["proofmark"]["type"], "http")
+        self.assertTrue(cfg["mcpServers"]["proofmark"]["url"].endswith("/mcp"))
         # .mcp.json's fallback port is bootstrap's default, so Claude Code finds the server bootstrap starts
-        self.assertIn(f":-{bootstrap.DEFAULT_PORT}}}/", cfg["mcpServers"]["ratchet"]["url"])
+        self.assertIn(f":-{bootstrap.DEFAULT_PORT}}}/", cfg["mcpServers"]["proofmark"]["url"])
 
     def test_the_three_manifests_agree(self):
         plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
@@ -97,8 +97,8 @@ class Connect(unittest.TestCase):
         self.assertEqual(market["plugins"][0]["name"], bootstrap.NAME)
         self.assertEqual(plugin["version"], market["plugins"][0]["version"])
         self.assertEqual(plugin["version"], py["version"])
-        self.assertEqual(py["name"], "ratchet-mcp")
-        self.assertIn("ratchet-mcp", py["scripts"])
+        self.assertEqual(py["name"], "proofmark-mcp")
+        self.assertIn("proofmark-mcp", py["scripts"])
 
 
 def git_repo(root: Path) -> Path:
@@ -131,8 +131,8 @@ class Checkout(unittest.TestCase):
         lines = bootstrap.connect("antigravity", True, str(self.repo), self.here)
         for w in (self.here, self.repo):
             cfg = json.loads((w / ".agents" / "mcp_config.json").read_text(encoding="utf-8"))
-            self.assertEqual(cfg["mcpServers"]["ratchet"]["args"][-1], "main")
-            self.assertEqual(cfg["mcpServers"]["ratchet-dev"]["env"]["RATCHET_REPO"], str(self.repo))
+            self.assertEqual(cfg["mcpServers"]["proofmark"]["args"][-1], "main")
+            self.assertEqual(cfg["mcpServers"]["proofmark-dev"]["env"]["PROOFMARK_REPO"], str(self.repo))
         self.assertIn(".agents/mcp_config.json", excluded(self.repo).splitlines())
         self.assertIn("agy", lines[-1])
         bootstrap.connect("antigravity", True, str(self.repo), self.here)
@@ -151,53 +151,53 @@ class Checkout(unittest.TestCase):
     def test_skills_are_installed_renamed_and_marked(self):
         out = bootstrap.install_skills(self.repo)
         self.assertTrue(all(l.startswith("ok") for l in out), out)
-        for name in ("ratchet", "ratchet-post-mortem"):
+        for name in ("proofmark", "proofmark-post-mortem"):
             d = self.repo / ".agents" / "skills" / name
             self.assertRegex((d / "SKILL.md").read_text(encoding="utf-8"), rf"(?m)^name: {name}$")
             self.assertEqual(json.loads((d / bootstrap.SKILL_MARKER).read_text(encoding="utf-8"))["version"],
                              bootstrap.plugin_version())
             self.assertFalse(list(d.rglob("__pycache__")))
-        self.assertTrue((self.repo / ".agents/skills/ratchet/scripts/review-package").exists())
-        # the scripts in the copy read .ratchet.toml through the config module beside them
-        self.assertTrue((self.repo / ".agents/skills/ratchet/scripts/ratchet_config.py").exists())
-        self.assertTrue((self.repo / ".agents/skills/ratchet-post-mortem/scripts/suggestion-box").exists())
-        self.assertIn(".agents/skills/ratchet/", excluded(self.repo).splitlines())
+        self.assertTrue((self.repo / ".agents/skills/proofmark/scripts/review-package").exists())
+        # the scripts in the copy read .proofmark.toml through the config module beside them
+        self.assertTrue((self.repo / ".agents/skills/proofmark/scripts/proofmark_config.py").exists())
+        self.assertTrue((self.repo / ".agents/skills/proofmark-post-mortem/scripts/suggestion-box").exists())
+        self.assertIn(".agents/skills/proofmark/", excluded(self.repo).splitlines())
         self.assertEqual(bootstrap.skills_state(str(self.repo)),
-                         f"ratchet installed {bootstrap.plugin_version()}; "
-                         f"ratchet-post-mortem installed {bootstrap.plugin_version()}")
+                         f"proofmark installed {bootstrap.plugin_version()}; "
+                         f"proofmark-post-mortem installed {bootstrap.plugin_version()}")
         self.assertEqual(status(self.repo), "")  # nothing of ours shows as untracked
 
     def test_reinstall_replaces_ours_but_not_a_foreign_folder(self):
         bootstrap.install_skills(self.repo)
-        stale = self.repo / ".agents/skills/ratchet/old-file"
+        stale = self.repo / ".agents/skills/proofmark/old-file"
         stale.write_text("x", encoding="utf-8")
-        foreign = self.repo / ".agents/skills/ratchet-post-mortem"
+        foreign = self.repo / ".agents/skills/proofmark-post-mortem"
         shutil.rmtree(foreign)
         foreign.mkdir()
         (foreign / "SKILL.md").write_text("mine", encoding="utf-8")
         out = bootstrap.install_skills(self.repo)
         self.assertFalse(stale.exists())
         self.assertEqual((foreign / "SKILL.md").read_text(encoding="utf-8"), "mine")
-        self.assertTrue(any(l.startswith("SKIP .agents/skills/ratchet-post-mortem") for l in out), out)
+        self.assertTrue(any(l.startswith("SKIP .agents/skills/proofmark-post-mortem") for l in out), out)
 
     def test_skill_state_is_reported_per_skill(self):
-        self.assertIn("ratchet not installed; ratchet-post-mortem not installed",
+        self.assertIn("proofmark not installed; proofmark-post-mortem not installed",
                       bootstrap.skills_state(str(self.repo)))
         bootstrap.install_skills(self.repo)
-        m = self.repo / ".agents/skills/ratchet" / bootstrap.SKILL_MARKER
+        m = self.repo / ".agents/skills/proofmark" / bootstrap.SKILL_MARKER
         m.write_text(json.dumps({"version": "0.0.1"}), encoding="utf-8")
-        foreign = self.repo / ".agents/skills/ratchet-post-mortem"
+        foreign = self.repo / ".agents/skills/proofmark-post-mortem"
         shutil.rmtree(foreign)
         foreign.mkdir()
         self.assertEqual(bootstrap.skills_state(str(self.repo)),
-                         "ratchet stale 0.0.1 (run skills); "
-                         "ratchet-post-mortem present but not ours (left alone)")
+                         "proofmark stale 0.0.1 (run skills); "
+                         "proofmark-post-mortem present but not ours (left alone)")
         # a tracked copy is the project's, marker or not
         shutil.rmtree(foreign)
         bootstrap.install_skills(self.repo)
-        subprocess.run(["git", "-c", "core.autocrlf=false", "add", "-f", ".agents/skills/ratchet-post-mortem"],
+        subprocess.run(["git", "-c", "core.autocrlf=false", "add", "-f", ".agents/skills/proofmark-post-mortem"],
                        cwd=self.repo, check=True)
-        self.assertIn("ratchet-post-mortem present but not ours", bootstrap.skills_state(str(self.repo)))
+        self.assertIn("proofmark-post-mortem present but not ours", bootstrap.skills_state(str(self.repo)))
 
     def test_a_failed_install_leaves_the_earlier_copy_and_a_rerun_repairs(self):
         real = shutil.copytree
@@ -207,14 +207,14 @@ class Checkout(unittest.TestCase):
             if not args:  # the outer call, once everything is copied
                 raise OSError("disk full")
 
-        marker = self.repo / ".agents/skills/ratchet" / bootstrap.SKILL_MARKER
+        marker = self.repo / ".agents/skills/proofmark" / bootstrap.SKILL_MARKER
         # a first install that fails must not leave an unmarked folder later runs take for someone else's
         with mock.patch.object(bootstrap.shutil, "copytree", half_copy):
             try:
                 bootstrap.install_skills(self.repo)
             except OSError:
                 pass
-        self.assertFalse((self.repo / ".agents/skills/ratchet").exists())
+        self.assertFalse((self.repo / ".agents/skills/proofmark").exists())
         out = bootstrap.install_skills(self.repo)
         self.assertTrue(all(l.startswith("ok") for l in out), out)
         # a reinstall that fails keeps the earlier, marked copy
@@ -236,12 +236,12 @@ class Checkout(unittest.TestCase):
         with mock.patch.object(bootstrap.re, "subn", return_value=("x", 0)):
             out = bootstrap.install_skills(self.repo)
         self.assertTrue(all(l.startswith("FAIL") for l in out), out)
-        self.assertFalse((self.repo / ".agents/skills/ratchet").exists())
+        self.assertFalse((self.repo / ".agents/skills/proofmark").exists())
 
     def test_a_link_is_skipped(self):
         target = self.root / "elsewhere"
         target.mkdir()
-        link = self.repo / ".agents/skills/ratchet"
+        link = self.repo / ".agents/skills/proofmark"
         link.parent.mkdir(parents=True)
         try:
             os.symlink(target, link, target_is_directory=True)
@@ -252,22 +252,22 @@ class Checkout(unittest.TestCase):
             if r.returncode:
                 self.skipTest("can't make a symlink or junction here")
         out = bootstrap.install_skills(self.repo)
-        self.assertTrue(any(l.startswith("SKIP .agents/skills/ratchet") for l in out), out)
+        self.assertTrue(any(l.startswith("SKIP .agents/skills/proofmark") for l in out), out)
         self.assertTrue(target.exists())
-        self.assertIn("ratchet present but not ours", bootstrap.skills_state(str(self.repo)))
+        self.assertIn("proofmark present but not ours", bootstrap.skills_state(str(self.repo)))
 
     def test_only_our_folders_are_excluded_and_other_lines_are_kept(self):
         (self.repo / ".git" / "info" / "exclude").write_text("# mine\n*.log\n", encoding="utf-8")
         bootstrap.install_skills(self.repo)
         bootstrap.install_skills(self.repo)
-        other = self.repo / ".agents/skills/ratchet-other"
+        other = self.repo / ".agents/skills/proofmark-other"
         other.mkdir()
         (other / "SKILL.md").write_text("x", encoding="utf-8")
         lines = excluded(self.repo).splitlines()
         self.assertEqual(lines[:2], ["# mine", "*.log"])
-        self.assertEqual(lines.count(".agents/skills/ratchet-post-mortem/"), 1)
+        self.assertEqual(lines.count(".agents/skills/proofmark-post-mortem/"), 1)
         self.assertEqual(lines.count(bootstrap.EXCLUDE_HEAD), 1)
-        self.assertIn(".agents/skills/ratchet-other/", status(self.repo))
+        self.assertIn(".agents/skills/proofmark-other/", status(self.repo))
 
     def test_a_failing_git_writes_nothing_in_the_checkout(self):
         real = subprocess.run
@@ -301,7 +301,7 @@ class Checkout(unittest.TestCase):
         theirs = json.loads((self.repo / ".gemini" / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual(theirs["context"], {"fileName": "GEMINI.md"})
         self.assertEqual(theirs["theme"], "x")
-        self.assertIn("ratchet", theirs["mcpServers"])
+        self.assertIn("proofmark", theirs["mcpServers"])
         ours = json.loads((self.here / ".gemini" / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual(ours["context"]["fileName"], ["NOTES.md", "AGENTS.md", "GEMINI.md"])
 
@@ -312,7 +312,7 @@ class Checkout(unittest.TestCase):
         lines = bootstrap.connect("cursor", False, str(self.repo), self.here)
         self.assertNotIn(".cursor/mcp.json", excluded(self.repo))
         self.assertTrue(any(l.startswith("note") and "already there" in l for l in lines), lines)
-        self.assertIn("ratchet", json.loads(p.read_text(encoding="utf-8"))["mcpServers"])
+        self.assertIn("proofmark", json.loads(p.read_text(encoding="utf-8"))["mcpServers"])
         bootstrap.connect("antigravity", False, str(self.repo), self.here)  # created by us: excluded
         self.assertIn(".agents/mcp_config.json", excluded(self.repo).splitlines())
 
@@ -320,8 +320,8 @@ class Checkout(unittest.TestCase):
         bootstrap.install_skills(self.repo)
         for c in ("codex", "gemini", "cursor"):
             bootstrap.connect(c, True, str(self.repo), self.here)
-        files = [self.repo / ".agents/skills/ratchet/SKILL.md",
-                 self.repo / ".agents/skills/ratchet" / bootstrap.SKILL_MARKER,
+        files = [self.repo / ".agents/skills/proofmark/SKILL.md",
+                 self.repo / ".agents/skills/proofmark" / bootstrap.SKILL_MARKER,
                  self.repo / ".git/info/exclude"]
         for w in (self.repo, self.here):
             files += [w / ".codex/config.toml", w / ".gemini/settings.json", w / ".cursor/mcp.json"]
@@ -338,12 +338,12 @@ class Checkout(unittest.TestCase):
             bootstrap.main(["skills", "--repo", str(self.repo), "--all-worktrees"])
         self.assertIn("worktree", out.getvalue())
         for w in (self.repo, wt):
-            self.assertTrue((w / ".agents/skills/ratchet" / bootstrap.SKILL_MARKER).exists(), w)
+            self.assertTrue((w / ".agents/skills/proofmark" / bootstrap.SKILL_MARKER).exists(), w)
             self.assertEqual(status(w), "", w)  # the shared info/exclude hides them in every worktree
         shutil.rmtree(self.repo / ".agents")
         with redirect_stdout(io.StringIO()):
             bootstrap.main(["skills", "--repo", str(wt)])  # one linked worktree, named directly
-        self.assertTrue((wt / ".agents/skills/ratchet-post-mortem/SKILL.md").exists())
+        self.assertTrue((wt / ".agents/skills/proofmark-post-mortem/SKILL.md").exists())
         self.assertFalse((self.repo / ".agents").exists())
 
     def test_setup_says_when_skills_were_not_installed(self):
@@ -369,7 +369,7 @@ def run_main(argv: list[str]) -> tuple[str, str, int]:
 
 
 class Init(unittest.TestCase):
-    """`init` starts a project's .ratchet.toml from the template, and setup and check say when there is none."""
+    """`init` starts a project's .proofmark.toml from the template, and setup and check say when there is none."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="bootstrap-test-"))
@@ -400,7 +400,7 @@ class Init(unittest.TestCase):
         self.assertEqual(self.cfg.read_text(encoding="utf-8"), "[tests]\nrun_all = \"make test\"\n")
 
     def test_init_needs_a_checkout(self):
-        with mock.patch.dict(os.environ, {"RATCHET_REPO": ""}), mock.patch.object(bootstrap, "load_state",
+        with mock.patch.dict(os.environ, {"PROOFMARK_REPO": ""}), mock.patch.object(bootstrap, "load_state",
                                                                                    return_value={}):
             out, err, code = run_main(["init"])
         self.assertNotEqual(code, 0)
@@ -410,8 +410,8 @@ class Init(unittest.TestCase):
         self.assertIn("isn't a git checkout", err)
 
     def test_no_checkout_is_guessed(self):
-        # only --repo, $RATCHET_REPO or the saved one; no folder beside the plugin is taken for the project
-        with mock.patch.dict(os.environ, {"RATCHET_REPO": ""}), mock.patch.object(bootstrap, "load_state",
+        # only --repo, $PROOFMARK_REPO or the saved one; no folder beside the plugin is taken for the project
+        with mock.patch.dict(os.environ, {"PROOFMARK_REPO": ""}), mock.patch.object(bootstrap, "load_state",
                                                                                    return_value={}):
             self.assertIsNone(bootstrap.resolve_repo(None))
 

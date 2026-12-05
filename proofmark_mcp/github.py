@@ -1,5 +1,5 @@
 """Issues and milestones on GitHub: which issues a pull request or branch will close, set against its milestone when
-the project uses milestones (github.milestones in .ratchet.toml), and what is left to close by hand after the merge.
+the project uses milestones (github.milestones in .proofmark.toml), and what is left to close by hand after the merge.
 It reads GitHub through the `gh` CLI and changes nothing there: the commands it returns are for the agent to run once
 the owner agrees.
 """
@@ -30,15 +30,15 @@ SHELL_NOTE = "The commands are for a POSIX shell (bash, or Git Bash on Windows):
 
 
 def find_gh() -> str:
-    """$RATCHET_GH_CLI, else `gh` on PATH. A .py file is run with this Python (tests use a fake)."""
-    env = os.environ.get("RATCHET_GH_CLI")
+    """$PROOFMARK_GH_CLI, else `gh` on PATH. A .py file is run with this Python (tests use a fake)."""
+    env = os.environ.get("PROOFMARK_GH_CLI")
     if env:
         if not Path(env).is_file():
-            raise ToolError(f"RATCHET_GH_CLI is set but {env} isn't a file")
+            raise ToolError(f"PROOFMARK_GH_CLI is set but {env} isn't a file")
         return env
     found = shutil.which("gh")
     if not found:
-        raise ToolError("no gh (GitHub CLI) on PATH: install it and run `gh auth login`, or set RATCHET_GH_CLI")
+        raise ToolError("no gh (GitHub CLI) on PATH: install it and run `gh auth login`, or set PROOFMARK_GH_CLI")
     return found
 
 

@@ -1,4 +1,4 @@
-"""Tests for skills/workflow/scripts/ratchet_config.py and its shim ratchet_mcp/config.py."""
+"""Tests for skills/workflow/scripts/proofmark_config.py and its shim proofmark_mcp/config.py."""
 import io
 import json
 import os
@@ -16,10 +16,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from ratchet_mcp import config as rc  # noqa: E402
+from proofmark_mcp import config as rc  # noqa: E402
 
-SCRIPT = ROOT / "skills" / "workflow" / "scripts" / "ratchet_config.py"
-TEMPLATE = ROOT / "templates" / "ratchet.toml"
+SCRIPT = ROOT / "skills" / "workflow" / "scripts" / "proofmark_config.py"
+TEMPLATE = ROOT / "templates" / "proofmark.toml"
 NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}
 
 
@@ -36,7 +36,7 @@ def uncomment(text):
 class Base(unittest.TestCase):
     def setUp(self):
         rc.clear_cache()
-        self.tmp = Path(tempfile.mkdtemp(prefix="ratchet-config-")).resolve()
+        self.tmp = Path(tempfile.mkdtemp(prefix="proofmark-config-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.repo = self.tmp / "widget"
         self.repo.mkdir()
@@ -46,7 +46,7 @@ class Base(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def write(self, text, repo=None):
-        p = (repo or self.repo) / ".ratchet.toml"
+        p = (repo or self.repo) / ".proofmark.toml"
         p.write_text(text, encoding="utf-8")
         return p
 
@@ -62,7 +62,7 @@ class Defaults(Base):
         cfg = rc.load(self.repo)
         self.assertIsNone(cfg.source)
         self.assertEqual(cfg.problems, [])
-        self.assertEqual(cfg.notes, ["no .ratchet.toml; using defaults"])
+        self.assertEqual(cfg.notes, ["no .proofmark.toml; using defaults"])
         self.assertEqual(cfg.root, self.repo)
         self.assertEqual(cfg.get("tests.run_one"), "python -m pytest {files}")
         self.assertEqual(cfg.get("selfcheck.classes"), rc.DEFAULT_CLASSES)
@@ -94,7 +94,7 @@ class Defaults(Base):
 
     def test_handoff_dir(self):
         cfg = rc.load(self.repo)
-        self.assertEqual(cfg.handoff_dir(), Path(os.path.expanduser("~/.ratchet/handoff/widget")))
+        self.assertEqual(cfg.handoff_dir(), Path(os.path.expanduser("~/.proofmark/handoff/widget")))
 
 
 FULL = r"""
@@ -151,7 +151,7 @@ class FullFile(Base):
         cfg = rc.load(self.repo)
         self.assertEqual(cfg.problems, [])
         self.assertEqual(cfg.notes, [])
-        self.assertEqual(cfg.source, self.repo / ".ratchet.toml")
+        self.assertEqual(cfg.source, self.repo / ".proofmark.toml")
         self.assertEqual(cfg.get("shared_files"), ["src/db.py"])
         self.assertEqual(cfg.get("project.default_branch"), "trunk")
         self.assertEqual(cfg.get("tests.run_one"), "npm test -- {files}")
@@ -176,19 +176,19 @@ class FullFile(Base):
         self.write('[deploy]\ndev_command = "deploy.sh"\ndev_url = "http://a"\n')
         cfg = rc.load(self.repo)
         self.assertEqual(cfg.get("deploy.dev_command"), "deploy.sh")
-        with mock.patch.dict(os.environ, {"RATCHET_DEV_DEPLOY": "/opt/dev/deploy"}):
+        with mock.patch.dict(os.environ, {"PROOFMARK_DEV_DEPLOY": "/opt/dev/deploy"}):
             self.assertEqual(cfg.get("deploy.dev_command"), "/opt/dev/deploy")
             self.assertEqual(cfg.get("deploy")["dev_command"], "/opt/dev/deploy")
             self.assertEqual(cfg.as_dict()["deploy"]["dev_url"], "http://a")
-            self.assertEqual(cfg.overridden, {"deploy.dev_command": "RATCHET_DEV_DEPLOY"})
+            self.assertEqual(cfg.overridden, {"deploy.dev_command": "PROOFMARK_DEV_DEPLOY"})
 
     def test_transcripts_env_wins_split_on_pathsep(self):
         self.write('[metrics]\ntranscripts = ["/file/glob*"]\n')
         cfg = rc.load(self.repo)
         self.assertEqual(rc.transcript_globs(cfg), ["/file/glob*"])
-        with mock.patch.dict(os.environ, {"RATCHET_TRANSCRIPTS": os.pathsep.join(["/a/x*", "/b/y*"])}):
+        with mock.patch.dict(os.environ, {"PROOFMARK_TRANSCRIPTS": os.pathsep.join(["/a/x*", "/b/y*"])}):
             self.assertEqual(cfg.get("metrics.transcripts"), ["/a/x*", "/b/y*"])
-            self.assertEqual(cfg.overridden, {"metrics.transcripts": "RATCHET_TRANSCRIPTS"})
+            self.assertEqual(cfg.overridden, {"metrics.transcripts": "PROOFMARK_TRANSCRIPTS"})
             self.assertEqual(cfg.summary()["values"]["metrics"]["transcripts"], ["/a/x*", "/b/y*"])
             self.assertEqual(rc.transcript_globs(cfg), ["/a/x*", "/b/y*"])
 
@@ -283,7 +283,7 @@ class Problems(Base):
         self.assertIn("tests.skip_patterns[0] is empty", p[0])
 
     def test_byte_order_mark_is_ignored(self):
-        p = self.repo / ".ratchet.toml"
+        p = self.repo / ".proofmark.toml"
         p.write_bytes(b"\xef\xbb\xbf[git]\nopen_prs = \"auto\"\n")
         cfg = rc.load(self.repo)
         self.assertEqual(cfg.problems, [])
@@ -344,7 +344,7 @@ class Derived(Base):
 
     def test_worktree_root_and_name(self):
         self.write('[tests]\ndirs = ["spec/"]\n')
-        git(self.repo, "add", ".ratchet.toml")
+        git(self.repo, "add", ".proofmark.toml")
         git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init")
         wt = self.tmp / "widget-feature"
         git(self.repo, "worktree", "add", "-q", str(wt), "-b", "feature")
@@ -352,14 +352,14 @@ class Derived(Base):
         self.assertEqual(rc.find_root(wt / "src"), wt)
         cfg = rc.load(wt / "src")
         self.assertEqual(cfg.root, wt)
-        self.assertEqual(cfg.source, wt / ".ratchet.toml")
+        self.assertEqual(cfg.source, wt / ".proofmark.toml")
         self.assertEqual(cfg.get("tests.dirs"), ["spec/"])
         self.assertEqual(cfg.get("project.name"), "widget")  # the main worktree's folder, not widget-feature
 
     def test_find_root_outside_git(self):
-        plain = Path(tempfile.mkdtemp(prefix="ratchet-plain-")).resolve()
+        plain = Path(tempfile.mkdtemp(prefix="proofmark-plain-")).resolve()
         self.addCleanup(shutil.rmtree, plain, ignore_errors=True)
-        (plain / ".ratchet.toml").write_text("", encoding="utf-8")
+        (plain / ".proofmark.toml").write_text("", encoding="utf-8")
         (plain / "a" / "b").mkdir(parents=True)
         if subprocess.run(["git", "rev-parse"], cwd=plain, capture_output=True, **NO_WINDOW).returncode == 0:
             self.skipTest("the temp folder is inside a git repository")
@@ -384,7 +384,7 @@ class Cache(Base):
         self.assertEqual(third.get("git.open_prs"), "ask")
 
     def test_one_module_shared(self):
-        self.assertIs(sys.modules["ratchet_config"], rc._mod)
+        self.assertIs(sys.modules["proofmark_config"], rc._mod)
         self.assertEqual(Path(rc._mod.__file__).resolve(), SCRIPT.resolve())
 
 
@@ -408,7 +408,7 @@ class Cli(Base):
     def test_check(self):
         code, out, _ = self.run_cli("check", "--repo", str(self.repo))
         self.assertEqual(code, 0)
-        self.assertIn("no .ratchet.toml; using defaults", out)
+        self.assertIn("no .proofmark.toml; using defaults", out)
         self.write("[tests]\nbogus = 1\n")
         code, out, _ = self.run_cli("check", "--repo", str(self.repo))
         self.assertEqual(code, 1)
@@ -439,7 +439,7 @@ class Cli(Base):
         data = json.loads(out)
         self.assertEqual(data["values"]["git"]["merge_method"], "merge")
         self.assertEqual(data["problems"], [])
-        self.assertEqual(Path(data["source"]), self.repo / ".ratchet.toml")
+        self.assertEqual(Path(data["source"]), self.repo / ".proofmark.toml")
 
     def test_runs_as_a_script(self):
         p = subprocess.run([sys.executable, str(SCRIPT), "get", "git.open_prs", "--repo", str(self.repo)],
@@ -466,7 +466,7 @@ class Template(Base):
     def test_template_is_lf_and_mentions_env(self):
         raw = TEMPLATE.read_bytes()
         self.assertNotIn(b"\r\n", raw)
-        self.assertIn(b"RATCHET_", raw)
+        self.assertIn(b"PROOFMARK_", raw)
 
 
 if __name__ == "__main__":

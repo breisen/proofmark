@@ -5,7 +5,7 @@ __pycache__/
 build/
 dist/
 # bootstrap.py: server state, and client configs that hold this machine's paths
-.ratchet-mcp/
+.proofmark-mcp/
 .codex/
 .gemini/
 .cursor/

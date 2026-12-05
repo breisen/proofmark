@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Set up the ratchet MCP server on this machine and wire it into a coding agent. Standard library only, so
+"""Set up the proofmark MCP server on this machine and wire it into a coding agent. Standard library only, so
 it runs before anything is installed. Every step is safe to run again.
 
   python bootstrap.py setup [--client NAME ...] [--repo PATH] [--dev] [--port N]
       check, install, start, verify, then connect each client named. The one command an agent needs.
   python bootstrap.py check                prerequisites: Python 3.11+, git, sh, which agent CLIs are on PATH, and
-                                           whether your project's .ratchet.toml is there and valid
+                                           whether your project's .proofmark.toml is there and valid
   python bootstrap.py install              create .venv and install the server into it
   python bootstrap.py start | stop | status   the HTTP server in the background (http://127.0.0.1:8766/mcp, /mcp/dev)
   python bootstrap.py verify [--dev]       connect as an agent would, over HTTP and stdio, and list the tools
@@ -14,7 +14,7 @@ it runs before anything is installed. Every step is safe to run again.
                                            copy the workflow and post-mortem skills into your project checkout's
                                            .agents/skills, for agents other than Claude Code. A new git worktree
                                            doesn't get them (or the configs): pass it as --repo, or --all-worktrees
-  python bootstrap.py init [--repo PATH]   start your project's .ratchet.toml from templates/ratchet.toml (never
+  python bootstrap.py init [--repo PATH]   start your project's .proofmark.toml from templates/proofmark.toml (never
                                            over an existing one)
 
 Clients (NAME): claude, copilot (both read .mcp.json and use the HTTP server, so it must be running), antigravity,
@@ -25,8 +25,8 @@ checkout is known they are written there too, never over a file git tracks, and 
 .git/info/exclude. When git fails in the checkout (e.g. "dubious ownership"), nothing is written there.
 
 --repo is your project checkout: the tools work in it when a call names none. It is remembered in
-.ratchet-mcp/state.json. Without it, $RATCHET_REPO, then the remembered one. The project's settings are its committed
-.ratchet.toml; without one the tools use generic defaults.
+.proofmark-mcp/state.json. Without it, $PROOFMARK_REPO, then the remembered one. The project's settings are its committed
+.proofmark.toml; without one the tools use generic defaults.
 """
 from __future__ import annotations
 
@@ -45,22 +45,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 VENV = ROOT / ".venv"
-STATE_DIR = ROOT / ".ratchet-mcp"
+STATE_DIR = ROOT / ".proofmark-mcp"
 STATE = STATE_DIR / "state.json"
 PIDFILE = STATE_DIR / "server.pid"
 LOG = STATE_DIR / "server.log"
-NAME = "ratchet"
-DEV_NAME = "ratchet-dev"
+NAME = "proofmark"
+DEV_NAME = "proofmark-dev"
 DEFAULT_PORT = 8766  # not 8765, so it can run beside another MCP server that took that one
 CLIENTS = ("claude", "antigravity", "copilot", "codex", "gemini", "cursor")
 CLIENT_CLIS = {"claude": "claude", "antigravity": "agy", "codex": "codex", "gemini": "gemini", "cursor": "cursor",
                "copilot (VS Code)": "code"}
 # Skills other agents load from <workspace>/.agents/skills (Antigravity, Codex). Claude Code gets them from the plugin.
-PORTABLE_SKILLS = {"workflow": "ratchet", "post-mortem": "ratchet-post-mortem"}
-SKILL_MARKER = ".installed-by-ratchet"
-CONFIG_NAME = ".ratchet.toml"
-TEMPLATE = ROOT / "templates" / "ratchet.toml"
-CONFIG_SCRIPT = ROOT / "skills" / "workflow" / "scripts" / "ratchet_config.py"
+PORTABLE_SKILLS = {"workflow": "proofmark", "post-mortem": "proofmark-post-mortem"}
+SKILL_MARKER = ".installed-by-proofmark"
+CONFIG_NAME = ".proofmark.toml"
+TEMPLATE = ROOT / "templates" / "proofmark.toml"
+CONFIG_SCRIPT = ROOT / "skills" / "workflow" / "scripts" / "proofmark_config.py"
 STDIO_CLIENTS = ("antigravity", "codex", "gemini", "cursor")
 WINDOWS = os.name == "nt"
 
@@ -101,7 +101,7 @@ def save_state(**kw) -> dict:
 def port(a=None) -> int:
     if a is not None and getattr(a, "port", None):
         return a.port
-    return int(os.environ.get("RATCHET_MCP_PORT") or load_state().get("port") or DEFAULT_PORT)
+    return int(os.environ.get("PROOFMARK_MCP_PORT") or load_state().get("port") or DEFAULT_PORT)
 
 
 def base_url(p: int) -> str:
@@ -109,8 +109,8 @@ def base_url(p: int) -> str:
 
 
 def resolve_repo(given: str | None) -> str | None:
-    """Your project checkout: --repo, then $RATCHET_REPO, then what was saved."""
-    for cand, why in ((given, "--repo"), (os.environ.get("RATCHET_REPO"), "RATCHET_REPO"),
+    """Your project checkout: --repo, then $PROOFMARK_REPO, then what was saved."""
+    for cand, why in ((given, "--repo"), (os.environ.get("PROOFMARK_REPO"), "PROOFMARK_REPO"),
                       (load_state().get("repo"), "saved")):
         if not cand:
             continue
@@ -134,19 +134,19 @@ def plugin_version() -> str:
 
 
 def load_project_config(repo: str | Path):
-    """The checkout's resolved .ratchet.toml (a ratchet_config.Config), or None when the config code can't load.
-    The one source is skills/workflow/scripts/ratchet_config.py, standard library only like this script."""
+    """The checkout's resolved .proofmark.toml (a proofmark_config.Config), or None when the config code can't load.
+    The one source is skills/workflow/scripts/proofmark_config.py, standard library only like this script."""
     try:
-        mod = sys.modules.get("ratchet_config")
+        mod = sys.modules.get("proofmark_config")
         if mod is None or Path(getattr(mod, "__file__", "") or "").resolve() != CONFIG_SCRIPT:
             import importlib.util
-            spec = importlib.util.spec_from_file_location("ratchet_config", CONFIG_SCRIPT)
+            spec = importlib.util.spec_from_file_location("proofmark_config", CONFIG_SCRIPT)
             mod = importlib.util.module_from_spec(spec)
-            sys.modules["ratchet_config"] = mod
+            sys.modules["proofmark_config"] = mod
             try:
                 spec.loader.exec_module(mod)
             except BaseException:
-                sys.modules.pop("ratchet_config", None)
+                sys.modules.pop("proofmark_config", None)
                 raise
         return mod.load(repo)
     except Exception:  # a broken install must not stop setup; the line says so instead
@@ -154,7 +154,7 @@ def load_project_config(repo: str | Path):
 
 
 def config_lines(repo: str | None) -> list[str]:
-    """What `check` (and so setup) says about the checkout's .ratchet.toml."""
+    """What `check` (and so setup) says about the checkout's .proofmark.toml."""
     if not repo:
         return []
     if not (Path(repo) / CONFIG_NAME).is_file():
@@ -211,7 +211,7 @@ def ignored(repo: Path, rel: str) -> bool:
     return git(repo, "check-ignore", "-q", "--", rel, ok=(0, 1)).returncode == 0
 
 
-EXCLUDE_HEAD = "# ratchet (bootstrap.py): files with this machine's paths, and installed skills"
+EXCLUDE_HEAD = "# proofmark (bootstrap.py): files with this machine's paths, and installed skills"
 
 
 def git_exclude(repo: Path, patterns: list[str]) -> list[str]:
@@ -277,7 +277,7 @@ def build_skill(src: Path, dest: Path, name: str, version: str) -> None:
 
 
 def install_skills(repo: Path) -> list[str]:
-    """Copy the portable skills into <repo>/.agents/skills/ratchet*, replacing an earlier copy of ours. A folder we
+    """Copy the portable skills into <repo>/.agents/skills/proofmark*, replacing an earlier copy of ours. A folder we
     didn't write (no marker), a link, or anything git tracks is left alone; so is everything when git fails."""
     out: list[str] = []
     version = plugin_version()
@@ -321,7 +321,7 @@ def worktrees(repo: Path) -> list[Path]:
 WORKTREE_NOTE = ("New git worktrees of the checkout don't get these: run `python bootstrap.py skills --repo <worktree>` "
                  "(or `skills --all-worktrees`), and copy the checkout's agent config (.agents/mcp_config.json, "
                  ".codex/config.toml, .gemini/settings.json, .cursor/mcp.json) into it, or put those entries in your "
-                 "agent's user-level config. Those configs name the main checkout as RATCHET_REPO, so an agent in a worktree must pass "
+                 "agent's user-level config. Those configs name the main checkout as PROOFMARK_REPO, so an agent in a worktree must pass "
                  "`repo` on each tool call.")
 
 
@@ -430,10 +430,10 @@ def cmd_start(a=None) -> None:
         save_state(port=p, repo=repo)
         return
     if port_busy(p):
-        fail(f"port {p} is taken by something else; pass --port N and set RATCHET_MCP_PORT=N where your agent runs "
+        fail(f"port {p} is taken by something else; pass --port N and set PROOFMARK_MCP_PORT=N where your agent runs "
              f"(.mcp.json reads it)")
     STATE_DIR.mkdir(exist_ok=True)
-    cmd = [str(py), "-m", "ratchet_mcp", "--port", str(p), "--log-level", "warning"] + (["--repo", repo] if repo else [])
+    cmd = [str(py), "-m", "proofmark_mcp", "--port", str(p), "--log-level", "warning"] + (["--repo", repo] if repo else [])
     log = open(LOG, "ab")
     kw: dict = {"cwd": str(ROOT), "stdout": log, "stderr": log, "stdin": subprocess.DEVNULL}
     if WINDOWS:
@@ -484,7 +484,7 @@ def cmd_stop(a=None) -> None:
 def cmd_status(a=None) -> None:
     p = port(a)
     h = health(p)
-    repo = resolve_repo(getattr(a, "repo", None) if a else None)  # --repo, $RATCHET_REPO, saved
+    repo = resolve_repo(getattr(a, "repo", None) if a else None)  # --repo, $PROOFMARK_REPO, saved
     say(f"  server: {'running ' + base_url(p) + ' (version ' + str(h.get('version')) + ')' if h else 'not running'}")
     say(f"  installed: {'yes' if venv_python().exists() else 'no'}   checkout: {repo or 'none'}")
     say(f"  portable skills: {skills_state(repo)}")
@@ -497,7 +497,7 @@ def cmd_status(a=None) -> None:
 def cmd_verify(a=None) -> bool:
     py = need_install()
     dev = bool(getattr(a, "dev", False))
-    args = [str(py), "-m", "ratchet_mcp.selfcheck", "--stdio"] + (["--dev"] if dev else [])
+    args = [str(py), "-m", "proofmark_mcp.selfcheck", "--stdio"] + (["--dev"] if dev else [])
     p = port(a)
     if health(p):
         args += ["--http", base_url(p)]
@@ -517,9 +517,9 @@ def cmd_verify(a=None) -> bool:
 
 def stdio_entry(dev: bool, repo: str | None) -> dict:
     py = str(venv_python())
-    e: dict = {"command": py, "args": ["-m", "ratchet_mcp", "--stdio", "dev" if dev else "main"], "cwd": str(ROOT)}
+    e: dict = {"command": py, "args": ["-m", "proofmark_mcp", "--stdio", "dev" if dev else "main"], "cwd": str(ROOT)}
     if repo:
-        e["env"] = {"RATCHET_REPO": repo}
+        e["env"] = {"PROOFMARK_REPO": repo}
     return e
 
 
@@ -561,22 +561,22 @@ def toml_str(s: str) -> str:
 
 
 def codex_block(dev: bool, repo: str | None) -> str:
-    lines = ["# >>> ratchet (written by bootstrap.py; run it again to update) >>>"]
+    lines = ["# >>> proofmark (written by bootstrap.py; run it again to update) >>>"]
     for name, d in ((NAME, False), (DEV_NAME, True)) if dev else ((NAME, False),):
         e = stdio_entry(d, repo)
         lines += [f"[mcp_servers.{toml_str(name)}]", f"command = {toml_str(e['command'])}",
                   f"args = [{', '.join(toml_str(x) for x in e['args'])}]", f"cwd = {toml_str(e['cwd'])}"]
         if repo:
-            lines += [f"[mcp_servers.{toml_str(name)}.env]", f"RATCHET_REPO = {toml_str(repo)}"]
+            lines += [f"[mcp_servers.{toml_str(name)}.env]", f"PROOFMARK_REPO = {toml_str(repo)}"]
         lines.append("")
-    lines.append("# <<< ratchet <<<")
+    lines.append("# <<< proofmark <<<")
     return "\n".join(lines) + "\n"
 
 
 def write_codex(path: Path, dev: bool, repo: str | None) -> None:
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     block = codex_block(dev, repo)
-    pat = re.compile(r"# >>> ratchet .*?# <<< ratchet <<<\n?", re.S)
+    pat = re.compile(r"# >>> proofmark .*?# <<< proofmark <<<\n?", re.S)
     text = pat.sub(lambda _: block, text) if pat.search(text) else (text.rstrip() + "\n\n" if text.strip() else "") + block
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")
@@ -594,10 +594,10 @@ def connect(client: str, dev: bool, repo: str | None, root: Path = ROOT) -> list
         out.append(f"{client} reads {root / '.mcp.json'}, which points at {base_url(p)}/mcp. Keep the server running "
                    f"(`python bootstrap.py start`; run it again after a reboot).")
         if p != DEFAULT_PORT:
-            out.append(f"The port isn't {DEFAULT_PORT}: set RATCHET_MCP_PORT={p} in the environment {client} starts in, "
+            out.append(f"The port isn't {DEFAULT_PORT}: set PROOFMARK_MCP_PORT={p} in the environment {client} starts in, "
                        f"or .mcp.json will look on {DEFAULT_PORT}.")
         if client == "claude":
-            out.append("In Claude Code, approve the project's `ratchet` server when asked, or run /mcp.")
+            out.append("In Claude Code, approve the project's `proofmark` server when asked, or run /mcp.")
             if dev:
                 cmd = ["claude", "mcp", "add", "--scope", "local", "--transport", "http", DEV_NAME, f"{base_url(p)}/mcp/dev"]
                 if shutil.which("claude"):
@@ -607,7 +607,7 @@ def connect(client: str, dev: bool, repo: str | None, root: Path = ROOT) -> list
                 else:
                     out.append(f"for the dev endpoint, run: {' '.join(cmd)}")
         else:
-            out.append("In VS Code, open the Chat view's MCP servers list and start `ratchet` if it is stopped.")
+            out.append("In VS Code, open the Chat view's MCP servers list and start `proofmark` if it is stopped.")
             if dev:
                 merge_json(root / ".vscode" / "mcp.json", "servers",
                            {DEV_NAME: {"type": "http", "url": f"{base_url(p)}/mcp/dev"}})
@@ -704,8 +704,8 @@ def setup_clients(clients: list[str], dev: bool, repo: str | None, root: Path = 
 
 def done_line(p: int, skills: bool, project: str | None = None) -> str:
     return (f"Done. Tools: {base_url(p)}/mcp (agents) and /mcp/dev (development). In Claude Code load the skill "
-            f"`ratchet:workflow` for work in {project or 'your project'}" +
-            ("; other agents find it as `ratchet` in the checkout's .agents/skills." if skills else "."))
+            f"`proofmark:workflow` for work in {project or 'your project'}" +
+            ("; other agents find it as `proofmark` in the checkout's .agents/skills." if skills else "."))
 
 
 def init_next_steps(repo: str) -> list[str]:
@@ -752,7 +752,7 @@ def cmd_setup(a) -> None:
     cmd_start(a)
     say("4. Verifying, as an agent would connect")
     if not cmd_verify(a):
-        fail("verification failed; see above and .ratchet-mcp/server.log")
+        fail("verification failed; see above and .proofmark-mcp/server.log")
     clients = a.clients or []
     skills = False
     repo = resolve_repo(a.repo)
@@ -771,7 +771,7 @@ def cmd_setup(a) -> None:
 
 
 def no_config_line(repo: str | None) -> str | None:
-    """Setup's last word when the project has no .ratchet.toml yet."""
+    """Setup's last word when the project has no .proofmark.toml yet."""
     if not repo or (Path(repo) / CONFIG_NAME).is_file():
         return None
     return (f"{repo} has no {CONFIG_NAME}, so the tools use generic defaults (pytest, tests/ ...). Run "
@@ -785,8 +785,8 @@ def main(argv: list[str] | None = None) -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p, client_arg: str | None = None):
-        p.add_argument("--repo", help="your project checkout (where its .ratchet.toml goes); the tools default to it")
-        p.add_argument("--port", type=int, help=f"HTTP port (default $RATCHET_MCP_PORT or {DEFAULT_PORT})")
+        p.add_argument("--repo", help="your project checkout (where its .proofmark.toml goes); the tools default to it")
+        p.add_argument("--port", type=int, help=f"HTTP port (default $PROOFMARK_MCP_PORT or {DEFAULT_PORT})")
         p.add_argument("--dev", action="store_true", help="also wire the development endpoint")
         if client_arg == "option":
             p.add_argument("--client", dest="clients", action="append", choices=CLIENTS, help="repeatable")
@@ -805,7 +805,7 @@ def main(argv: list[str] | None = None) -> None:
     sk = common(sub.add_parser("skills", help="install the portable skills into your project checkout"))
     sk.add_argument("--all-worktrees", action="store_true",
                     help="install into every worktree of the checkout (`git worktree list`)")
-    common(sub.add_parser("init", help="write a commented .ratchet.toml into your project checkout"))
+    common(sub.add_parser("init", help="write a commented .proofmark.toml into your project checkout"))
     a = ap.parse_args(argv)
     {"setup": cmd_setup, "install": cmd_install, "start": cmd_start, "stop": cmd_stop, "status": cmd_status,
      "connect": cmd_connect, "skills": cmd_skills, "init": cmd_init}.get(a.cmd, lambda _a: None)(a)

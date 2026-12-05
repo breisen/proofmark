@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
-from ratchet_mcp import github as g  # noqa: E402
+from proofmark_mcp import github as g  # noqa: E402
 
 FAKE_GH = r'''"""A fake gh: answers from $FAKE_GH_DATA by the command's first words, records each call."""
 import json, os, sys
@@ -110,9 +110,9 @@ class Tool(unittest.TestCase):
         run("commit", "-q", "--allow-empty", "-m", "Names (#11)", "-m", "Closes #10\n\nFixes #13; see #14.")
         run("commit", "-q", "--allow-empty", "-m", "More", "-m", "fixes owner/app#12")
         self.repo = str(repo)
-        self.toml = repo / ".ratchet.toml"
+        self.toml = repo / ".proofmark.toml"
         self.toml.write_text("[github]\nmilestones = true\n", encoding="utf-8")  # the tests below use milestones
-        patcher = mock.patch.dict(os.environ, {"RATCHET_GH_CLI": str(fake), "FAKE_GH_DATA": str(self.tmp / "data.json"),
+        patcher = mock.patch.dict(os.environ, {"PROOFMARK_GH_CLI": str(fake), "FAKE_GH_DATA": str(self.tmp / "data.json"),
                                                "FAKE_GH_CALLS": str(self.calls)})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -161,9 +161,9 @@ class Tool(unittest.TestCase):
         self.assertEqual(r["close_milestone"], "gh api -X PATCH repos/owner/app/milestones/9 -f state=closed")
 
     def test_without_milestones_it_lists_what_closes_and_nothing_about_milestones(self):
-        self.toml.unlink()  # no .ratchet.toml: github.milestones is off by default
+        self.toml.unlink()  # no .proofmark.toml: github.milestones is off by default
         r = g.github_issues(pr=5, repo=self.repo)
-        self.assertEqual(r["config"], "no .ratchet.toml; using defaults")
+        self.assertEqual(r["config"], "no .proofmark.toml; using defaults")
         self.assertIn("off", r["milestones"])
         self.assertIsNone(r["milestone"])
         self.assertEqual(self.nums(r["will_close"]), [10, 13, 14])
@@ -216,7 +216,7 @@ class Tool(unittest.TestCase):
         self.assertFalse(list(Path(self.repo).glob("written*")))
         with self.assertRaises(ToolError):
             g.github_issues(branch="no-such-branch", base="main", repo=self.repo)
-        with mock.patch.dict(os.environ, {"RATCHET_GH_CLI": ""}), mock.patch.object(g.shutil, "which", return_value=None):
+        with mock.patch.dict(os.environ, {"PROOFMARK_GH_CLI": ""}), mock.patch.object(g.shutil, "which", return_value=None):
             with self.assertRaises(ToolError) as e:
                 g.github_issues(pr=5, repo=self.repo)
         self.assertIn("no gh", str(e.exception))

@@ -19,10 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from mcp import Client  # noqa: E402
 
-from ratchet_mcp import config as rc  # noqa: E402
-from ratchet_mcp import delegate as d  # noqa: E402
-from ratchet_mcp import tools as t  # noqa: E402
-from ratchet_mcp.server import (DEFAULT_PORT, DEV_PATH, MAIN_INSTRUCTIONS, MAIN_PATH, build_app,  # noqa: E402
+from proofmark_mcp import config as rc  # noqa: E402
+from proofmark_mcp import delegate as d  # noqa: E402
+from proofmark_mcp import tools as t  # noqa: E402
+from proofmark_mcp.server import (DEFAULT_PORT, DEV_PATH, MAIN_INSTRUCTIONS, MAIN_PATH, build_app,  # noqa: E402
                                 build_dev_server, build_main_server, transcripts_globs)
 
 DEV_ONLY = {"fixture_repo", "run_script", "plugin_check", "metrics_log", "server_info"}
@@ -45,10 +45,10 @@ NEEDS: nothing
 
 
 def configured(test: unittest.TestCase, scenario: str, toml: str | None) -> dict:
-    """A fresh fixture repository whose .ratchet.toml is replaced by `toml` (None: removed), deleted after the test."""
+    """A fresh fixture repository whose .proofmark.toml is replaced by `toml` (None: removed), deleted after the test."""
     f = t.fixture_repo(scenario)
     test.addCleanup(shutil.rmtree, f["path"], True)
-    p = Path(f["path"]) / ".ratchet.toml"
+    p = Path(f["path"]) / ".proofmark.toml"
     if toml is None:
         p.unlink()
     else:
@@ -69,14 +69,14 @@ class Fixtures(unittest.TestCase):
         for scenario in ("fix", "weakened", "unproved", "clean"):
             cls.fx[scenario] = t.fixture_repo(scenario)
         cls.logdir = tempfile.mkdtemp(prefix="metrics-log-")
-        os.environ["RATCHET_METRICS_LOG"] = os.path.join(cls.logdir, "log.jsonl")
+        os.environ["PROOFMARK_METRICS_LOG"] = os.path.join(cls.logdir, "log.jsonl")
 
     @classmethod
     def tearDownClass(cls):
         for f in cls.fx.values():
             shutil.rmtree(f["path"], ignore_errors=True)
         shutil.rmtree(cls.logdir, ignore_errors=True)
-        os.environ.pop("RATCHET_METRICS_LOG", None)
+        os.environ.pop("PROOFMARK_METRICS_LOG", None)
 
     def args(self, scenario):
         f = self.fx[scenario]
@@ -107,7 +107,7 @@ class ToolTests(Fixtures):
         self.assertIn("changed test file", r["reasons"]["tests/test_app.py"])
         self.assertEqual(r["unmapped"], [])
         self.assertEqual(r["command"], "python tests/test_app.py")  # the fixture's tests.run_one
-        self.assertNotIn("config", r)  # the fixture has a .ratchet.toml
+        self.assertNotIn("config", r)  # the fixture has a .proofmark.toml
         self.assertNotIn("long_check", r)
 
     def test_select_tests_docs_only(self):
@@ -194,8 +194,8 @@ class ToolTests(Fixtures):
         self.assertIn("no HEAD: line", missing["problems"])
 
     def in_repo(self, scenario="fix"):
-        """RATCHET_REPO names a fixture for the rest of the test: metrics records need a project."""
-        env = mock.patch.dict(os.environ, {"RATCHET_REPO": self.fx[scenario]["path"]})
+        """PROOFMARK_REPO names a fixture for the rest of the test: metrics records need a project."""
+        env = mock.patch.dict(os.environ, {"PROOFMARK_REPO": self.fx[scenario]["path"]})
         env.start()
         self.addCleanup(env.stop)
 
@@ -259,8 +259,8 @@ class ToolTests(Fixtures):
     def test_metrics_without_a_repository_never_guess_the_project(self):
         log = os.path.join(tempfile.mkdtemp(prefix="metrics-norepo-"), "log.jsonl")
         self.addCleanup(shutil.rmtree, os.path.dirname(log), True)
-        with mock.patch.dict(os.environ, {"RATCHET_METRICS_LOG": log}):
-            old = os.environ.pop("RATCHET_REPO", None)
+        with mock.patch.dict(os.environ, {"PROOFMARK_METRICS_LOG": log}):
+            old = os.environ.pop("PROOFMARK_REPO", None)
             try:
                 with self.assertRaises(t.ToolError) as cm:
                     t.metrics_round(change="42", round=1, gating=1, other=0)
@@ -275,11 +275,11 @@ class ToolTests(Fixtures):
                 self.assertIn("every project", t.metrics_next("42")["scope"])
             finally:
                 if old:
-                    os.environ["RATCHET_REPO"] = old
+                    os.environ["PROOFMARK_REPO"] = old
 
     def test_metrics_next_follows_the_projects_round_limits(self):
         f = configured(self, "fix", "[review]\nremove_surface_round = 2\ntell_owner_round = 3\nmax_rounds = 4\n")
-        log = mock.patch.dict(os.environ, {"RATCHET_METRICS_LOG": os.path.join(f["path"], "limits.jsonl")})
+        log = mock.patch.dict(os.environ, {"PROOFMARK_METRICS_LOG": os.path.join(f["path"], "limits.jsonl")})
         log.start()
         self.addCleanup(log.stop)
         t.metrics_round(change="lim", round=2, gating=1, other=0, repo=f["path"])
@@ -291,14 +291,14 @@ class ToolTests(Fixtures):
         t.metrics_round(change="lim", round=4, gating=1, other=0, repo=f["path"])
         self.assertTrue(any("max_rounds (4)" in x for x in t.metrics_next("lim", repo=f["path"])["next"]))
         # Without a repository the defaults apply (round 4: a remove-surface pass, not yet the owner), and it says so.
-        old = os.environ.pop("RATCHET_REPO", None)
+        old = os.environ.pop("PROOFMARK_REPO", None)
         try:
             r = t.metrics_next("lim")
             self.assertEqual(r["config"], "no repository given; using the default settings")
             self.assertTrue(any("remove-surface" in x for x in r["next"]), r["next"])
         finally:
             if old:
-                os.environ["RATCHET_REPO"] = old
+                os.environ["PROOFMARK_REPO"] = old
 
     def test_metrics_report_json(self):
         r = t.metrics_report(split="2026-01-15")
@@ -366,11 +366,11 @@ class ToolTests(Fixtures):
     def test_find_claude_cli_prefers_the_env_var(self):
         fake = Path(self.fx["fix"]["path"]) / "claude.exe"
         fake.write_text("", encoding="utf-8")
-        old = os.environ.get("RATCHET_CLAUDE_CLI")
+        old = os.environ.get("PROOFMARK_CLAUDE_CLI")
         try:
-            os.environ["RATCHET_CLAUDE_CLI"] = str(fake)
-            self.assertEqual(t.find_claude_cli(), (str(fake), "RATCHET_CLAUDE_CLI"))
-            os.environ["RATCHET_CLAUDE_CLI"] = str(fake) + ".missing"
+            os.environ["PROOFMARK_CLAUDE_CLI"] = str(fake)
+            self.assertEqual(t.find_claude_cli(), (str(fake), "PROOFMARK_CLAUDE_CLI"))
+            os.environ["PROOFMARK_CLAUDE_CLI"] = str(fake) + ".missing"
             cli, why = t.find_claude_cli()
             self.assertIsNone(cli)
             self.assertIn("isn't a file", why)
@@ -379,9 +379,9 @@ class ToolTests(Fixtures):
             self.assertTrue(any("didn't run" in x for x in r["problems"]))
         finally:
             if old is None:
-                os.environ.pop("RATCHET_CLAUDE_CLI", None)
+                os.environ.pop("PROOFMARK_CLAUDE_CLI", None)
             else:
-                os.environ["RATCHET_CLAUDE_CLI"] = old
+                os.environ["PROOFMARK_CLAUDE_CLI"] = old
             fake.unlink()
 
     def test_bundled_cli_newest_version_wins(self):
@@ -391,9 +391,9 @@ class ToolTests(Fixtures):
             d = appdata / "Claude-Data" / "claude_x" / "claude-code" / v / "abc"
             d.mkdir(parents=True)
             (d / "claude.exe").write_text("", encoding="utf-8")
-        saved = {k: os.environ.get(k) for k in ("RATCHET_CLAUDE_CLI", "LOCALAPPDATA", "PATH")}
+        saved = {k: os.environ.get(k) for k in ("PROOFMARK_CLAUDE_CLI", "LOCALAPPDATA", "PATH")}
         try:
-            os.environ.pop("RATCHET_CLAUDE_CLI", None)
+            os.environ.pop("PROOFMARK_CLAUDE_CLI", None)
             os.environ["PATH"] = ""
             os.environ["LOCALAPPDATA"] = str(appdata)
             cli, why = t.find_claude_cli()
@@ -413,13 +413,13 @@ class ToolTests(Fixtures):
         self.assertEqual(r["exit"], 0)
 
     def test_repo_is_required(self):
-        old = os.environ.pop("RATCHET_REPO", None)
+        old = os.environ.pop("PROOFMARK_REPO", None)
         try:
             with self.assertRaises(t.ToolError):
                 t.resolve_repo(None)
         finally:
             if old:
-                os.environ["RATCHET_REPO"] = old
+                os.environ["PROOFMARK_REPO"] = old
 
 
     def test_a_ref_that_looks_like_an_option_is_refused(self):
@@ -460,12 +460,12 @@ class ToolTests(Fixtures):
 
 
 class ConfigTests(unittest.TestCase):
-    """A project's .ratchet.toml changes what the tools do, and each call reads its own repository's file."""
+    """A project's .proofmark.toml changes what the tools do, and each call reads its own repository's file."""
 
     def test_project_config_reports_the_file_and_its_problems(self):
         f = configured(self, "fix", '[project]\nname = "shop"\n[tests]\nrun_on = "x"\n')
         s = t.project_config(f["path"])
-        self.assertEqual(s["source"], str(Path(f["path"]) / ".ratchet.toml"))
+        self.assertEqual(s["source"], str(Path(f["path"]) / ".proofmark.toml"))
         self.assertEqual(s["values"]["project"]["name"], "shop")
         self.assertTrue(any("tests.run_on" in p for p in s["problems"]), s["problems"])
         r = t.select_tests(**{k: f[k] for k in ("base", "head")}, repo=f["path"])
@@ -483,12 +483,12 @@ class ConfigTests(unittest.TestCase):
         cfg = rc.load(f["path"])
         self.assertTrue(t._is_code(cfg, "app/x.py"))
         self.assertTrue(t._is_test(cfg, "spec/x_spec.rb"))
-        # tests.files makes a test outside tests.dirs, so it isn't source code; .ratchet.toml is never code.
+        # tests.files makes a test outside tests.dirs, so it isn't source code; .proofmark.toml is never code.
         f = configured(self, "fix", "[tests]\nfiles = '^test/.*\\.test\\.js$'\n")
         cfg = rc.load(f["path"])
         self.assertFalse(t._is_code(cfg, "test/a.test.js"))
         self.assertTrue(t._is_code(cfg, "src/a.js"))
-        self.assertFalse(t._is_code(cfg, ".ratchet.toml"))
+        self.assertFalse(t._is_code(cfg, ".proofmark.toml"))
 
     def test_the_adopting_commit_is_settings_not_code(self):
         f = configured(self, "fix", None)
@@ -497,10 +497,10 @@ class ConfigTests(unittest.TestCase):
                                         cwd=repo, check=True, capture_output=True)
         git("add", "-A")
         git("commit", "-q", "-m", "drop the file")
-        (repo / ".ratchet.toml").write_text((Path(t.PLUGIN_ROOT) / "templates" / "ratchet.toml").read_text(
+        (repo / ".proofmark.toml").write_text((Path(t.PLUGIN_ROOT) / "templates" / "proofmark.toml").read_text(
             encoding="utf-8"), encoding="utf-8", newline="\n")
         git("add", "-A")
-        git("commit", "-q", "-m", "adopt ratchet")
+        git("commit", "-q", "-m", "adopt proofmark")
         s = t.self_check(base="HEAD~1", head="HEAD", repo=f["path"])
         self.assertEqual(s["applies"], {}, s["applies"])
         self.assertEqual(t.select_tests(base="HEAD~1", head="HEAD", repo=f["path"])["unmapped"], [])
@@ -601,7 +601,7 @@ parallel = 2
         self.assertEqual(run(go()), [("alpha-test tests/test_app.py", len(rc.DEFAULT_CLASSES), "alpha"),
                                      ("beta-test tests/test_app.py", 2, "beta")] * 2)
         # An edit is seen on the next call, without a restart.
-        p = Path(b["path"]) / ".ratchet.toml"
+        p = Path(b["path"]) / ".proofmark.toml"
         p.write_text('[tests]\nrun_one = "gamma {files}"\n', encoding="utf-8")
         os.utime(p, ns=(time.time_ns() + 10**9,) * 2)
         self.assertEqual(t.select_tests(b["base"], b["head"], repo=b["path"])["command"], "gamma tests/test_app.py")
@@ -613,11 +613,11 @@ parallel = 2
             for path in ("tools.py", "server.py", "github.py", "selfcheck.py", "__init__.py"):
                 with self.subTest(word=word, file=path):
                     self.assertNotIn(word, (Path(t.__file__).parent / path).read_text(encoding="utf-8"))
-        with mock.patch.dict(os.environ, {"RATCHET_TRANSCRIPTS": "", "CLAUDE_CONFIG_DIR": "/cfg"}):
+        with mock.patch.dict(os.environ, {"PROOFMARK_TRANSCRIPTS": "", "CLAUDE_CONFIG_DIR": "/cfg"}):
             globs = transcripts_globs("/work/shop")
             self.assertTrue(any(g.endswith("-work-shop") for g in globs), globs)
             self.assertTrue(all(g.startswith(os.path.join("/cfg", "projects")) for g in globs), globs)
-        with mock.patch.dict(os.environ, {"RATCHET_TRANSCRIPTS": os.pathsep.join(["/x/a*", "/x/b*"])}):
+        with mock.patch.dict(os.environ, {"PROOFMARK_TRANSCRIPTS": os.pathsep.join(["/x/a*", "/x/b*"])}):
             self.assertEqual(transcripts_globs(None), ["/x/a*", "/x/b*"])  # split as metrics splits it
             self.assertEqual(transcripts_globs("/work/shop"), ["/x/a*", "/x/b*"])
 
@@ -706,8 +706,8 @@ class RefGuard(unittest.TestCase):
     CHECKED_ELSEWHERE = {("delegate_start", "branch"): "_check_branch"}
 
     def test_refs_are_resolved_before_git_sees_them(self):
-        import ratchet_mcp
-        src = Path(ratchet_mcp.__file__).parent
+        import proofmark_mcp
+        src = Path(proofmark_mcp.__file__).parent
         seen = 0
         for py in sorted(src.glob("*.py")):
             tree = ast.parse(py.read_text(encoding="utf-8"))

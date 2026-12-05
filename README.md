@@ -1,13 +1,13 @@
-# ratchet
+# proofmark
 
-How coding agents work on any repository that adds a `.ratchet.toml`: taking an issue to a merged change with as few
+How coding agents work on any repository that adds a `.proofmark.toml`: taking an issue to a merged change with as few
 wasted tokens and review rounds as possible, without shipping the kinds of bugs the project's reviews have found
 before.
 
 It is a Claude Code plugin with skills and agents, plus an MCP server that any MCP-capable agent can use. A project
-adopts it by committing one settings file, `.ratchet.toml`, at its repository root. To get started, clone this
+adopts it by committing one settings file, `.proofmark.toml`, at its repository root. To get started, clone this
 repository, open it in your agent and say *"set this project up"*. See [Getting started](#getting-started) and
-[Adopting ratchet in a project](#adopting-ratchet-in-a-project).
+[Adopting proofmark in a project](#adopting-proofmark-in-a-project).
 
 ## How it fits together
 
@@ -15,7 +15,7 @@ There are five parts. The project's settings feed the skills and the tools; the 
 
 ```mermaid
 flowchart LR
-  C[".ratchet.toml<br/>the project's settings"] --> S
+  C[".proofmark.toml<br/>the project's settings"] --> S
   C --> T
   S["Skills<br/>how the work is done"] --> T["MCP server<br/>does the mechanical steps"]
   T --> M["Metrics<br/>does it pay?"]
@@ -25,7 +25,7 @@ flowchart LR
   R -->|"changes to skills, tools, settings"| S
 ```
 
-- **The project's settings** are its committed `.ratchet.toml`: its firm rules, test commands, which self-check
+- **The project's settings** are its committed `.proofmark.toml`: its firm rules, test commands, which self-check
   classes apply, review risks, and which optional features are on. Every value has a generic default, so a project
   with no file still works. An agent reads them first (the workflow skill's §0, the `project_config` tool).
 - **Skills** are instructions an agent loads when a task matches. The [workflow skill](skills/workflow/SKILL.md) is
@@ -35,14 +35,14 @@ flowchart LR
 - **The MCP server** does the steps that need no judgment, so an agent calls a tool instead of reading a passage and
   running a command. It says which model takes which job, can hand a brief or a review to the Antigravity CLI (`agy`)
   when the project turns that on, and checks the issues a pull request closes. It serves many projects at once:
-  every call reads the `.ratchet.toml` of the repository it names.
+  every call reads the `.proofmark.toml` of the repository it names.
 - **Metrics** read Claude Code's transcripts (its workflow agents' too), delegated jobs' results and a log of review
   rounds to show whether the workflow makes changes cheaper without letting more bugs through, per agent and per
   change.
 - **The post-mortem** runs after every task. It records what got in the agent's way in the suggestion box, which the
   owner reviews with an agent after a run of work.
 
-Nothing here changes the project repository's tracked files. `bootstrap.py init` writes a new `.ratchet.toml` for you
+Nothing here changes the project repository's tracked files. `bootstrap.py init` writes a new `.proofmark.toml` for you
 to edit and commit, and never overwrites one. The tools read the project's git history, and `revert_proof` works in a
 temporary worktree it removes afterwards. `delegate_start` adds a branch and a worktree for each job (see
 [Handing a brief to Antigravity](#handing-a-brief-to-antigravity)). Outside this repository's own folder, the tools
@@ -68,14 +68,14 @@ key or Gemini Code Assist.
 Setup needs Python 3.11 or later, git and `sh`. On Windows, Git for Windows provides `sh`. Setup creates `.venv`,
 installs the server and its dependencies from PyPI, starts the server in the background on http://127.0.0.1:8766,
 connects to it the way an agent would, and wires up each `--client`. It is safe to run again. It also says whether
-the project has a `.ratchet.toml`, and when it has none, suggests `bootstrap.py init`.
+the project has a `.proofmark.toml`, and when it has none, suggests `bootstrap.py init`.
 
 **Claude Code: also install the plugin.** Setup gives you the server. The skills and the testing agents reach Claude
 Code sessions in other folders, such as your project's checkout, only through the plugin:
 
 ```sh
-claude plugin marketplace add breisen/ratchet
-claude plugin install ratchet@ratchet
+claude plugin marketplace add breisen/proofmark
+claude plugin install proofmark@proofmark
 ```
 
 Fetching the marketplace needs read access to that GitHub repository (`gh auth login` or a git credential) while it
@@ -87,18 +87,18 @@ running.
 | | Claude Code, plugin installed | Claude Code in this folder, no plugin | Antigravity, Codex, Gemini CLI, Cursor, Copilot |
 |---|---|---|---|
 | MCP tools | Yes, over HTTP while the server runs | Yes, from this folder's `.mcp.json` | Yes. Copilot reads `.mcp.json` here. Setup writes the others' configs here and in the project checkout. |
-| Project settings | `project_config` tool, or `ratchet_config.py show` | The same | The same; the script is copied with the skills |
-| Workflow skill | Loaded when a task in a project that uses ratchet matches (`ratchet:workflow`) | Read as a file when the task calls for it | Copied to the checkout's `.agents/skills/ratchet`. Antigravity and Codex load it from there. Tell the others (below). |
-| Post-mortem after each task | Yes: the workflow skill and `CLAUDE.md` ask for it | Yes, from `CLAUDE.md` | Yes: the workflow skill asks for it. `ratchet-post-mortem` is copied beside it. In this folder, `AGENTS.md` asks too. |
+| Project settings | `project_config` tool, or `proofmark_config.py show` | The same | The same; the script is copied with the skills |
+| Workflow skill | Loaded when a task in a project that uses proofmark matches (`proofmark:workflow`) | Read as a file when the task calls for it | Copied to the checkout's `.agents/skills/proofmark`. Antigravity and Codex load it from there. Tell the others (below). |
+| Post-mortem after each task | Yes: the workflow skill and `CLAUDE.md` ask for it | Yes, from `CLAUDE.md` | Yes: the workflow skill asks for it. `proofmark-post-mortem` is copied beside it. In this folder, `AGENTS.md` asks too. |
 | MCP testing agents | Yes | No | No |
 | Token metrics | Yes, workflow agents included | Yes | No: `metrics` reads Claude Code transcripts only |
 
 Agents that don't load skills from `.agents/skills` (Gemini CLI, Cursor, Copilot) need telling, in your prompt or
-their own instructions: "for work in this repository, read `.agents/skills/ratchet/SKILL.md`".
+their own instructions: "for work in this repository, read `.agents/skills/proofmark/SKILL.md`".
 
 How setup copies the skills and writes the configs is under [Setup in detail](#setup-in-detail).
 
-## Adopting ratchet in a project
+## Adopting proofmark in a project
 
 1. **Set up the server for the project.** From this repository:
 
@@ -114,7 +114,7 @@ How setup copies the skills and writes the configs is under [Setup in detail](#s
    python bootstrap.py init --repo <path-to-your-project>
    ```
 
-   It copies [`templates/ratchet.toml`](templates/ratchet.toml) to `<project>/.ratchet.toml`. Every key in it is
+   It copies [`templates/proofmark.toml`](templates/proofmark.toml) to `<project>/.proofmark.toml`. Every key in it is
    commented out, shows its default and says in one line what it does. `init` never overwrites a file that is already
    there.
 
@@ -128,8 +128,8 @@ How setup copies the skills and writes the configs is under [Setup in detail](#s
 4. **Check it, then commit it.**
 
    ```sh
-   python <ratchet>/skills/workflow/scripts/ratchet_config.py check --repo <path-to-your-project>
-   python <ratchet>/skills/workflow/scripts/ratchet_config.py show --repo <path-to-your-project>   # every value and where it came from
+   python <proofmark>/skills/workflow/scripts/proofmark_config.py check --repo <path-to-your-project>
+   python <proofmark>/skills/workflow/scripts/proofmark_config.py show --repo <path-to-your-project>   # every value and where it came from
    ```
 
    `check` exits 1 when the file has problems: an unknown key (a typo, with the nearest real key suggested), a wrong
@@ -230,7 +230,7 @@ accounts = ["admin", "member"]
 With this file, `select_tests` maps `app/books.py` to `tests/unit/test_books*.py` and notes that a change under
 `app/templates/` needs the browser suite. The self-check adds the A11Y and DESIGN classes, because `ui.paths` is set.
 A closing check sends one reviewer to each area. The shared dev install's deploy command, if there is one, belongs
-to the machine, not the file: set `RATCHET_DEV_DEPLOY` where the agent runs.
+to the machine, not the file: set `PROOFMARK_DEV_DEPLOY` where the agent runs.
 
 ### A TypeScript example
 
@@ -264,8 +264,8 @@ guard_pattern = '^\s*(throw\b|if \(!|assert|return .*(40[134]))'
 `AGENTS.md` and `CLAUDE.md` are read only by agents opened in this folder. In a project checkout, Claude Code gets
 the skills from the plugin. Other agents get copies: when setup names a client other than `claude` and knows the
 checkout, it runs `python bootstrap.py skills`, which copies the workflow and post-mortem skills to
-`.agents/skills/ratchet` and `.agents/skills/ratchet-post-mortem` there. The workflow copy carries
-`scripts/ratchet_config.py`, so agents without the MCP server can still read the settings. The copies are untracked,
+`.agents/skills/proofmark` and `.agents/skills/proofmark-post-mortem` there. The workflow copy carries
+`scripts/proofmark_config.py`, so agents without the MCP server can still read the settings. The copies are untracked,
 listed in the checkout's `.git/info/exclude`, and marked with the version they came from, so `status` can say when
 they are stale. Run `skills` again after updating this repository, and never edit a copy: the next run replaces it.
 A folder of that name that bootstrap didn't write, or that git tracks, is left alone.
@@ -273,9 +273,9 @@ A folder of that name that bootstrap didn't write, or that git tracks, is left a
 ### Worktrees
 
 New git worktrees of the checkout start without the copies and configs, because both are untracked. They do have
-`.ratchet.toml`, because it is committed. Run `python bootstrap.py skills --all-worktrees` (or `--repo <worktree>`),
+`.proofmark.toml`, because it is committed. Run `python bootstrap.py skills --all-worktrees` (or `--repo <worktree>`),
 and copy the agent's config file into the worktree or put its entries in the agent's user-level config. Either way
-the config names the main checkout as `RATCHET_REPO`, so an agent in a worktree must pass `repo` on each tool call.
+the config names the main checkout as `PROOFMARK_REPO`, so an agent in a worktree must pass `repo` on each tool call.
 
 ### How each client connects
 
@@ -304,30 +304,30 @@ there too, since that is where an agent doing the project's work opens.
 | Command | Does |
 |---|---|
 | `python bootstrap.py setup [--client NAME ...] [--repo PATH] [--dev] [--port N]` | `check`, `install`, `start`, `verify`, then connects each client named. |
-| `python bootstrap.py check` | Checks Python 3.11+, git and `sh`, lists the agent CLIs on PATH, and says whether the project's `.ratchet.toml` is there and valid. |
+| `python bootstrap.py check` | Checks Python 3.11+, git and `sh`, lists the agent CLIs on PATH, and says whether the project's `.proofmark.toml` is there and valid. |
 | `python bootstrap.py install` | Creates `.venv` and installs the server into it. Run it again after updating this repository. |
-| `python bootstrap.py status` | Says whether the server is running and installed, which project checkout it uses, and the state of its `.ratchet.toml`. |
-| `python bootstrap.py start` / `stop` | Starts or stops the background HTTP server. Run `start` again after a reboot. The log is `.ratchet-mcp/server.log`. |
+| `python bootstrap.py status` | Says whether the server is running and installed, which project checkout it uses, and the state of its `.proofmark.toml`. |
+| `python bootstrap.py start` / `stop` | Starts or stops the background HTTP server. Run `start` again after a reboot. The log is `.proofmark-mcp/server.log`. |
 | `python bootstrap.py verify [--dev]` | Lists the tools over HTTP and stdio, as an agent sees them. |
 | `python bootstrap.py connect <client> [--dev]` | Does only the wiring, for another agent. |
 | `python bootstrap.py skills [--repo PATH] [--all-worktrees]` | Copies the portable skills into the checkout (or every worktree of it). |
-| `python bootstrap.py init [--repo PATH]` | Writes a commented `.ratchet.toml` from [`templates/ratchet.toml`](templates/ratchet.toml) into the checkout. Never over an existing one. |
+| `python bootstrap.py init [--repo PATH]` | Writes a commented `.proofmark.toml` from [`templates/proofmark.toml`](templates/proofmark.toml) into the checkout. Never over an existing one. |
 
-`--port N` on setup or `start` serves on another port than 8766. Set `RATCHET_MCP_PORT=N` where your agent runs too,
+`--port N` on setup or `start` serves on another port than 8766. Set `PROOFMARK_MCP_PORT=N` where your agent runs too,
 since `.mcp.json` reads it.
 
-Setup and `start` remember the checkout and port in `.ratchet-mcp/state.json`. Without `--repo`, a command uses
-`RATCHET_REPO`, then the checkout remembered. `status --repo PATH` reports on another checkout.
+Setup and `start` remember the checkout and port in `.proofmark-mcp/state.json`. Without `--repo`, a command uses
+`PROOFMARK_REPO`, then the checkout remembered. `status --repo PATH` reports on another checkout.
 
 ## The workflow
 
-The workflow is [`skills/workflow/SKILL.md`](skills/workflow/SKILL.md) (`ratchet:workflow` in Claude Code). The agent
-loads it for any fix, feature, batch of issues, review or closing check in a repository that uses ratchet, or a
+The workflow is [`skills/workflow/SKILL.md`](skills/workflow/SKILL.md) (`proofmark:workflow` in Claude Code). The agent
+loads it for any fix, feature, batch of issues, review or closing check in a repository that uses proofmark, or a
 brief for an agent doing one. The agent decides when to load it, so a session can miss it. Asking for it by name
-("use the ratchet workflow") settles that. The section numbers below are the skill's. Where the text names a key, the
-value comes from the project's `.ratchet.toml`.
+("use the proofmark workflow") settles that. The section numbers below are the skill's. Where the text names a key, the
+value comes from the project's `.proofmark.toml`.
 
-- **Settings (§0).** The agent reads the project's settings first, with `project_config` or `ratchet_config.py show`,
+- **Settings (§0).** The agent reads the project's settings first, with `project_config` or `proofmark_config.py show`,
   and reports any problems in the file to the owner. A feature the project hasn't turned on is left out.
 - **Sizing (§1).** A wording fix or one-file bug is done directly. A feature is cut into slices, each tested and
   committed before the next. Three or more independent issues go to parallel agents in worktrees, combined into
@@ -368,13 +368,13 @@ value comes from the project's `.ratchet.toml`.
 
 When the MCP server is connected, the skill tells the agent to use its tools for the steps above that need no
 judgment. Without the server, the same steps run through the scripts in `skills/workflow/scripts/`, from the project
-checkout (where `skills` has run, they are also in `.agents/skills/ratchet/scripts/`). The scripts read the same
-`.ratchet.toml`:
+checkout (where `skills` has run, they are also in `.agents/skills/proofmark/scripts/`). The scripts read the same
+`.proofmark.toml`:
 
 ```sh
-sh <ratchet>/skills/workflow/scripts/check-weakened origin/main HEAD
-sh <ratchet>/skills/workflow/scripts/review-package origin/main HEAD /tmp/review.md
-python3 <ratchet>/skills/workflow/scripts/ratchet_config.py get tests.run_one
+sh <proofmark>/skills/workflow/scripts/check-weakened origin/main HEAD
+sh <proofmark>/skills/workflow/scripts/review-package origin/main HEAD /tmp/review.md
+python3 <proofmark>/skills/workflow/scripts/proofmark_config.py get tests.run_one
 ```
 
 The skill tells agents to end each commit with the co-author trailer their session's instructions give, and to
@@ -395,7 +395,7 @@ process serves two streamable HTTP endpoints:
 ### Tools on /mcp
 
 - `project_config`: the project's settings as the tools read them: every value, the file it came from, which values
-  were worked out from git, which a `RATCHET_*` variable overrides, and any problems in the file.
+  were worked out from git, which a `PROOFMARK_*` variable overrides, and any problems in the file.
 - `review_package`: §6 step 1, with risk lines (named by `review.risks`) and deleted guards (`review.guard_pattern`).
 - `check_weakened`: §4. A hit with `weakened: <reason>` beside it is excused.
 - `select_tests`: §4. Which test files a diff touches, from `tests.map`, `tests.rules` and `tests.line_rules`, with
@@ -406,7 +406,7 @@ process serves two streamable HTTP endpoints:
 - `verify_report`: an agent's report against `git log` and `check-weakened`, its SELF-CHECK against the project's
   classes.
 - `metrics_round`: takes the findings and derives the counts, with who reviewed and which model found each one.
-  It needs the project (`repo` or `RATCHET_REPO`), whose name goes in the record, and refuses without one.
+  It needs the project (`repo` or `PROOFMARK_REPO`), whose name goes in the record, and refuses without one.
 - `metrics_escaped`: a bug that got past review. It needs the project too.
 - `metrics_report`: per agent and period, or `by="change"` for what each branch or pull request cost. It reports the
   current project's records unless `all_projects=true`, and splits at `metrics.adopted` unless given `split`.
@@ -428,27 +428,27 @@ process serves two streamable HTTP endpoints:
 All of /mcp, plus:
 
 - `fixture_repo`: a throwaway repository shaped like a small project (`src/app.py`, `tests/test_app.py`, a CI
-  workflow and a committed `.ratchet.toml`) with a base and head commit, in four scenarios: `fix`, `weakened`,
+  workflow and a committed `.proofmark.toml`) with a base and head commit, in four scenarios: `fix`, `weakened`,
   `unproved`, `clean`.
 - `run_script`: the scripts raw.
 - `plugin_check`: the checks under [Changing it](#changing-it).
 - `metrics_log`: the raw log.
-- `server_info`: the server's version, endpoints and tools, and the configuration it sees: `RATCHET_REPO` and its
-  `.ratchet.toml`, the metrics log, the transcripts it would read, and whether `sh`, `gh` and agy are there.
+- `server_info`: the server's version, endpoints and tools, and the configuration it sees: `PROOFMARK_REPO` and its
+  `.proofmark.toml`, the metrics log, the transcripts it would read, and whether `sh`, `gh` and agy are there.
 
 ### How it behaves
 
-- Every repository tool takes `repo`, the checkout or worktree to work in. Without it, the tool uses `RATCHET_REPO`.
-- Every call reads that repository's `.ratchet.toml`, cached until the file changes. One server serves many
+- Every repository tool takes `repo`, the checkout or worktree to work in. Without it, the tool uses `PROOFMARK_REPO`.
+- Every call reads that repository's `.proofmark.toml`, cached until the file changes. One server serves many
   projects, and an edit to the file counts from the next call. Without a file the defaults apply, and the result
   says so under `config`. Problems in the file come back under `config_problems`, and the tool still runs.
 - A wrong input comes back as a tool error with the reason, never a traceback. A git ref starting with `-` is
   refused before git sees it, since git would read it as an option; the shell scripts refuse one too.
 - `GET /health` answers when the server is up.
-- `python -m ratchet_mcp --stdio main` (or `dev`) serves one endpoint's tools over stdin and stdout instead, for
+- `python -m proofmark_mcp --stdio main` (or `dev`) serves one endpoint's tools over stdin and stdout instead, for
   clients that launch the server themselves.
 - The server binds to 127.0.0.1 by default, and the SDK refuses requests whose Host isn't local. With
-  `RATCHET_MCP_HOST` set to another address, any Host is accepted: put a reverse proxy in front.
+  `PROOFMARK_MCP_HOST` set to another address, any Host is accepted: put a reverse proxy in front.
 
 ### Handing a brief to Antigravity
 
@@ -476,7 +476,7 @@ checks that it changed nothing. `delegate_cancel` stops a job and keeps its bran
 
 Only one delegated job runs at a time on a machine: a second `delegate_start` is refused while one runs, because two
 agy processes at once can wipe its sign-in. The server can't see an agy you start yourself, so don't run one while a
-job runs. agy has to be installed and signed in where the server runs. Jobs are kept in `~/.cache/ratchet/delegate/`;
+job runs. agy has to be installed and signed in where the server runs. Jobs are kept in `~/.cache/proofmark/delegate/`;
 `delegate_status` with no job lists the ten most recent.
 
 ## The suggestion box
@@ -510,16 +510,16 @@ python3 skills/post-mortem/scripts/suggestion-box export --format md     # a tab
 
 There are two kinds of setting, kept apart:
 
-- **Project values** live in the project's `.ratchet.toml`, committed at its repository root, so every worktree and
+- **Project values** live in the project's `.proofmark.toml`, committed at its repository root, so every worktree and
   agent sees the same ones.
-- **Machine values** live in `RATCHET_*` environment variables, never in a committed file. Where both exist, the
+- **Machine values** live in `PROOFMARK_*` environment variables, never in a committed file. Where both exist, the
   variable wins.
 
-### .ratchet.toml
+### .proofmark.toml
 
-[`templates/ratchet.toml`](templates/ratchet.toml) lists every key with its default and a line on what it does;
+[`templates/proofmark.toml`](templates/proofmark.toml) lists every key with its default and a line on what it does;
 `bootstrap.py init` copies it into a project. The single source for keys, defaults and types is
-[`ratchet_config.py`](skills/workflow/scripts/ratchet_config.py). An unknown key or a wrong type is reported as a
+[`proofmark_config.py`](skills/workflow/scripts/proofmark_config.py). An unknown key or a wrong type is reported as a
 problem, never ignored. The tables:
 
 | Table | What it holds | Turns a feature on |
@@ -555,30 +555,30 @@ Regexes are best written as TOML literal strings (`'...'`), so a backslash is ju
 
 All are optional.
 
-- The skill's variables (`RATCHET_DEV_DEPLOY`, `RATCHET_DEV_URL`) go where your agent runs, for example under
+- The skill's variables (`PROOFMARK_DEV_DEPLOY`, `PROOFMARK_DEV_URL`) go where your agent runs, for example under
   `"env"` in `~/.claude/settings.json` for Claude Code.
 - The background HTTP server reads the rest from the shell that ran `python bootstrap.py start`. A variable set only
   in the agent's settings never reaches it. Restart the server after changing one.
 - A client that starts the server over stdio passes on its own environment, from the agent's config.
-- `RATCHET_MCP_PORT` belongs in both places, since `.mcp.json` reads it too.
+- `PROOFMARK_MCP_PORT` belongs in both places, since `.mcp.json` reads it too.
 
 | Variable | What it is | Default |
 |---|---|---|
-| `RATCHET_REPO` | The default project checkout: the one the MCP tools work in when a call names no `repo`. Setup's `--repo` sets it. | none |
-| `RATCHET_MCP_PORT`, `RATCHET_MCP_HOST` | Where the MCP server listens. `.mcp.json` reads the port too. | `8766`, `127.0.0.1` |
-| `RATCHET_DEV_DEPLOY` | The command that redeploys a shared dev install, if your project has one. The skill adds the branch name. Wins over `deploy.dev_command`. | `deploy.dev_command` |
-| `RATCHET_DEV_URL` | Where that dev install answers after a deploy. Wins over `deploy.dev_url`. | `deploy.dev_url` |
-| `RATCHET_METRICS_LOG` | Where `metrics` keeps logged review rounds and escaped bugs. Each record names its project, so several projects share one log. | `~/.claude/ratchet-metrics.jsonl` |
-| `RATCHET_TRANSCRIPTS` | Globs of the Claude Code project folders that hold the project's transcripts, separated by `:` (`;` on Windows). Wins over `metrics.transcripts`. | Claude Code's folders for the repository's path and its worktrees, under `$CLAUDE_CONFIG_DIR` or `~/.claude` |
-| `RATCHET_SUGGESTIONS_DB` | The suggestion box's SQLite database. | `~/.claude/ratchet-suggestions.db` |
-| `RATCHET_PYTHON` | The Python 3.11+ that `check-weakened` uses to read `.ratchet.toml`. | `python3`, else `python` |
-| `RATCHET_CLAUDE_CLI` | The Claude Code CLI `plugin_check` validates with. | `claude` on PATH, else the desktop app's newest bundled copy |
-| `RATCHET_AGY_CLI` | The Antigravity CLI `delegate_start` and `models` run. | `agy` on PATH, else `~/.local/bin/agy` |
-| `RATCHET_CLAUDE_MODELS` | The Claude Code models `models` may pick or offer, e.g. `opus,sonnet,haiku` to stop it even offering `fable`. | `fable,opus,sonnet,haiku` |
-| `RATCHET_CLAUDE_SHORT` | Set (e.g. `1`) while Claude usage is short: `models` puts Antigravity first for `implement` and `fix`. | unset |
-| `RATCHET_GH_CLI` | The GitHub CLI `github_issues` and `metrics report --github` run. | `gh` on PATH |
-| `RATCHET_DELEGATE_DIR` | Where delegated jobs keep their state and logs, and `models` its cache. `metrics report --by change` reads the jobs from here too. | `~/.cache/ratchet/delegate` |
-| `RATCHET_DELEGATE_WORKTREES` | Where delegated jobs' worktrees go. | `<checkout>-delegate/` beside the checkout |
+| `PROOFMARK_REPO` | The default project checkout: the one the MCP tools work in when a call names no `repo`. Setup's `--repo` sets it. | none |
+| `PROOFMARK_MCP_PORT`, `PROOFMARK_MCP_HOST` | Where the MCP server listens. `.mcp.json` reads the port too. | `8766`, `127.0.0.1` |
+| `PROOFMARK_DEV_DEPLOY` | The command that redeploys a shared dev install, if your project has one. The skill adds the branch name. Wins over `deploy.dev_command`. | `deploy.dev_command` |
+| `PROOFMARK_DEV_URL` | Where that dev install answers after a deploy. Wins over `deploy.dev_url`. | `deploy.dev_url` |
+| `PROOFMARK_METRICS_LOG` | Where `metrics` keeps logged review rounds and escaped bugs. Each record names its project, so several projects share one log. | `~/.claude/proofmark-metrics.jsonl` |
+| `PROOFMARK_TRANSCRIPTS` | Globs of the Claude Code project folders that hold the project's transcripts, separated by `:` (`;` on Windows). Wins over `metrics.transcripts`. | Claude Code's folders for the repository's path and its worktrees, under `$CLAUDE_CONFIG_DIR` or `~/.claude` |
+| `PROOFMARK_SUGGESTIONS_DB` | The suggestion box's SQLite database. | `~/.claude/proofmark-suggestions.db` |
+| `PROOFMARK_PYTHON` | The Python 3.11+ that `check-weakened` uses to read `.proofmark.toml`. | `python3`, else `python` |
+| `PROOFMARK_CLAUDE_CLI` | The Claude Code CLI `plugin_check` validates with. | `claude` on PATH, else the desktop app's newest bundled copy |
+| `PROOFMARK_AGY_CLI` | The Antigravity CLI `delegate_start` and `models` run. | `agy` on PATH, else `~/.local/bin/agy` |
+| `PROOFMARK_CLAUDE_MODELS` | The Claude Code models `models` may pick or offer, e.g. `opus,sonnet,haiku` to stop it even offering `fable`. | `fable,opus,sonnet,haiku` |
+| `PROOFMARK_CLAUDE_SHORT` | Set (e.g. `1`) while Claude usage is short: `models` puts Antigravity first for `implement` and `fix`. | unset |
+| `PROOFMARK_GH_CLI` | The GitHub CLI `github_issues` and `metrics report --github` run. | `gh` on PATH |
+| `PROOFMARK_DELEGATE_DIR` | Where delegated jobs keep their state and logs, and `models` its cache. `metrics report --by change` reads the jobs from here too. | `~/.cache/proofmark/delegate` |
+| `PROOFMARK_DELEGATE_WORKTREES` | Where delegated jobs' worktrees go. | `<checkout>-delegate/` beside the checkout |
 
 ## Outcomes, and how they're measured
 
@@ -597,7 +597,7 @@ workflow that misses more bugs has failed, whatever its other numbers say.
 
 The targets are proposals to test, not facts. The defaults are above; a project changes them under
 `[metrics.targets]`, and the report marks each number against them. Take the baseline from the project's own history:
-set `metrics.adopted` to the day the project starts using ratchet, and reports compare before and after it. After a
+set `metrics.adopted` to the day the project starts using proofmark, and reports compare before and after it. After a
 milestone, or about ten changes, compare the numbers. Keep the steps that paid off and remove the ones that didn't.
 
 ```sh
@@ -639,11 +639,11 @@ Full long-check runs are counted only when the project sets `long_check.command`
 
 | Part | Files |
 |---|---|
-| Settings | [`skills/workflow/scripts/ratchet_config.py`](skills/workflow/scripts/ratchet_config.py), the keys, defaults, types and checks, and a CLI (`show`, `get`, `check`); standard library only. [`ratchet_mcp/config.py`](ratchet_mcp/config.py) loads that same file into the server. [`templates/ratchet.toml`](templates/ratchet.toml), every key commented out with its default. |
+| Settings | [`skills/workflow/scripts/proofmark_config.py`](skills/workflow/scripts/proofmark_config.py), the keys, defaults, types and checks, and a CLI (`show`, `get`, `check`); standard library only. [`proofmark_mcp/config.py`](proofmark_mcp/config.py) loads that same file into the server. [`templates/proofmark.toml`](templates/proofmark.toml), every key commented out with its default. |
 | Workflow | [`skills/workflow/SKILL.md`](skills/workflow/SKILL.md), the whole workflow. Its references: [`lean-brief.md`](skills/workflow/lean-brief.md), a one-page brief for a parallel agent with the report it returns. [`review-round.md`](skills/workflow/review-round.md), the reviewer and verifier prompts and the findings table. [`design-review.md`](skills/workflow/design-review.md), for changes under `ui.paths`. [`models.json`](skills/workflow/models.json), which model takes which role. |
 | Workflow scripts | [`review-package`](skills/workflow/scripts/review-package) `BASE HEAD [OUT]` writes the review file and exits 2 on a range that can't be what was meant. [`check-weakened`](skills/workflow/scripts/check-weakened) `BASE [HEAD]` lists what can turn a check green without fixing anything and exits 1 when it lists anything. Both are POSIX shell. [`metrics`](skills/workflow/scripts/metrics) `report` (per agent and period, or `--by change`), `round`, `escaped` is Python 3 with the standard library. |
-| MCP server | [`ratchet_mcp/tools.py`](ratchet_mcp/tools.py) holds the tools as plain functions. [`server.py`](ratchet_mcp/server.py) serves them. [`selfcheck.py`](ratchet_mcp/selfcheck.py) connects as an agent would. [`delegate.py`](ratchet_mcp/delegate.py) and [`delegate_runner.py`](ratchet_mcp/delegate_runner.py) hand briefs to the Antigravity CLI. [`models.py`](ratchet_mcp/models.py) picks a model for a role. [`github.py`](ratchet_mcp/github.py) reads issues and milestones. [`pyproject.toml`](pyproject.toml) declares the package. [`.mcp.json`](.mcp.json) tells Claude Code and Copilot where `/mcp` is. |
-| Setup | [`bootstrap.py`](bootstrap.py), standard library only. [`AGENTS.md`](AGENTS.md), what any agent reads on opening this folder. [`CLAUDE.md`](CLAUDE.md) imports it and adds the post-mortem rule; [`GEMINI.md`](GEMINI.md) imports it for Gemini CLI. `bootstrap.py skills` copies the skills into the checkout for other agents; `bootstrap.py init` writes a project's `.ratchet.toml`. |
+| MCP server | [`proofmark_mcp/tools.py`](proofmark_mcp/tools.py) holds the tools as plain functions. [`server.py`](proofmark_mcp/server.py) serves them. [`selfcheck.py`](proofmark_mcp/selfcheck.py) connects as an agent would. [`delegate.py`](proofmark_mcp/delegate.py) and [`delegate_runner.py`](proofmark_mcp/delegate_runner.py) hand briefs to the Antigravity CLI. [`models.py`](proofmark_mcp/models.py) picks a model for a role. [`github.py`](proofmark_mcp/github.py) reads issues and milestones. [`pyproject.toml`](pyproject.toml) declares the package. [`.mcp.json`](.mcp.json) tells Claude Code and Copilot where `/mcp` is. |
+| Setup | [`bootstrap.py`](bootstrap.py), standard library only. [`AGENTS.md`](AGENTS.md), what any agent reads on opening this folder. [`CLAUDE.md`](CLAUDE.md) imports it and adds the post-mortem rule; [`GEMINI.md`](GEMINI.md) imports it for Gemini CLI. `bootstrap.py skills` copies the skills into the checkout for other agents; `bootstrap.py init` writes a project's `.proofmark.toml`. |
 | MCP testing | [`skills/mcp-test/SKILL.md`](skills/mcp-test/SKILL.md) and the three `mcp-*` agents in [`agents/`](agents/). |
 | App testing | [`skills/app-test/SKILL.md`](skills/app-test/SKILL.md) and [`agents/app-user-tester.md`](agents/app-user-tester.md). |
 | Post-mortem | [`skills/post-mortem/SKILL.md`](skills/post-mortem/SKILL.md) and [`scripts/suggestion-box`](skills/post-mortem/scripts/suggestion-box), Python 3 with the standard library and SQLite. |
@@ -656,7 +656,7 @@ Full long-check runs are counted only when the project sets `long_check.command`
 2. Run the tests, then the `plugin_check` tool on `/mcp/dev`. It checks the versions agree and are past origin/main's
    (as of the last fetch) when the tree differs from it, the skill and agent files have their frontmatter, links to
    files and to headings (`#section`) resolve, the shell scripts parse, the Python compiles, every file is LF, and
-   `.mcp.json` parses. Then it runs `claude plugin validate` with `RATCHET_CLAUDE_CLI`, else the `claude` on PATH,
+   `.mcp.json` parses. Then it runs `claude plugin validate` with `PROOFMARK_CLAUDE_CLI`, else the `claude` on PATH,
    else the newest copy the Claude desktop app bundles. A failed validation, or a warning not on its list of expected
    ones, is a problem. Findings that only matter for the public plugin directory are listed, not counted. If it finds
    no CLI it says so, and you run `claude plugin validate .` by hand.
@@ -667,20 +667,20 @@ Full long-check runs are counted only when the project sets `long_check.command`
    # on Windows: .venv/Scripts/python
    ```
 
-3. A new setting goes in `DEFAULTS` and `SCHEMA` in `ratchet_config.py` and in `templates/ratchet.toml`, with its
-   default and a line on what it does. A value that belongs to one machine is a `RATCHET_*` variable instead, listed
+3. A new setting goes in `DEFAULTS` and `SCHEMA` in `proofmark_config.py` and in `templates/proofmark.toml`, with its
+   default and a line on what it does. A value that belongs to one machine is a `PROOFMARK_*` variable instead, listed
    under [Configuration](#configuration). Nothing project-specific goes in this repository.
 4. Reread [How it fits together](#how-it-fits-together) and [What each agent gets](#what-each-agent-gets), and fix
    any claim the change made false. Adding a section isn't enough: no check can catch a sentence that stopped
    being true.
-5. Commit and push. Wherever the plugin is installed, run `claude plugin marketplace update ratchet` and
-   `claude plugin update ratchet@ratchet`, then restart. Where the server runs, run
+5. Commit and push. Wherever the plugin is installed, run `claude plugin marketplace update proofmark` and
+   `claude plugin update proofmark@proofmark`, then restart. Where the server runs, run
    `python bootstrap.py install`, then `stop` and `start`. Where other agents work in a checkout, run
    `python bootstrap.py skills` again.
 
 ## Testing the MCP server
 
-The skill `ratchet:mcp-test` runs three agents, in order, over this MCP server (or another one under
+The skill `proofmark:mcp-test` runs three agents, in order, over this MCP server (or another one under
 development). Each hands its report to the next, and nothing is fixed until the third report is in.
 
 | Agent | Sees | Asks |
@@ -695,7 +695,7 @@ http://127.0.0.1:8766/mcp and /mcp/dev".
 
 ## Testing the app
 
-The skill `ratchet:app-test` runs one agent, `app-user-tester`, on the project's running app. It is off until the
+The skill `proofmark:app-test` runs one agent, `app-user-tester`, on the project's running app. It is off until the
 project sets `app_test.start`. Use it before a release, or at a closing check whose milestone changed pages people
 use, beside the area reviewers. It uses a throwaway instance of the commit, started with `app_test.start` and filled
 with fictional data by `app_test.seed`, never a shared, dev or production install, and it never reads the source

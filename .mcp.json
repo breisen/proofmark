@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "ratchet": {
+    "proofmark": {
       "type": "http",
-      "url": "http://127.0.0.1:${RATCHET_MCP_PORT:-8766}/mcp"
+      "url": "http://127.0.0.1:${PROOFMARK_MCP_PORT:-8766}/mcp"
     }
   }
 }

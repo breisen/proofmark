@@ -1,17 +1,17 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
-  "name": "ratchet",
-  "description": "ratchet: an issue-to-merge agent workflow for any repository.",
+  "name": "proofmark",
+  "description": "proofmark: an issue-to-merge agent workflow for any repository.",
   "owner": {
     "name": "breisen",
     "url": "https://github.com/breisen"
   },
   "plugins": [
     {
-      "name": "ratchet",
-      "version": "0.1.0",
+      "name": "proofmark",
+      "version": "0.2.0",
       "source": "./",
-      "description": "How work goes from issue to merge, in any repository that commits a .ratchet.toml."
+      "description": "How work goes from issue to merge, in any repository that commits a .proofmark.toml."
     }
   ]
 }

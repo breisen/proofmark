@@ -1,7 +1,7 @@
 """Run one delegated agy job, detached from the MCP server that started it, and record how it ended.
 
-  python -m ratchet_mcp.delegate_runner --spawn <job folder>   start the runner detached, write runner.pid, exit
-  python -m ratchet_mcp.delegate_runner <job folder>           the runner itself
+  python -m proofmark_mcp.delegate_runner --spawn <job folder>   start the runner detached, write runner.pid, exit
+  python -m proofmark_mcp.delegate_runner <job folder>           the runner itself
 
 delegate_start uses --spawn, so the runner's parent has exited by the time the server returns: killing the server's
 process tree doesn't reach it. The runner reads job.json (argv, worktree, timeout_seconds), runs agy in the worktree
@@ -73,7 +73,7 @@ def run(d: Path) -> dict:
 def spawn(d: Path) -> None:
     """Start the runner detached and record it in runner.pid; this process then exits, orphaning it."""
     with open(d / "runner.log", "ab") as log:
-        proc = spawn_detached([sys.executable, "-m", "ratchet_mcp.delegate_runner", str(d)], cwd=str(PLUGIN_ROOT),
+        proc = spawn_detached([sys.executable, "-m", "proofmark_mcp.delegate_runner", str(d)], cwd=str(PLUGIN_ROOT),
                               stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     write_json(d / "runner.pid", ident(proc.pid))  # read before exiting, while the runner can't have been reaped
 
@@ -84,7 +84,7 @@ def main(argv: list[str] | None = None) -> None:
         spawn(Path(args[1]))
         return
     if len(args) != 1:
-        sys.exit("usage: python -m ratchet_mcp.delegate_runner [--spawn] <job folder>")
+        sys.exit("usage: python -m proofmark_mcp.delegate_runner [--spawn] <job folder>")
     d = Path(args[0])
     result: dict = {"exit": None, "timed_out": False, "agy": None, "error": "the runner stopped early"}
     try:

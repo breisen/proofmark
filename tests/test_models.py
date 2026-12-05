@@ -17,16 +17,16 @@ sys.path.insert(0, str(ROOT))
 
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
-from ratchet_mcp import config as rc  # noqa: E402
-from ratchet_mcp import delegate as d  # noqa: E402
-from ratchet_mcp import models as m  # noqa: E402
+from proofmark_mcp import config as rc  # noqa: E402
+from proofmark_mcp import delegate as d  # noqa: E402
+from proofmark_mcp import models as m  # noqa: E402
 
 
 def project(path, toml):
-    """A git repository at path whose .ratchet.toml says toml."""
+    """A git repository at path whose .proofmark.toml says toml."""
     path.mkdir(parents=True)
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=path, check=True, capture_output=True)
-    (path / ".ratchet.toml").write_text(toml, encoding="utf-8", newline="\n")
+    (path / ".proofmark.toml").write_text(toml, encoding="utf-8", newline="\n")
     rc.clear_cache()
     return path
 
@@ -128,7 +128,7 @@ class Picking(unittest.TestCase):
         self.assertEqual(p["claude"], {"model": "opus", "effort": "high"})
         p = m.pick(self.entry("closing-verifier"), ["sonnet", "haiku"], self.AG)
         self.assertEqual(p["claude"], {"model": "sonnet", "effort": "high"})
-        self.assertIn("claude opus: not in RATCHET_CLAUDE_MODELS", p["passed_over"])
+        self.assertIn("claude opus: not in PROOFMARK_CLAUDE_MODELS", p["passed_over"])
 
     def test_fable_is_offered_never_picked(self):
         for r in m.load_roles()["roles"]:
@@ -139,7 +139,7 @@ class Picking(unittest.TestCase):
         self.assertEqual(p["ask_first"]["model"], "fable")
         self.assertIn("owner approves", p["ask_first"]["note"])
         p = m.pick(self.entry("closing-check"), ["opus", "sonnet"], self.AG)
-        self.assertNotIn("ask_first", p)  # left out by RATCHET_CLAUDE_MODELS: not offered either
+        self.assertNotIn("ask_first", p)  # left out by PROOFMARK_CLAUDE_MODELS: not offered either
         self.assertNotIn("ask_first", m.pick(self.entry("pr-review"), list(m.CLAUDE_ALIASES), self.AG))
 
     def test_ask_first_follows_the_project(self):
@@ -196,7 +196,7 @@ class Picking(unittest.TestCase):
         self.assertNotIn("prefer", p)
         self.assertTrue(any("no Antigravity model is free" in n for n in p["notes"]))
         for v, want in (("1", True), ("yes", True), ("", False), ("0", False), ("false", False)):
-            with mock.patch.dict(os.environ, {"RATCHET_CLAUDE_SHORT": v}):
+            with mock.patch.dict(os.environ, {"PROOFMARK_CLAUDE_SHORT": v}):
                 self.assertEqual(m.claude_short(), want, v)
 
     def test_the_first_listed_antigravity_model_with_quota_is_picked(self):
@@ -233,12 +233,12 @@ class Picking(unittest.TestCase):
         self.assertEqual(p["passed_over"], [])  # it never wanted Antigravity
 
     def test_claude_models_from_the_environment(self):
-        with mock.patch.dict(os.environ, {"RATCHET_CLAUDE_MODELS": "Opus, sonnet"}):
+        with mock.patch.dict(os.environ, {"PROOFMARK_CLAUDE_MODELS": "Opus, sonnet"}):
             self.assertEqual(m.claude_models(), ["opus", "sonnet"])
-        with mock.patch.dict(os.environ, {"RATCHET_CLAUDE_MODELS": "opus,gpt"}):
+        with mock.patch.dict(os.environ, {"PROOFMARK_CLAUDE_MODELS": "opus,gpt"}):
             with self.assertRaises(ToolError):
                 m.claude_models()
-        with mock.patch.dict(os.environ, {"RATCHET_CLAUDE_MODELS": ""}):
+        with mock.patch.dict(os.environ, {"PROOFMARK_CLAUDE_MODELS": ""}):
             self.assertEqual(m.claude_models(), list(m.CLAUDE_ALIASES))
 
 
@@ -255,10 +255,10 @@ class Tool(unittest.TestCase):
         self.calls = self.tmp / "calls.txt"
         # Antigravity is asked only for a project that turns delegation on.
         self.repo = project(self.tmp / "repo", "[delegate]\nenabled = true\n")
-        env = {"RATCHET_DELEGATE_DIR": str(self.tmp / "jobs"), "RATCHET_AGY_CLI": str(fake),
+        env = {"PROOFMARK_DELEGATE_DIR": str(self.tmp / "jobs"), "PROOFMARK_AGY_CLI": str(fake),
                "FAKE_MODELS": str(self.tmp / "models.txt"), "FAKE_USAGE": str(self.tmp / "usage.txt"),
-               "FAKE_CALLS": str(self.calls), "FAKE_EXIT": "0", "RATCHET_CLAUDE_MODELS": "",
-               "RATCHET_REPO": str(self.repo)}
+               "FAKE_CALLS": str(self.calls), "FAKE_EXIT": "0", "PROOFMARK_CLAUDE_MODELS": "",
+               "PROOFMARK_REPO": str(self.repo)}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -375,7 +375,7 @@ class Tool(unittest.TestCase):
         d.release_lock(root, "20260101-000000-abcdef")
 
     def test_no_agy(self):
-        with mock.patch.dict(os.environ, {"RATCHET_AGY_CLI": ""}), \
+        with mock.patch.dict(os.environ, {"PROOFMARK_AGY_CLI": ""}), \
                 mock.patch.object(d.shutil, "which", return_value=None), \
                 mock.patch.object(Path, "home", return_value=self.tmp):
             r = m.models(role="lead")
@@ -384,7 +384,7 @@ class Tool(unittest.TestCase):
         self.assertEqual(r["roles"][0]["claude"], {"model": "opus", "effort": "medium"})
 
     def test_risk_size_and_escalate_through_the_tool(self):
-        with mock.patch.dict(os.environ, {"RATCHET_AGY_CLI": "", "RATCHET_CLAUDE_SHORT": ""}), \
+        with mock.patch.dict(os.environ, {"PROOFMARK_AGY_CLI": "", "PROOFMARK_CLAUDE_SHORT": ""}), \
                 mock.patch.object(d.shutil, "which", return_value=None), \
                 mock.patch.object(Path, "home", return_value=self.tmp):
             r = m.models(role="pr-review", risk=True, size="small")["roles"][0]
@@ -405,7 +405,7 @@ class Tool(unittest.TestCase):
     def test_without_delegation_agy_is_not_asked(self):
         off = project(self.tmp / "off", '[project]\nname = "off"\n')
         for kw in ({"repo": str(off)}, {}):
-            env = {} if kw else {"RATCHET_REPO": ""}  # no project at all: the defaults, so delegation is off too
+            env = {} if kw else {"PROOFMARK_REPO": ""}  # no project at all: the defaults, so delegation is off too
             with mock.patch.dict(os.environ, env):
                 r = m.models(role="second-opinion", **kw)
             self.assertFalse(r["antigravity"]["available"])

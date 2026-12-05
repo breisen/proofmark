@@ -1,12 +1,12 @@
 """Hand a lean brief to the Antigravity CLI (`agy`, Gemini) working in its own git worktree, and check what comes back.
 
-Delegation is optional and off by default: a project turns it on with `[delegate] enabled = true` in its .ratchet.toml,
+Delegation is optional and off by default: a project turns it on with `[delegate] enabled = true` in its .proofmark.toml,
 read from the job's repository on each call. The tools stay registered either way (one server serves many projects);
 delegate_start refuses for a project that hasn't turned it on.
 
 A delegated task can run for an hour, longer than a tool call should block, so it is start and poll: delegate_start
 launches a detached runner (delegate_runner.py) that outlives this server, delegate_status reads the job's files, and
-delegate_cancel stops it. A job lives on disk in $RATCHET_DELEGATE_DIR (default ~/.cache/ratchet/delegate),
+delegate_cancel stops it. A job lives on disk in $PROOFMARK_DELEGATE_DIR (default ~/.cache/proofmark/delegate),
 one folder per job: job.json, prompt.md, runner.pid, agy.pid, stdout.txt, stderr.txt, runner.log, and result.json
 (plus response.md, agy's reply) or cancelled.json when it ends.
 
@@ -61,12 +61,12 @@ REPORT_START = re.compile(r"^\s*(?:#+\s*)?(?:REPORT\b|STATUS:)")
 # ------------------------------------------------------------------------------------------------------- paths
 
 def jobs_dir() -> Path:
-    return Path(os.path.expanduser(os.environ.get("RATCHET_DELEGATE_DIR", "~/.cache/ratchet/delegate")))
+    return Path(os.path.expanduser(os.environ.get("PROOFMARK_DELEGATE_DIR", "~/.cache/proofmark/delegate")))
 
 
 def worktrees_root(repo: Path) -> Path:
-    """Where delegated worktrees go: $RATCHET_DELEGATE_WORKTREES, else `<repo name>-delegate` next to the repo."""
-    env = os.environ.get("RATCHET_DELEGATE_WORKTREES")
+    """Where delegated worktrees go: $PROOFMARK_DELEGATE_WORKTREES, else `<repo name>-delegate` next to the repo."""
+    env = os.environ.get("PROOFMARK_DELEGATE_WORKTREES")
     return Path(os.path.expanduser(env)) if env else repo.parent / f"{repo.name}-delegate"
 
 
@@ -76,13 +76,13 @@ def worktree_dir(repo: Path, branch: str) -> Path:
 
 
 def find_agy() -> list[str]:
-    """The command that runs agy: $RATCHET_AGY_CLI, else `agy` on PATH, else ~/.local/bin/agy. A .py file is run with
+    """The command that runs agy: $PROOFMARK_AGY_CLI, else `agy` on PATH, else ~/.local/bin/agy. A .py file is run with
     this Python (tests use a fake)."""
-    env = os.environ.get("RATCHET_AGY_CLI")
+    env = os.environ.get("PROOFMARK_AGY_CLI")
     if env:
         p = Path(os.path.expanduser(env))
         if not p.is_file():
-            raise ToolError(f"RATCHET_AGY_CLI is set but {env} isn't a file")
+            raise ToolError(f"PROOFMARK_AGY_CLI is set but {env} isn't a file")
         cand: str | None = str(p)
     else:
         cand = shutil.which("agy")
@@ -90,17 +90,17 @@ def find_agy() -> list[str]:
             local = Path.home() / ".local" / "bin"
             cand = next((str(local / n) for n in ("agy", "agy.exe") if (local / n).is_file()), None)
     if not cand:
-        raise ToolError("no agy (Antigravity CLI): not on PATH or in ~/.local/bin. Install it, or set RATCHET_AGY_CLI")
+        raise ToolError("no agy (Antigravity CLI): not on PATH or in ~/.local/bin. Install it, or set PROOFMARK_AGY_CLI")
     return [sys.executable, cand] if cand.endswith(".py") else [cand]
 
 
 def _bootstrap():
     """bootstrap.py at the plugin root, imported as a module for its skill installer and git helpers."""
-    mod = sys.modules.get("ratchet_bootstrap")
+    mod = sys.modules.get("proofmark_bootstrap")
     if mod is None:
-        spec = importlib.util.spec_from_file_location("ratchet_bootstrap", PLUGIN_ROOT / "bootstrap.py")
+        spec = importlib.util.spec_from_file_location("proofmark_bootstrap", PLUGIN_ROOT / "bootstrap.py")
         mod = importlib.util.module_from_spec(spec)
-        sys.modules["ratchet_bootstrap"] = mod
+        sys.modules["proofmark_bootstrap"] = mod
         spec.loader.exec_module(mod)
     return mod
 
@@ -399,7 +399,7 @@ def _prepare_worktree(wt: Path) -> list[str]:
     warnings = [f"skills: {line}" for line in bs.install_skills(wt) if not line.startswith("ok")]
     try:
         if bs.tracked(wt, MCP_CONFIG):
-            return warnings + [f"git tracks {MCP_CONFIG}, so it wasn't written: agy has no ratchet tools"]
+            return warnings + [f"git tracks {MCP_CONFIG}, so it wasn't written: agy has no proofmark tools"]
         if not bs.ignored(wt, MCP_CONFIG):
             gi = wt / AGENTS_IGNORE
             if gi.exists():  # the project's own .agents/.gitignore: not ours to change
@@ -415,8 +415,8 @@ def _prepare_worktree(wt: Path) -> list[str]:
     path = wt / MCP_CONFIG
     data = read_json(path) or {}
     servers = data.setdefault("mcpServers", {})
-    servers["ratchet"] = {"command": sys.executable, "args": ["-m", "ratchet_mcp", "--stdio", "main"],
-                                    "cwd": str(PLUGIN_ROOT), "env": {"RATCHET_REPO": str(wt)}}
+    servers["proofmark"] = {"command": sys.executable, "args": ["-m", "proofmark_mcp", "--stdio", "main"],
+                                    "cwd": str(PLUGIN_ROOT), "env": {"PROOFMARK_REPO": str(wt)}}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
     return warnings
@@ -430,7 +430,7 @@ FOOTER = """
 DELEGATION (added by the lead's delegate_start)
 WORKTREE: {wt}   BRANCH: {branch}   BASE: {base}
 You work alone in this worktree; nobody can answer questions, so decide and note it under DEVIATIONS or NEEDS.
-The ratchet skill and MCP tools are set up in this worktree's .agents folder.
+The proofmark skill and MCP tools are set up in this worktree's .agents folder.
 Commit all your work on this branch; leave nothing uncommitted. Don't push, open pull requests, or start other agents.
 End your reply with the REPORT block exactly as the brief specifies, in plain text, with nothing after it; HEAD is the
 branch's last commit. The lead checks it against git.
@@ -451,7 +451,7 @@ def _launch_runner(d: Path) -> dict:
     """Start the runner through a short-lived middle process (delegate_runner --spawn), so the runner is nobody's
     child: a client that kills this server's process tree doesn't reach it. Returns the runner's {"pid", "started"}."""
     with open(d / "runner.log", "ab") as log:
-        mid = spawn_detached([sys.executable, "-m", "ratchet_mcp.delegate_runner", "--spawn", str(d)],
+        mid = spawn_detached([sys.executable, "-m", "proofmark_mcp.delegate_runner", "--spawn", str(d)],
                              cwd=str(PLUGIN_ROOT), stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     try:
         code = mid.wait(timeout=60)
@@ -470,13 +470,13 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
     """Start agy (Antigravity CLI) on a brief in a new git worktree on a new branch from base, and return at once;
     poll delegate_status for the result. kind "change" (a lean brief: agy commits its work and ends with a REPORT) or
     "review" (a review-round prompt: base is the commit under review, agy changes nothing and ends with its findings;
-    use it for the second-opinion role). The worktree gets the ratchet skills and MCP tools. agy runs
+    use it for the second-opinion role). The worktree gets the proofmark skills and MCP tools. agy runs
     headless with --dangerously-skip-permissions, so it acts without asking. One job at a time per machine: refuses
     while another runs. branch must be a new short branch name that no tag or other ref uses. model is an agy model
     id (the models tool picks one for a role); effort is low, medium, high, xhigh or max. read_paths are files or
     folders outside the worktree agy may read, such as a review package (their folders are added to its workspace).
     The job is killed after timeout_minutes (default: the project's delegate.timeout_minutes). Refuses unless the
-    project's .ratchet.toml sets delegate.enabled."""
+    project's .proofmark.toml sets delegate.enabled."""
     if not brief.strip():
         raise ToolError("brief is empty")
     if kind not in KINDS:
@@ -494,7 +494,7 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
     r = resolve_repo(repo)
     cfg = rc.load(r)
     if not cfg.get("delegate.enabled"):
-        raise ToolError(f"delegation is off for {cfg.get('project.name')}: its .ratchet.toml doesn't set "
+        raise ToolError(f"delegation is off for {cfg.get('project.name')}: its .proofmark.toml doesn't set "
                         "`[delegate] enabled = true`. Do the job with a Claude Code agent instead, or ask the owner to "
                         "turn delegation on")
     if timeout_minutes is None:

@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ratchet-mcp"
-version = "0.1.0"
-description = "The ratchet workflow's deterministic steps as an MCP server (streamable HTTP, /mcp and /mcp/dev), for any project with a .ratchet.toml."
+name = "proofmark-mcp"
+version = "0.2.0"
+description = "The proofmark workflow's deterministic steps as an MCP server (streamable HTTP, /mcp and /mcp/dev), for any project with a .proofmark.toml."
 requires-python = ">=3.11"
 dependencies = [
   "mcp>=2.3,<3",
@@ -13,11 +13,11 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/breisen/ratchet"
-Repository = "https://github.com/breisen/ratchet"
+Homepage = "https://github.com/breisen/proofmark"
+Repository = "https://github.com/breisen/proofmark"
 
 [project.scripts]
-ratchet-mcp = "ratchet_mcp.server:main"
+proofmark-mcp = "proofmark_mcp.server:main"
 
 [tool.setuptools]
-packages = ["ratchet_mcp"]
+packages = ["proofmark_mcp"]

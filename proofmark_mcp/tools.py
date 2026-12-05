@@ -1,8 +1,8 @@
-"""The checks the ratchet workflow can do without judgment, as plain functions.
+"""The checks the proofmark workflow can do without judgment, as plain functions.
 
 Each function here is registered as an MCP tool by server.py. They are plain so tests can call them directly. The
-`repo` argument is a checkout or worktree of the project; when it is None, $RATCHET_REPO is used. The project's
-.ratchet.toml configures the tools: it is read on every call, from that call's repository (cached by path and
+`repo` argument is a checkout or worktree of the project; when it is None, $PROOFMARK_REPO is used. The project's
+.proofmark.toml configures the tools: it is read on every call, from that call's repository (cached by path and
 modification time), because one server serves many projects. Without the file the generic defaults apply, and the
 result says so under "config". Every function returns a JSON-friendly dict and raises ToolError for a wrong input, so
 the client sees the reason rather than a traceback.
@@ -79,14 +79,14 @@ def _tail(s: str, n: int = MAX_OUTPUT) -> str:
 
 
 def metrics_log_path() -> str:
-    return os.path.expanduser(os.environ.get("RATCHET_METRICS_LOG", "~/.claude/ratchet-metrics.jsonl"))
+    return os.path.expanduser(os.environ.get("PROOFMARK_METRICS_LOG", "~/.claude/proofmark-metrics.jsonl"))
 
 
 def resolve_repo(repo: str | None) -> Path:
-    """The checkout a tool works in: the argument, else $RATCHET_REPO. Must be inside a git work tree."""
-    raw = repo or os.environ.get("RATCHET_REPO")
+    """The checkout a tool works in: the argument, else $PROOFMARK_REPO. Must be inside a git work tree."""
+    raw = repo or os.environ.get("PROOFMARK_REPO")
     if not raw:
-        raise ToolError("no repository: pass `repo` (a checkout or worktree of the project) or set RATCHET_REPO")
+        raise ToolError("no repository: pass `repo` (a checkout or worktree of the project) or set PROOFMARK_REPO")
     p = Path(os.path.expanduser(raw))
     if not p.is_dir():
         raise ToolError(f"repo isn't a directory: {raw}")
@@ -98,8 +98,8 @@ def resolve_repo(repo: str | None) -> Path:
 
 def _optional_repo(repo: str | None) -> Path | None:
     """The repository for a tool that also works without one (the metrics tools): None when neither `repo` nor
-    $RATCHET_REPO names one."""
-    if not repo and not os.environ.get("RATCHET_REPO"):
+    $PROOFMARK_REPO names one."""
+    if not repo and not os.environ.get("PROOFMARK_REPO"):
         return None
     return resolve_repo(repo)
 
@@ -110,7 +110,7 @@ def _cfg(r: Path) -> rc.Config:
 
 
 def _noted(out: dict[str, Any], cfg: rc.Config | None) -> dict[str, Any]:
-    """Add a "config" note to a tool's result when no .ratchet.toml was found, and "config_problems" when it has
+    """Add a "config" note to a tool's result when no .proofmark.toml was found, and "config_problems" when it has
     some (each bad key kept its default)."""
     if cfg is None:
         out["config"] = "no repository given; using the default settings"
@@ -177,7 +177,7 @@ def _is_doc(cfg: rc.Config, p: str) -> bool:
 
 def _is_code(cfg: rc.Config, p: str) -> bool:
     """Source code: code.paths when the project sets it, else every path that isn't a test (tests.dirs or tests.files)
-    or under docs.paths (the same rule check-weakened uses). The project's .ratchet.toml is settings, never code."""
+    or under docs.paths (the same rule check-weakened uses). The project's .proofmark.toml is settings, never code."""
     if p == rc.FILENAME:
         return False
     paths = cfg.get("code.paths")
@@ -215,7 +215,7 @@ def _sh() -> str:
 def run_script(name: str, args: list[str] | None = None, repo: str | None = None, timeout: int = 300) -> dict[str, Any]:
     """Run one of the plugin's scripts (review-package, check-weakened, metrics) in the repository and return its exit code
     and output. The shell scripts run with `sh`; metrics runs with this server's Python, in the repository (`repo`, or
-    $RATCHET_REPO) so it reads that project's .ratchet.toml and files records under its name. Without a repository,
+    $PROOFMARK_REPO) so it reads that project's .proofmark.toml and files records under its name. Without a repository,
     metrics runs only to read every project's records (`report --all-projects`); anything else is refused, so a record
     is never filed, or a report made, under the plugin folder's name."""
     args = args or []
@@ -229,12 +229,12 @@ def run_script(name: str, args: list[str] | None = None, repo: str | None = None
         cwd = _optional_repo(repo)
         if cwd is None:
             if not (args[:1] == ["report"] and "--all-projects" in args):
-                raise ToolError("no repository: pass `repo` (a checkout of the project) or set RATCHET_REPO; metrics "
+                raise ToolError("no repository: pass `repo` (a checkout of the project) or set PROOFMARK_REPO; metrics "
                                 "files its records under that project's name")
             cwd = PLUGIN_ROOT
     try:
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                           env={**os.environ, "RATCHET_PYTHON": sys.executable})
+                           env={**os.environ, "PROOFMARK_PYTHON": sys.executable})
     except subprocess.TimeoutExpired:
         raise ToolError(f"{name} didn't finish in {timeout}s")
     return {"script": name, "args": args, "exit": r.returncode, "stdout": _tail(r.stdout), "stderr": _tail(r.stderr)}
@@ -243,8 +243,8 @@ def run_script(name: str, args: list[str] | None = None, repo: str | None = None
 # --------------------------------------------------------------------------------------------------------------- Config
 
 def project_config(repo: str | None = None) -> dict[str, Any]:
-    """The project's settings as the tools see them: its .ratchet.toml (source, or None when there is none and the
-    defaults apply) merged over the defaults, the values worked out from git (derived), the RATCHET_* environment
+    """The project's settings as the tools see them: its .proofmark.toml (source, or None when there is none and the
+    defaults apply) merged over the defaults, the values worked out from git (derived), the PROOFMARK_* environment
     variables that override a key, and the problems found in the file (unknown keys, wrong types; each bad key keeps
     its default). Read it before building, to know the project's firm rules (rules.file, rules.extra), test commands
     and which optional features are on."""
@@ -333,7 +333,7 @@ def check_weakened(base: str, head: str = "HEAD", repo: str | None = None) -> di
     """Run check-weakened on base..head: skips and suppressions added (tests.skip_patterns), `|| true` in CI (ci.paths),
     broad catches in source code (code.broad_catch_pattern in code.paths), deleted test files and more assertions
     removed than added (tests.assert_pattern) in the tests (tests.dirs, and files tests.files names), removed CI lines.
-    The project's .ratchet.toml is never scanned for skips: its skip patterns are settings. A hit whose line carries
+    The project's .proofmark.toml is never scanned for skips: its skip patterns are settings. A hit whose line carries
     `weakened: <reason>` is excused; every other hit is a blocking finding until the report gives its reason."""
     r = resolve_repo(repo)
     _commit(r, base), _commit(r, head)
@@ -351,7 +351,7 @@ def check_weakened(base: str, head: str = "HEAD", repo: str | None = None) -> di
 
 
 def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any]:
-    """The test files a diff touches, from the project's .ratchet.toml: a changed file that tests.files calls a test
+    """The test files a diff touches, from the project's .proofmark.toml: a changed file that tests.files calls a test
     runs itself; tests.map turns a source path into test files (by default src/x.py or x.py gives tests/**/test_x*.py);
     tests.rules name tests for matching paths, and tests.line_rules for matching paths with a matching added line. Only
     files that exist at head are listed. `command` runs them all with tests.run_one. Paths that long_check.paths
@@ -691,7 +691,7 @@ def metrics_next(change: str, repo: str | None = None) -> dict[str, Any]:
     """What the workflow's §6 says to do next for a change, from the logged rounds: stop when a round found nothing
     gating, a remove-surface pass from review.remove_surface_round (default 3), tell the owner when round
     review.tell_owner_round (default 5) still gates, and a class failing two rounds in a row means a new approach and a
-    test for it. `repo` (or $RATCHET_REPO) picks the project whose settings and logged rounds count; without one, every
+    test for it. `repo` (or $PROOFMARK_REPO) picks the project whose settings and logged rounds count; without one, every
     project's rounds for this change id count, and the result says so."""
     r = _optional_repo(repo)
     cfg = _cfg(r) if r else None
@@ -734,7 +734,7 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
                   note: str = "", findings: list[dict[str, Any]] | None = None, role: str = "", model: str = "",
                   effort: str = "", repo: str | None = None) -> dict[str, Any]:
     """Log one review round after its findings are sorted (§6 step 5), then say what §6 asks for next. `repo` (or
-    $RATCHET_REPO) is the project the round belongs to: its name goes in the record. Give the counts, or
+    $PROOFMARK_REPO) is the project the round belongs to: its name goes in the record. Give the counts, or
     give `findings` and the counts are derived: each finding has `verdict` (confirmed, rejected or unresolved), `gates`
     (bool), `class` (ACC … TEST), `fix_induced` (bool: in code the previous round's fixes added), `test_added` (bool)
     and `found_by`: the model, or list of models, that reported it (e.g. "opus", ["opus", "gemini-4-carbon-high"]).
@@ -785,7 +785,7 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
 def metrics_escaped(change: str, found_by: str, cls: str = "", issue: int | None = None, note: str = "",
                     repo: str | None = None) -> dict[str, Any]:
     """Log a bug found in code that had already been merged. found_by is owner, dev, review, ci or user; cls is the
-    self-check class (ACC … TEST) when known; issue is its GitHub number. `repo` (or $RATCHET_REPO) is the project."""
+    self-check class (ACC … TEST) when known; issue is its GitHub number. `repo` (or $PROOFMARK_REPO) is the project."""
     repo = str(resolve_repo(repo))  # the record carries the project's name: never guess it
     args = ["escaped", "--change", str(change), "--found-by", found_by, "--class", cls, "--note", note]
     if issue is not None:
@@ -804,7 +804,7 @@ def metrics_report(split: str | None = None, since: str | None = None, github: b
     by="change" reports cost per change instead: each branch (or the pull request its branches went into) with its
     lead's and agents' fresh tokens, delegated jobs, review rounds and, with github=True, its size; limit keeps the
     latest N changes in the list. The log is shared by every project on this machine: the report covers the project of
-    `repo` (or $RATCHET_REPO) unless all_projects is true. Without a repository it covers every project, and its
+    `repo` (or $PROOFMARK_REPO) unless all_projects is true. Without a repository it covers every project, and its
     `scope` says so."""
     if by not in (None, "change"):
         raise ToolError(f"by must be 'change' or left out, not {by!r}")
@@ -826,7 +826,7 @@ def metrics_report(split: str | None = None, since: str | None = None, github: b
     except json.JSONDecodeError:
         raise ToolError(f"metrics report printed no JSON: {res['stdout'][:300]}")
     if r is None and isinstance(out, dict):
-        out["scope"] = ("every project's records: no repository given (pass `repo` or set RATCHET_REPO for one "
+        out["scope"] = ("every project's records: no repository given (pass `repo` or set PROOFMARK_REPO for one "
                         "project's)")
     return out
 
@@ -862,13 +862,13 @@ def _version_key(path: Path) -> tuple:
 
 
 def find_claude_cli() -> tuple[str | None, str]:
-    """The Claude Code CLI to run `plugin validate` with, and where it was found: $RATCHET_CLAUDE_CLI, then `claude` on
+    """The Claude Code CLI to run `plugin validate` with, and where it was found: $PROOFMARK_CLAUDE_CLI, then `claude` on
     PATH, then the newest copy the Claude desktop app bundles. The bundled copy's folder changes with each app update,
     which is why PATH can't simply point at it."""
-    env = os.environ.get("RATCHET_CLAUDE_CLI")
+    env = os.environ.get("PROOFMARK_CLAUDE_CLI")
     if env:
         p = Path(os.path.expanduser(env))
-        return (str(p), "RATCHET_CLAUDE_CLI") if p.is_file() else (None, f"RATCHET_CLAUDE_CLI is set but {env} isn't a file")
+        return (str(p), "PROOFMARK_CLAUDE_CLI") if p.is_file() else (None, f"PROOFMARK_CLAUDE_CLI is set but {env} isn't a file")
     on_path = shutil.which("claude")
     if on_path:
         return on_path, "PATH"
@@ -884,7 +884,7 @@ def find_claude_cli() -> tuple[str | None, str]:
     if found:
         best = max(found, key=_version_key)
         return str(best), "bundled with the Claude desktop app"
-    return None, "no claude CLI: not on PATH, not bundled with the desktop app, RATCHET_CLAUDE_CLI not set"
+    return None, "no claude CLI: not on PATH, not bundled with the desktop app, PROOFMARK_CLAUDE_CLI not set"
 
 
 def parse_validate(output: str) -> dict[str, list[str]]:
@@ -1091,7 +1091,7 @@ def plugin_check(validate: bool = True, require_validate: bool = False) -> dict[
                 problems.append(f"{s} doesn't parse: {r.stderr.strip()}")
         else:
             problems.append("no sh on PATH: shell scripts not checked")
-    for py in [SCRIPTS / "metrics", *sorted((PLUGIN_ROOT / "ratchet_mcp").glob("*.py"))]:
+    for py in [SCRIPTS / "metrics", *sorted((PLUGIN_ROOT / "proofmark_mcp").glob("*.py"))]:
         try:
             compile(py.read_text(encoding="utf-8"), str(py), "exec")
         except SyntaxError as e:
@@ -1173,10 +1173,10 @@ jobs:
       - run: python tests/test_app.py
 '''
 
-_RATCHET_TOML = '''# The fixture's settings: a small Python project laid out like the defaults expect.
+_PROOFMARK_TOML = '''# The fixture's settings: a small Python project laid out like the defaults expect.
 [project]
 name = "fixture"
-description = "A throwaway project for testing the ratchet tools; its data is fictional."
+description = "A throwaway project for testing the proofmark tools; its data is fictional."
 
 [tests]
 run_one = "python {files}"
@@ -1186,13 +1186,13 @@ run_all = "python -m unittest discover -s tests"
 
 def fixture_repo(scenario: str = "fix") -> dict[str, Any]:
     """Build a throwaway git repository shaped like a small project (src/app.py, tests/test_app.py, docs/usage.md, a CI
-    workflow and a committed .ratchet.toml) with a base and a head commit, to exercise the tools. Scenarios: `fix`
+    workflow and a committed .proofmark.toml) with a base and a head commit, to exercise the tools. Scenarios: `fix`
     (head fixes a bug and adds the test that fails on base, so revert_proof passes), `weakened` (head skips a test and
     adds `|| true` to CI, so check_weakened hits), `unproved` (head adds a test that passes without the fix, so
     revert_proof fails), `clean` (docs only). Delete the folder when done."""
     if scenario not in ("fix", "weakened", "unproved", "clean"):
         raise ToolError("scenario must be fix, weakened, unproved or clean")
-    root = Path(tempfile.mkdtemp(prefix=f"ratchet-fixture-{scenario}-"))
+    root = Path(tempfile.mkdtemp(prefix=f"proofmark-fixture-{scenario}-"))
     env = {**os.environ, "GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
            "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid"}
 
@@ -1210,7 +1210,7 @@ def fixture_repo(scenario: str = "fix") -> dict[str, Any]:
     g("init", "-q", "-b", "main")
     g("config", "commit.gpgsign", "false")
     g("config", "core.autocrlf", "false")
-    write(rc.FILENAME, _RATCHET_TOML)
+    write(rc.FILENAME, _PROOFMARK_TOML)
     write("src/__init__.py", "")
     write("src/app.py", _APP)
     write("tests/test_app.py", _TEST_APP)

@@ -1,16 +1,16 @@
-"""The ratchet workflow as an MCP server, on the official Python SDK (the `mcp` package, protocol 2026-07-28).
+"""The proofmark workflow as an MCP server, on the official Python SDK (the `mcp` package, protocol 2026-07-28).
 
 Two Streamable HTTP endpoints in one process:
 
-  /mcp       for agents doing work in a project that has a .ratchet.toml (or none: then the defaults apply): the
+  /mcp       for agents doing work in a project that has a .proofmark.toml (or none: then the defaults apply): the
              deterministic steps of the workflow as tools.
   /mcp/dev   the same tools plus ones for developing and testing this plugin: a fixture repository, raw script runs,
              the plugin's own checks, the metrics log and the server's own configuration.
 
-One process serves many projects: every tool reads the .ratchet.toml of the repository its call names, never one
+One process serves many projects: every tool reads the .proofmark.toml of the repository its call names, never one
 read at startup.
 
-Run with `python -m ratchet_mcp` (see --help), or import build_app() into another ASGI host. Both endpoints are
+Run with `python -m proofmark_mcp` (see --help), or import build_app() into another ASGI host. Both endpoints are
 stateless: a request carries everything, so a restart loses nothing and a client needs no session. With
 `--stdio main` or `--stdio dev`, one endpoint's tools are served over stdio instead, for clients that launch the
 server themselves. bootstrap.py at the project root wires either form into an agent.
@@ -38,8 +38,8 @@ from . import tools as t
 
 MAIN_PATH = "/mcp"
 DEV_PATH = "/mcp/dev"
-DEFAULT_PORT = 8766  # RATCHET_MCP_PORT overrides it; not 8765, so it can run beside another MCP server on that one
-HOMEPAGE_FALLBACK = "https://github.com/breisen/ratchet"
+DEFAULT_PORT = 8766  # PROOFMARK_MCP_PORT overrides it; not 8765, so it can run beside another MCP server on that one
+HOMEPAGE_FALLBACK = "https://github.com/breisen/proofmark"
 
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 WRITES_LOG = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
@@ -50,8 +50,8 @@ STARTS_AGENT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempo
 READS_JOB = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 KILLS_JOB = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
 
-MAIN_INSTRUCTIONS = """Deterministic steps of the ratchet workflow (the ratchet:workflow skill). Use these
-instead of doing the step by hand. project_config first: the project's .ratchet.toml as the tools read it (its firm
+MAIN_INSTRUCTIONS = """Deterministic steps of the proofmark workflow (the proofmark:workflow skill). Use these
+instead of doing the step by hand. project_config first: the project's .proofmark.toml as the tools read it (its firm
 rules, test commands, which optional features are on, and any problems in the file). Then review_package (§6 step 1,
 with risk lines), check_weakened (§4, before any combine or merge), select_tests (§4, which test files a diff touches),
 revert_proof (§4, in a temporary worktree), self_check (§3, a line per self-check class the project enables),
@@ -61,8 +61,8 @@ CLI (Antigravity's agy) in a new worktree and branch, to make a change or to rev
 report, checked against git; delegate_cancel stops it. models says which model takes which job (models.json's roles).
 github_issues lists the issues a branch or pull request will close (set against its milestone when the project sets
 github.milestones), and after the merge gives the commands that close the rest (it reads GitHub and changes nothing).
-Every repository tool takes `repo`, the checkout or worktree to work in; without it $RATCHET_REPO is used. Each call
-reads that repository's .ratchet.toml; without one the defaults apply and the result says so under "config". Only
+Every repository tool takes `repo`, the checkout or worktree to work in; without it $PROOFMARK_REPO is used. Each call
+reads that repository's .proofmark.toml; without one the defaults apply and the result says so under "config". Only
 delegate_start changes the repository (a new branch and worktree); otherwise only the metrics log and the models
 cache are written."""
 
@@ -85,11 +85,11 @@ def homepage() -> str:
 
 def transcripts_globs(repo: str | None) -> list[str]:
     """The globs of the Claude Code folders the metrics script reads for this project: the same function it uses
-    (ratchet_config.transcript_globs), so $RATCHET_TRANSCRIPTS is split on os.pathsep and $CLAUDE_CONFIG_DIR and the
-    main worktree count. Without a repository, only $RATCHET_TRANSCRIPTS's globs."""
+    (proofmark_config.transcript_globs), so $PROOFMARK_TRANSCRIPTS is split on os.pathsep and $CLAUDE_CONFIG_DIR and the
+    main worktree count. Without a repository, only $PROOFMARK_TRANSCRIPTS's globs."""
     if repo:
         return rc.transcript_globs(rc.load(repo))
-    env = os.environ.get("RATCHET_TRANSCRIPTS", "").strip()
+    env = os.environ.get("PROOFMARK_TRANSCRIPTS", "").strip()
     return [os.path.expanduser(g.strip()) for g in env.split(os.pathsep) if g.strip()]
 
 
@@ -120,14 +120,14 @@ def _register_workflow_tools(server: MCPServer) -> None:
 
 
 def build_main_server() -> MCPServer:
-    server = MCPServer(name="ratchet", title="ratchet workflow", version=version(),
+    server = MCPServer(name="proofmark", title="proofmark workflow", version=version(),
                        instructions=MAIN_INSTRUCTIONS, website_url=homepage())
     _register_workflow_tools(server)
     return server
 
 
 def build_dev_server() -> MCPServer:
-    server = MCPServer(name="ratchet-dev", title="ratchet workflow (development)", version=version(),
+    server = MCPServer(name="proofmark-dev", title="proofmark workflow (development)", version=version(),
                        instructions=DEV_INSTRUCTIONS, website_url=homepage())
     _register_workflow_tools(server)
     server.tool(annotations=WRITES_TMP)(t.fixture_repo)
@@ -138,7 +138,7 @@ def build_dev_server() -> MCPServer:
     @server.tool(annotations=READ)
     async def server_info() -> dict[str, Any]:
         """This server: version, endpoints, the tools on each, and the configuration it sees: the default repository
-        ($RATCHET_REPO) and its .ratchet.toml (source, notes, problems), the metrics log, the transcripts glob and how
+        ($PROOFMARK_REPO) and its .proofmark.toml (source, notes, problems), the metrics log, the transcripts glob and how
         many project folders it matches, whether sh and gh are on PATH. project_config shows any project's settings."""
         import glob
         import importlib.metadata as md
@@ -146,7 +146,7 @@ def build_dev_server() -> MCPServer:
         import sys
         main_tools = sorted(x.name for x in await build_main_server().list_tools())
         dev_tools = sorted(x.name for x in await server.list_tools())
-        repo = os.environ.get("RATCHET_REPO")
+        repo = os.environ.get("PROOFMARK_REPO")
         project: dict[str, Any] | None = None
         if repo:
             try:
@@ -161,17 +161,17 @@ def build_dev_server() -> MCPServer:
         except t.ToolError as e:
             agy = f"none: {e}"
         return {
-            "name": "ratchet", "version": version(), "mcp_sdk": md.version("mcp"),
+            "name": "proofmark", "version": version(), "mcp_sdk": md.version("mcp"),
             "python": sys.version.split()[0], "protocol_note": "streamable HTTP, stateless",
             "endpoints": {MAIN_PATH: main_tools, DEV_PATH: dev_tools},
             "dev_only": sorted(set(dev_tools) - set(main_tools)),
             "config": {
-                "RATCHET_REPO": repo, "repo_is_git": bool(repo) and os.path.exists(os.path.join(repo, ".git")),
+                "PROOFMARK_REPO": repo, "repo_is_git": bool(repo) and os.path.exists(os.path.join(repo, ".git")),
                 "project": project,
-                "RATCHET_METRICS_LOG": t.metrics_log_path(), "metrics_log_exists": os.path.exists(t.metrics_log_path()),
+                "PROOFMARK_METRICS_LOG": t.metrics_log_path(), "metrics_log_exists": os.path.exists(t.metrics_log_path()),
                 "transcripts": globs, "transcript_folders": sum(len(glob.glob(g)) for g in globs),
                 "sh": shutil.which("sh"), "gh": shutil.which("gh"),
-                "RATCHET_DELEGATE_DIR": str(d.jobs_dir()), "agy": agy,
+                "PROOFMARK_DELEGATE_DIR": str(d.jobs_dir()), "agy": agy,
             },
         }
 
@@ -190,7 +190,7 @@ def build_app(host: str = "127.0.0.1", json_response: bool = True) -> Starlette:
     dev_app = dev.streamable_http_app(streamable_http_path=DEV_PATH, **kw)
 
     async def health(_: Request) -> JSONResponse:
-        return JSONResponse({"ok": True, "name": "ratchet", "version": version(), "endpoints": [MAIN_PATH, DEV_PATH]})
+        return JSONResponse({"ok": True, "name": "proofmark", "version": version(), "endpoints": [MAIN_PATH, DEV_PATH]})
 
     @asynccontextmanager
     async def lifespan(_: Starlette):
@@ -204,23 +204,23 @@ def build_app(host: str = "127.0.0.1", json_response: bool = True) -> Starlette:
 
 
 def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(prog="ratchet-mcp", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--host", default=os.environ.get("RATCHET_MCP_HOST", "127.0.0.1"))
-    ap.add_argument("--port", type=int, default=int(os.environ.get("RATCHET_MCP_PORT", DEFAULT_PORT)))
-    ap.add_argument("--repo", help="the project checkout tools use when a call gives no repo (sets RATCHET_REPO)")
+    ap = argparse.ArgumentParser(prog="proofmark-mcp", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--host", default=os.environ.get("PROOFMARK_MCP_HOST", "127.0.0.1"))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PROOFMARK_MCP_PORT", DEFAULT_PORT)))
+    ap.add_argument("--repo", help="the project checkout tools use when a call gives no repo (sets PROOFMARK_REPO)")
     ap.add_argument("--log-level", default="info")
     ap.add_argument("--stdio", choices=("main", "dev"),
                     help="serve one endpoint's tools over stdin and stdout instead of HTTP, for clients that start the "
                          "server themselves (main = the /mcp tools, dev = the /mcp/dev tools)")
     a = ap.parse_args(argv)
     if a.repo:
-        os.environ["RATCHET_REPO"] = a.repo
+        os.environ["PROOFMARK_REPO"] = a.repo
     if a.stdio:
         # Nothing may be printed to stdout here: it carries the protocol.
         (build_dev_server() if a.stdio == "dev" else build_main_server()).run("stdio")
         return
     import uvicorn
-    print(f"ratchet {version()}: http://{a.host}:{a.port}{MAIN_PATH} (agents) and "
+    print(f"proofmark {version()}: http://{a.host}:{a.port}{MAIN_PATH} (agents) and "
           f"http://{a.host}:{a.port}{DEV_PATH} (development)", flush=True)
     uvicorn.run(build_app(host=a.host), host=a.host, port=a.port, log_level=a.log_level)
 

@@ -1,6 +1,6 @@
 """Tests for `metrics report --by change`: tokens tied to changes from synthetic Claude Code transcripts, delegated
-Antigravity jobs and the review-round log; what a project's .ratchet.toml changes in metrics; and check-weakened
-reading its settings from .ratchet.toml. Run: `python -m unittest tests/test_metrics.py`."""
+Antigravity jobs and the review-round log; what a project's .proofmark.toml changes in metrics; and check-weakened
+reading its settings from .proofmark.toml. Run: `python -m unittest tests/test_metrics.py`."""
 import datetime as dt
 import json
 import os
@@ -47,10 +47,10 @@ def git(cwd, *args):
 
 
 def git_repo(path, toml=None, files=None):
-    """A git repository with one commit holding .ratchet.toml (when given) and files."""
+    """A git repository with one commit holding .proofmark.toml (when given) and files."""
     path.mkdir(parents=True)
     git(path, "init", "-q", "-b", "main")
-    files = {**({".ratchet.toml": toml} if toml is not None else {}), **(files or {"README.md": "x\n"})}
+    files = {**({".proofmark.toml": toml} if toml is not None else {}), **(files or {"README.md": "x\n"})}
     for rel, text in files.items():
         (path / rel).parent.mkdir(parents=True, exist_ok=True)
         (path / rel).write_text(text, encoding="utf-8", newline="\n")
@@ -84,7 +84,7 @@ class ByChange(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.repo = git_repo(self.tmp / "app", '[project]\nname = "app"\ngithub_repo = "owner/app"\n')
         proj = self.tmp / "projects" / "-work-app--claude-worktrees-bridge-1"
-        start = "mcp__plugin_ratchet_ratchet__delegate_start"
+        start = "mcp__plugin_proofmark_proofmark__delegate_start"
         # A lead that starts on its worktree's placeholder, works on claude/feat (PR 42, one Antigravity job it
         # starts), then on claude/other, and ends on main. A line that is JSON but not an object is skipped.
         write(proj / "s1.jsonl", [
@@ -109,7 +109,7 @@ class ByChange(unittest.TestCase):
         # A lead on claude/b that only lists jobs: none of them is its own.
         write(proj / "s5.jsonl", [
             call("c1", "2026-12-01T12:00:00Z", "claude/b", 150_000),
-            *tool("2026-12-01T12:01:00Z", "claude/b", "tu5", "mcp__ratchet__delegate_status",
+            *tool("2026-12-01T12:01:00Z", "claude/b", "tu5", "mcp__proofmark__delegate_status",
                   {"jobs": [{"job": LISTED}, {"job": JOB}], "dir": "/x/delegate"}, "c1t"),
         ])
         # claude/x, then main (a placeholder), then claude/y. The lead's call on main and the agent it started there
@@ -153,8 +153,8 @@ class ByChange(unittest.TestCase):
                                                 "fix_induced": f, "at": "2026-12-01T11:00:00+00:00",
                                                 **({"project": pr} if pr else {})}) + "\n"
                                     for c, n, f, pr in rounds), encoding="utf-8")
-        self.env = {**os.environ, "RATCHET_TRANSCRIPTS": str(self.tmp / "projects" / "-work-app*"),
-                    "RATCHET_METRICS_LOG": str(self.log), "RATCHET_DELEGATE_DIR": str(jobs)}
+        self.env = {**os.environ, "PROOFMARK_TRANSCRIPTS": str(self.tmp / "projects" / "-work-app*"),
+                    "PROOFMARK_METRICS_LOG": str(self.log), "PROOFMARK_DELEGATE_DIR": str(jobs)}
 
     def run_metrics(self, *args):
         return subprocess.run([sys.executable, str(METRICS), "report", "--repo", str(self.repo), *args],
@@ -270,8 +270,8 @@ class ByChange(unittest.TestCase):
         log = self.tmp / "edge-log.jsonl"
         log.write_text(json.dumps({"kind": "round", "change": "claude/x", "round": 2, "gating": 1, "other": 0,
                                    "at": "2026-11-10T12:00:00+00:00"}) + "\n", encoding="utf-8")
-        self.env.update(RATCHET_TRANSCRIPTS=str(self.tmp / "edge" / "-work-app*"), RATCHET_METRICS_LOG=str(log),
-                        RATCHET_GH_CLI=str(fake))
+        self.env.update(PROOFMARK_TRANSCRIPTS=str(self.tmp / "edge" / "-work-app*"), PROOFMARK_METRICS_LOG=str(log),
+                        PROOFMARK_GH_CLI=str(fake))
         rows = self.rows()
         self.assertEqual(rows["PR #10"]["branches"], ["claude/a"])  # the repeats on claude/b don't count
         self.assertEqual(rows["claude/b"]["total_fresh_k"], 200)
@@ -294,14 +294,14 @@ class ByChange(unittest.TestCase):
 
     def test_the_mcp_tool_checks_its_arguments(self):
         sys.path.insert(0, str(ROOT))
-        from ratchet_mcp import tools as t
+        from proofmark_mcp import tools as t
         with self.assertRaises(t.ToolError):
             t.metrics_report(by="agent")
         with self.assertRaises(t.ToolError):
             t.metrics_report(limit=3)
-        old = {k: os.environ.get(k) for k in ("RATCHET_TRANSCRIPTS", "RATCHET_METRICS_LOG", "RATCHET_DELEGATE_DIR",
-                                              "RATCHET_REPO")}
-        os.environ.update({k: self.env[k] for k in old if k != "RATCHET_REPO"}, RATCHET_REPO=str(self.repo))
+        old = {k: os.environ.get(k) for k in ("PROOFMARK_TRANSCRIPTS", "PROOFMARK_METRICS_LOG", "PROOFMARK_DELEGATE_DIR",
+                                              "PROOFMARK_REPO")}
+        os.environ.update({k: self.env[k] for k in old if k != "PROOFMARK_REPO"}, PROOFMARK_REPO=str(self.repo))
         try:
             r = t.metrics_report(by="change", limit=2)
         finally:
@@ -334,7 +334,7 @@ class ByChange(unittest.TestCase):
         self.assertEqual([(r["kind"], r["project"]) for r in recs], [("round", "app"), ("escaped", "app")])
 
     def test_targets_thresholds_and_the_default_branch_come_from_the_project(self):
-        (self.repo / ".ratchet.toml").write_text(
+        (self.repo / ".proofmark.toml").write_text(
             '[project]\nname = "app"\ndefault_branch = "develop"\n[review]\nremove_surface_round = 1\n'
             'tell_owner_round = 2\nmax_rounds = 2\n[metrics]\npeak_threshold = 45000\n[metrics.targets]\n'
             'median_rounds = 1\n', encoding="utf-8")
@@ -351,7 +351,7 @@ class ByChange(unittest.TestCase):
         self.assertEqual(self.rows()["PR #5"]["branches"], ["main"])
 
     def test_split_defaults_to_the_adoption_date(self):
-        (self.repo / ".ratchet.toml").write_text('[project]\nname = "app"\n[metrics]\nadopted = 2026-12-05\n',
+        (self.repo / ".proofmark.toml").write_text('[project]\nname = "app"\n[metrics]\nadopted = 2026-12-05\n',
                                                 encoding="utf-8")
         r = self.report()
         self.assertEqual(r["split"], "2026-12-05")
@@ -365,8 +365,8 @@ class ByChange(unittest.TestCase):
         fake = self.tmp / "fake_gh.py"
         fake.write_text(f"import json, sys\nopen({str(argv)!r}, 'w').write(json.dumps(sys.argv[1:]))\nprint('[]')\n",
                         encoding="utf-8")
-        self.env["RATCHET_GH_CLI"] = str(fake)
-        (self.repo / ".ratchet.toml").write_text(
+        self.env["PROOFMARK_GH_CLI"] = str(fake)
+        (self.repo / ".proofmark.toml").write_text(
             '[project]\nname = "app"\ngithub_repo = "owner/app"\n[github]\nbug_label = "defect"\n', encoding="utf-8")
         r = json.loads(self.run_metrics("--json", "--github").stdout)
         seen = json.loads(argv.read_text())
@@ -374,7 +374,7 @@ class ByChange(unittest.TestCase):
         self.assertEqual(seen[seen.index("--label") + 1], "defect")
         self.assertFalse(any("GitHub not counted" in n for n in r["notes"]))
         argv.unlink()
-        (self.repo / ".ratchet.toml").write_text('[project]\nname = "app"\n', encoding="utf-8")  # and no origin
+        (self.repo / ".proofmark.toml").write_text('[project]\nname = "app"\n', encoding="utf-8")  # and no origin
         r = json.loads(self.run_metrics("--json", "--github").stdout)
         self.assertTrue(any("project.github_repo is unknown" in n for n in r["notes"]), r["notes"])
         self.assertFalse(argv.exists())  # gh wasn't run
@@ -387,8 +387,8 @@ class Transcripts(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="metrics-test-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.env = {k: v for k, v in os.environ.items() if k != "RATCHET_TRANSCRIPTS"}
-        self.env.update(RATCHET_METRICS_LOG=str(self.tmp / "log.jsonl"), RATCHET_DELEGATE_DIR=str(self.tmp / "jobs"),
+        self.env = {k: v for k, v in os.environ.items() if k != "PROOFMARK_TRANSCRIPTS"}
+        self.env.update(PROOFMARK_METRICS_LOG=str(self.tmp / "log.jsonl"), PROOFMARK_DELEGATE_DIR=str(self.tmp / "jobs"),
                         CLAUDE_CONFIG_DIR=str(self.tmp / "claude"))
 
     def report(self, repo, *args):
@@ -410,7 +410,7 @@ class Transcripts(unittest.TestCase):
         self.assertEqual(rows, {"claude/a", "claude/b"})  # not the sibling app2's, nor a worktree elsewhere's
         rows = {x["change"] for x in self.report(wt, "--by", "change")["changes"]}
         self.assertEqual(rows, {"claude/a", "claude/b", "claude/w"})  # from a worktree: the main one's too
-        (repo / ".ratchet.toml").write_text(  # metrics.transcripts replaces the derived folders
+        (repo / ".proofmark.toml").write_text(  # metrics.transcripts replaces the derived folders
             f'[metrics]\ntranscripts = [{str(projects / encode(wt))!r}]\n', encoding="utf-8")
         rows = {x["change"] for x in self.report(repo, "--by", "change")["changes"]}
         self.assertEqual(rows, {"claude/w"})
@@ -437,7 +437,7 @@ class Transcripts(unittest.TestCase):
 
 class CheckWeakenedSettings(unittest.TestCase):
     """check-weakened reads tests.dirs, tests.assert_pattern, tests.skip_patterns, code.paths, ci.paths and
-    ci.command_pattern from .ratchet.toml: here, a JavaScript project with GitLab CI."""
+    ci.command_pattern from .proofmark.toml: here, a JavaScript project with GitLab CI."""
 
     TOML = r"""[tests]
 dirs = ["spec/"]
@@ -472,7 +472,7 @@ command_pattern = '(script:|npm )'
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", "head")
         p = subprocess.run([shutil.which("sh"), str(CHECK_WEAKENED), base, "HEAD"], cwd=repo, capture_output=True,
-                           text=True, encoding="utf-8", env={**os.environ, "RATCHET_PYTHON": sys.executable})
+                           text=True, encoding="utf-8", env={**os.environ, "PROOFMARK_PYTHON": sys.executable})
         self.assertEqual(p.returncode, 1, p.stderr)
         out = p.stdout
         self.assertIn("Skips or suppressions added:\nspec/a.test.js: xit('later', () => {})", out)
@@ -488,7 +488,7 @@ command_pattern = '(script:|npm )'
 
     def run_check(self, repo, base):
         p = subprocess.run([shutil.which("sh"), str(CHECK_WEAKENED), base, "HEAD"], cwd=repo, capture_output=True,
-                           text=True, encoding="utf-8", env={**os.environ, "RATCHET_PYTHON": sys.executable})
+                           text=True, encoding="utf-8", env={**os.environ, "PROOFMARK_PYTHON": sys.executable})
         return p
 
     def commit(self, repo, files, delete=()):
@@ -510,8 +510,8 @@ command_pattern = '(script:|npm )'
         # The template's commented skip_patterns line holds the very markers the skip scan looks for.
         repo = git_repo(self.tmp() / "adopt", None, {"README.md": "x\n"})
         base = git(repo, "rev-parse", "HEAD")
-        template = (ROOT / "templates" / "ratchet.toml").read_text(encoding="utf-8")
-        self.commit(repo, {".ratchet.toml": template})
+        template = (ROOT / "templates" / "proofmark.toml").read_text(encoding="utf-8")
+        self.commit(repo, {".proofmark.toml": template})
         p = self.run_check(repo, base)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("nothing found", p.stdout)
@@ -539,7 +539,7 @@ command_pattern = '(script:|npm )'
         out = self.run_check(repo, base).stdout
         self.assertIn("Broad excepts added in source paths", out)
         self.assertIn("src/a.js: try { x() } catch (e) {}", out)
-        self.commit(repo, {".ratchet.toml": "[code]\nbroad_catch_pattern = ''\n",
+        self.commit(repo, {".proofmark.toml": "[code]\nbroad_catch_pattern = ''\n",
                            "src/a.js": "try { y() } catch (e) {}\n"})  # "" turns the scan off
         p = self.run_check(repo, "HEAD~1")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""A project's ratchet settings: its committed .ratchet.toml merged over generic defaults. Standard library only.
+"""A project's proofmark settings: its committed .proofmark.toml merged over generic defaults. Standard library only.
 
-  ratchet_config.py show [--repo P] [--json]   every setting, where it came from, and any problems
-  ratchet_config.py get KEY [--repo P]         one value: text as is, a list one item per line, a table as JSON
-  ratchet_config.py check [--repo P]           exit 1 when the file has problems (unknown keys, wrong types, bad regexes)
+  proofmark_config.py show [--repo P] [--json]   every setting, where it came from, and any problems
+  proofmark_config.py get KEY [--repo P]         one value: text as is, a list one item per line, a table as JSON
+  proofmark_config.py check [--repo P]           exit 1 when the file has problems (unknown keys, wrong types, bad regexes)
 
-Project values live in .ratchet.toml at the repository root (committed). Machine values live in RATCHET_* environment
-variables (never committed); where both exist the variable wins (RATCHET_DEV_DEPLOY over deploy.dev_command,
-RATCHET_DEV_URL over deploy.dev_url, RATCHET_TRANSCRIPTS over metrics.transcripts). With no .ratchet.toml every value
+Project values live in .proofmark.toml at the repository root (committed). Machine values live in PROOFMARK_* environment
+variables (never committed); where both exist the variable wins (PROOFMARK_DEV_DEPLOY over deploy.dev_command,
+PROOFMARK_DEV_URL over deploy.dev_url, PROOFMARK_TRANSCRIPTS over metrics.transcripts). With no .proofmark.toml every value
 is a default.
 
 Imported, it gives load(repo) -> Config and find_root(start) -> Path. The MCP server loads this same file (one
@@ -29,7 +29,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-FILENAME = ".ratchet.toml"
+FILENAME = ".proofmark.toml"
 NO_FILE_NOTE = f"no {FILENAME}; using defaults"
 
 # The self-check classes. The ids are stable: metrics, models.json, lean briefs and review rounds use them.
@@ -42,8 +42,8 @@ DERIVED_KEYS = ("project.name", "project.github_repo", "project.default_branch")
 
 # An environment variable that, when set and not empty, wins over the key. A list key's variable holds its items
 # separated by os.pathsep (":", ";" on Windows).
-ENV_OVERRIDES = {"deploy.dev_command": "RATCHET_DEV_DEPLOY", "deploy.dev_url": "RATCHET_DEV_URL",
-                 "metrics.transcripts": "RATCHET_TRANSCRIPTS"}
+ENV_OVERRIDES = {"deploy.dev_command": "PROOFMARK_DEV_DEPLOY", "deploy.dev_url": "PROOFMARK_DEV_URL",
+                 "metrics.transcripts": "PROOFMARK_TRANSCRIPTS"}
 
 # The longest a delegated job may run, in minutes (delegate.timeout_minutes and delegate_start's argument).
 MAX_TIMEOUT_MINUTES = 24 * 60
@@ -190,7 +190,7 @@ DEFAULTS: dict[str, Any] = {
         "dev_url": "",
     },
     "handoff": {
-        "dir": "~/.ratchet/handoff/{project}",
+        "dir": "~/.proofmark/handoff/{project}",
     },
 }
 
@@ -326,7 +326,7 @@ def _run_git(cwd: Path | str, *args: str) -> str | None:
 
 def find_root(start: str | os.PathLike | None = None) -> Path:
     """The git toplevel of `start` (a worktree's own toplevel). Outside git: the nearest folder upward holding a
-    .ratchet.toml, else `start` itself (its folder when it is a file)."""
+    .proofmark.toml, else `start` itself (its folder when it is a file)."""
     p = Path(start if start is not None else os.getcwd()).expanduser().resolve()
     if p.is_file():
         p = p.parent
@@ -414,7 +414,7 @@ def main_worktree(root: str | os.PathLike) -> str:
 
 
 def transcript_globs(cfg: "Config") -> list[str]:
-    """Where the project's Claude Code transcripts are: metrics.transcripts ($RATCHET_TRANSCRIPTS wins, its globs
+    """Where the project's Claude Code transcripts are: metrics.transcripts ($PROOFMARK_TRANSCRIPTS wins, its globs
     separated by os.pathsep), else Claude Code's folders under $CLAUDE_CONFIG_DIR or ~/.claude for the main worktree,
     this worktree and the worktrees under or beside them (their names start with the main one's and "-"). The metrics
     script and server_info both use this."""
@@ -639,9 +639,9 @@ class Config:
     def __init__(self, root: Path, source: Path | None, values: dict, problems: list[str], notes: list[str],
                  file_keys: set[str], derived: set[str]):
         self.root = root
-        self.source = source  # the .ratchet.toml read, or None
+        self.source = source  # the .proofmark.toml read, or None
         self.problems = problems  # what is wrong with the file; each a sentence naming the key
-        self.notes = notes  # e.g. "no .ratchet.toml; using defaults"
+        self.notes = notes  # e.g. "no .proofmark.toml; using defaults"
         self.file_keys = file_keys  # keys the file set (and that passed validation)
         self.derived = derived  # keys whose value came from git or another key
         self._values = values
@@ -731,7 +731,7 @@ def clear_cache() -> None:
 
 def load(repo: str | os.PathLike | None = None) -> Config:
     """The settings of the repository holding `repo` (default: the current folder): defaults merged with its
-    .ratchet.toml. Cached by (root, the file's mtime), so an edit is seen on the next call. Values worked out from git
+    .proofmark.toml. Cached by (root, the file's mtime), so an edit is seen on the next call. Values worked out from git
     (DERIVED_KEYS) are worked out again on every call, so a new origin remote or default branch is seen too."""
     root = find_root(repo)
     path = root / FILENAME
@@ -817,7 +817,7 @@ def main(argv: list[str] | None = None) -> int:
     for s in (sys.stdout, sys.stderr):
         if hasattr(s, "reconfigure"):
             s.reconfigure(encoding="utf-8")
-    ap = argparse.ArgumentParser(prog="ratchet_config.py", description="A project's ratchet settings.")
+    ap = argparse.ArgumentParser(prog="proofmark_config.py", description="A project's proofmark settings.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("show", help="every setting, where it came from, and any problems")
     p.add_argument("--repo")
@@ -825,18 +825,18 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("get", help="one setting: text as is, a list one item per line, a table as JSON")
     p.add_argument("key")
     p.add_argument("--repo")
-    p = sub.add_parser("check", help="exit 1 when .ratchet.toml has problems")
+    p = sub.add_parser("check", help="exit 1 when .proofmark.toml has problems")
     p.add_argument("--repo")
     a = ap.parse_args(argv)
     if a.repo and not Path(a.repo).expanduser().is_dir():
-        print(f"ratchet_config: --repo {a.repo}: no such folder", file=sys.stderr)
+        print(f"proofmark_config: --repo {a.repo}: no such folder", file=sys.stderr)
         return 2
     cfg = load(a.repo)
     if a.cmd == "get":
         try:
             v = cfg.get(a.key)
         except KeyError as e:
-            print(f"ratchet_config: {e.args[0]}", file=sys.stderr)
+            print(f"proofmark_config: {e.args[0]}", file=sys.stderr)
             return 2
         _print_value(v)
         return 0

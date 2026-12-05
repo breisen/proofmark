@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure whether the ratchet workflow is working in this project. Standard library only; reads local files and,
+"""Measure whether the proofmark workflow is working in this project. Standard library only; reads local files and,
 with --github, the GitHub CLI. Writes only the metrics log.
 
   metrics report [--split DATE|none] [--since DATE] [--github] [--json] [--by change [--limit N]] [--all-projects]
@@ -23,28 +23,28 @@ with --github, the GitHub CLI. Writes only the metrics log.
   metrics escaped --change ID --found-by owner|dev|review|ci|user [--class CLASS] [--issue N] [--note TEXT]
       Log a bug found in code that had already been merged.
 
-Every command takes --repo PATH: the project (default: the current folder). Its .ratchet.toml,
-read with ratchet_config.py beside this script, gives the project's name (each record carries it), its GitHub
+Every command takes --repo PATH: the project (default: the current folder). Its .proofmark.toml,
+read with proofmark_config.py beside this script, gives the project's name (each record carries it), its GitHub
 repository (project.github_repo) and bug label (github.bug_label), its default branch, how a full long-check run looks
 (long_check.run_pattern, long_check.command and long_check.list_parts; not counted when the project has no long
 check), the targets (metrics.targets), the peak threshold (metrics.peak_threshold), the round limit
 (review.max_rounds) and the default --split (metrics.adopted).
 
-The log is $RATCHET_METRICS_LOG, or ~/.claude/ratchet-metrics.jsonl. Transcripts are found with $RATCHET_TRANSCRIPTS
+The log is $PROOFMARK_METRICS_LOG, or ~/.claude/proofmark-metrics.jsonl. Transcripts are found with $PROOFMARK_TRANSCRIPTS
 (a glob of project folders; several are separated by the system's path separator), else metrics.transcripts, else
 Claude Code's own folders for this repository: ~/.claude/projects (or $CLAUDE_CONFIG_DIR/projects) holds one folder per
 working folder, named by its absolute path with every character that isn't a letter or a digit turned into "-", so the
 main worktree's folder and its worktrees' folders (which start with that name and "-") are read. --by change reads
-delegated jobs from $RATCHET_DELEGATE_DIR, or ~/.cache/ratchet/delegate (the MCP server's setting). --github runs
-$RATCHET_GH_CLI, or gh on PATH.
+delegated jobs from $PROOFMARK_DELEGATE_DIR, or ~/.cache/proofmark/delegate (the MCP server's setting). --github runs
+$PROOFMARK_GH_CLI, or gh on PATH.
 """
 import argparse, bisect, datetime as dt, glob, json, os, re, statistics, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import ratchet_config  # noqa: E402  (beside this script, in the plugin and in a checkout's copy alike)
+import proofmark_config  # noqa: E402  (beside this script, in the plugin and in a checkout's copy alike)
 
-JOBS = os.path.expanduser(os.environ.get("RATCHET_DELEGATE_DIR", "~/.cache/ratchet/delegate"))
-LOG = os.path.expanduser(os.environ.get("RATCHET_METRICS_LOG", "~/.claude/ratchet-metrics.jsonl"))
+JOBS = os.path.expanduser(os.environ.get("PROOFMARK_DELEGATE_DIR", "~/.cache/proofmark/delegate"))
+LOG = os.path.expanduser(os.environ.get("PROOFMARK_METRICS_LOG", "~/.claude/proofmark-metrics.jsonl"))
 FOUND_BY = ("owner", "dev", "review", "ci", "user")
 BY_MODEL = ("found", "confirmed", "gating", "rejected", "only_it")
 # A branch's activity more than this many days apart is two changes (a branch name used again later).
@@ -66,7 +66,7 @@ TARGET_TEXT = {
     "fix_induced_per_round": "gating findings in a fix's own code, per round after the first",
 }
 
-# The project's settings, filled in by setup() from its .ratchet.toml before any command runs.
+# The project's settings, filled in by setup() from its .proofmark.toml before any command runs.
 CFG = None
 PROJECT = ""            # project.name: written on each record; a report reads only its own records
 ALL_PROJECTS = False    # --all-projects: read every project's records
@@ -85,17 +85,17 @@ PART_WORDS = 0          # the words long_check.command has after its first two, 
 LIST_RUN = None         # long_check.list_parts as a regex: a run that only lists the parts
 
 
-# Shared with server_info, so both read the same folders: see ratchet_config.transcript_globs.
-encode_folder = ratchet_config.encode_folder
-main_worktree = ratchet_config.main_worktree
-transcript_globs = ratchet_config.transcript_globs
+# Shared with server_info, so both read the same folders: see proofmark_config.transcript_globs.
+encode_folder = proofmark_config.encode_folder
+main_worktree = proofmark_config.main_worktree
+transcript_globs = proofmark_config.transcript_globs
 
 
 def setup(repo, all_projects=False):
     """Read the project's settings into the module's globals."""
     global CFG, PROJECT, ALL_PROJECTS, REPO, BUG_LABEL, TRANSCRIPTS, TARGETS, PEAK, MAX_ROUNDS, PLACEHOLDER
     global LONG_RUN, PART_FLAG, PART_WORDS, LIST_RUN
-    CFG = cfg = ratchet_config.load(repo)
+    CFG = cfg = proofmark_config.load(repo)
     PROJECT, ALL_PROJECTS = cfg.get("project.name"), all_projects
     REPO, BUG_LABEL = cfg.get("project.github_repo"), cfg.get("github.bug_label")
     TRANSCRIPTS = transcript_globs(cfg)
@@ -275,12 +275,12 @@ def leads():
 
 
 def gh():
-    """$RATCHET_GH_CLI (a .py file runs with this Python; tests use a fake), else gh on PATH."""
-    exe = os.environ.get("RATCHET_GH_CLI") or "gh"
+    """$PROOFMARK_GH_CLI (a .py file runs with this Python; tests use a fake), else gh on PATH."""
+    exe = os.environ.get("PROOFMARK_GH_CLI") or "gh"
     return [sys.executable, exe] if exe.endswith(".py") else [exe]
 
 
-NO_REPO = "project.github_repo is unknown (set it in .ratchet.toml, or add an origin remote)"
+NO_REPO = "project.github_repo is unknown (set it in .proofmark.toml, or add an origin remote)"
 
 
 def github_bugs(since):
@@ -313,7 +313,7 @@ def pct(xs, q):
 
 
 def config_notes():
-    """The project's .ratchet.toml notes and problems, for a report's notes."""
+    """The project's .proofmark.toml notes and problems, for a report's notes."""
     return [f"config: {n}" for n in CFG.notes] + [f"config problem: {p}" for p in CFG.problems]
 
 

@@ -13,12 +13,12 @@ SHARED FILES other agents also edit: <those in shared_files this task touches, a
   Keep your changes to them small and contiguous so the combine is easy.
 START FROM: <files and functions likely involved; what's already been ruled out>
 
-RULES: load the ratchet workflow skill (ratchet:workflow in Claude Code, ratchet in
+RULES: load the proofmark workflow skill (proofmark:workflow in Claude Code, proofmark in
 .agents/skills) and follow §3–§4: the firm rules in <rules.file> and <rules.extra, one per line>,
 prove-it for bugs (the test fails on BASE first), the self-check classes, revert proof for every fix and
-guard. If your worktree has no .agents/skills/ratchet, read it in the main checkout (the folder above
+guard. If your worktree has no .agents/skills/proofmark, read it in the main checkout (the folder above
 `git rev-parse --git-common-dir`), or run `python bootstrap.py skills --repo <worktree>` from the
-ratchet repository.
+proofmark repository.
 - Fictional data only. Don't read .env files or real user data.   (unless rules.fictional_data is false)
 - Run tests with: <tests.run_one>. Run only the tests your change touches, plus the ones select_tests adds.
 - Long check (only when the project sets long_check.command): run only your own new checks; don't run the

@@ -5,13 +5,13 @@
 # the test folders. Each hit needs a reason (a comment beside it, or a line in the report), or it is a blocking
 # finding. Exit 1 when there are hits, 0 when none. Local only: no network, no hooks.
 #
-# Run it in the repository. Its settings come from the project's .ratchet.toml, read with ratchet_config.py beside
-# this script (Python 3.11+: $RATCHET_PYTHON, else python3, else python): tests.dirs and tests.files (the changed files
+# Run it in the repository. Its settings come from the project's .proofmark.toml, read with proofmark_config.py beside
+# this script (Python 3.11+: $PROOFMARK_PYTHON, else python3, else python): tests.dirs and tests.files (the changed files
 # it names count as tests too), tests.assert_pattern, tests.skip_patterns, code.paths (empty: every path outside the
 # tests and docs.paths), code.broad_catch_pattern (empty: no broad-catch scan), ci.paths and ci.command_pattern. The
 # patterns are matched by awk and grep -E, so they are kept to what POSIX extended regular expressions and Python's re
-# both read; `ratchet_config.py check` refuses the rest ((?...), \d, \w, \s, and \b in the awk ones). The project's
-# .ratchet.toml is left out of the skip scan: the markers in it are settings.
+# both read; `proofmark_config.py check` refuses the rest ((?...), \d, \w, \s, and \b in the awk ones). The project's
+# .proofmark.toml is left out of the skip scan: the markers in it are settings.
 set -eu
 [ $# -ge 1 ] || { echo "usage: check-weakened BASE [HEAD]" >&2; exit 2; }
 base=$1 head=${2:-HEAD}
@@ -26,7 +26,7 @@ cfg_prog='
 import shlex, subprocess, sys
 sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 sys.path.insert(0, sys.argv[1])
-import ratchet_config as rc
+import proofmark_config as rc
 c = rc.load(sys.argv[2])
 def out(name, v):
     print(name + "=" + shlex.quote("\n".join(v) if isinstance(v, list) else str(v)))
@@ -49,16 +49,16 @@ out("ci_re", c.get("ci.command_pattern"))
 out("assert_re", c.get("tests.assert_pattern"))
 out("skip_re", "|".join(c.get("tests.skip_patterns")))
 for p in c.problems:
-    print("echo " + shlex.quote("check-weakened: .ratchet.toml: " + p) + " >&2")
+    print("echo " + shlex.quote("check-weakened: .proofmark.toml: " + p) + " >&2")
 '
 settings=
-for py in "${RATCHET_PYTHON:-}" python3 python; do
+for py in "${PROOFMARK_PYTHON:-}" python3 python; do
   [ -n "$py" ] || continue
   if settings=$("$py" -c "$cfg_prog" "$here" "$(pwd)" "$base" "$head" 2>/dev/null); then break; fi
   settings=
 done
 [ -n "$settings" ] ||
-  { echo "check-weakened: needs Python 3.11+ to read .ratchet.toml (set RATCHET_PYTHON)" >&2; exit 2; }
+  { echo "check-weakened: needs Python 3.11+ to read .proofmark.toml (set PROOFMARK_PYTHON)" >&2; exit 2; }
 eval "$settings"
 
 # From here a list expands, unquoted, to one word per line and never to file names.

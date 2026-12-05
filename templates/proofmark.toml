@@ -1,12 +1,12 @@
-# .ratchet.toml: this project's settings for the ratchet workflow. Commit it at the repository root.
+# .proofmark.toml: this project's settings for the proofmark workflow. Commit it at the repository root.
 #
 # Every setting below is commented out and shows its default. Uncomment a line and change it only where this project
-# differs. An unknown key or a wrong type is reported as a problem (`ratchet_config.py check`), never ignored.
+# differs. An unknown key or a wrong type is reported as a problem (`proofmark_config.py check`), never ignored.
 # Optional features stay off until you set the key that turns them on.
 #
-# Values that belong to one machine (paths, URLs, commands with local paths) go in RATCHET_* environment variables,
-# never here: RATCHET_DEV_DEPLOY and RATCHET_DEV_URL win over [deploy], and RATCHET_TRANSCRIPTS wins over [metrics]
-# transcripts; RATCHET_METRICS_LOG and RATCHET_SUGGESTIONS_DB have no key here.
+# Values that belong to one machine (paths, URLs, commands with local paths) go in PROOFMARK_* environment variables,
+# never here: PROOFMARK_DEV_DEPLOY and PROOFMARK_DEV_URL win over [deploy], and PROOFMARK_TRANSCRIPTS wins over [metrics]
+# transcripts; PROOFMARK_METRICS_LOG and PROOFMARK_SUGGESTIONS_DB have no key here.
 #
 # Regexes are written as '...' literal strings, so a backslash is just a backslash. The ones check-weakened matches
 # with grep -E and awk (tests.assert_pattern, tests.skip_patterns, code.broad_catch_pattern, ci.command_pattern) keep
@@ -35,7 +35,7 @@
 # What counts as docs (the DOC self-check class): folders and globs.
 #paths = ["docs/", "*.md"]
 # A code-graph output folder (e.g. "graphify-out"). When set, agents ask the code-graph tool that built it first
-# (e.g. graphify's MCP server: query_graph, affected); ratchet doesn't provide those tools.
+# (e.g. graphify's MCP server: query_graph, affected); proofmark doesn't provide those tools.
 #code_graph_dir = ""
 
 #[rules]
@@ -244,11 +244,11 @@
 #[deploy]
 # Redeploy the dev instance from the default branch after every merge, and check it answers.
 #dev_after_merge = false
-# The command that deploys dev. RATCHET_DEV_DEPLOY wins.
+# The command that deploys dev. PROOFMARK_DEV_DEPLOY wins.
 #dev_command = ""
-# Where dev answers. RATCHET_DEV_URL wins.
+# Where dev answers. PROOFMARK_DEV_URL wins.
 #dev_url = ""
 
 #[handoff]
 # Where a lead writes its handoff notes. {project} becomes project.name.
-#dir = "~/.ratchet/handoff/{project}"
+#dir = "~/.proofmark/handoff/{project}"

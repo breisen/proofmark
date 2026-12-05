@@ -1,7 +1,7 @@
 """Connect to the server the way an agent would and report what answers. bootstrap.py runs this with the project's
 virtual environment; it prints one JSON object and exits 1 when any check fails.
 
-  python -m ratchet_mcp.selfcheck [--http URL_BASE] [--stdio] [--dev]
+  python -m proofmark_mcp.selfcheck [--http URL_BASE] [--stdio] [--dev]
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ async def run(http: str | None, stdio: bool, dev: bool) -> dict:
             out["http /mcp/dev"] = await _tools(f"{base}/mcp/dev")
     if stdio:
         for which in ("main", "dev") if dev else ("main",):
-            params = StdioServerParameters(command=sys.executable, args=["-m", "ratchet_mcp", "--stdio", which],
+            params = StdioServerParameters(command=sys.executable, args=["-m", "proofmark_mcp", "--stdio", which],
                                            cwd=str(ROOT))
             out[f"stdio {which}"] = await _tools(params)
     return out

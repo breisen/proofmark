@@ -17,9 +17,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from ratchet_mcp import config as rc  # noqa: E402
-from ratchet_mcp import delegate as d  # noqa: E402
-from ratchet_mcp import tools as t  # noqa: E402
+from proofmark_mcp import config as rc  # noqa: E402
+from proofmark_mcp import delegate as d  # noqa: E402
+from proofmark_mcp import tools as t  # noqa: E402
 
 WINDOWS = os.name == "nt"
 DELEGATE_ON = "\n[delegate]\nenabled = true\ntimeout_minutes = 30\n"
@@ -157,9 +157,9 @@ class Delegate(unittest.TestCase):
         cls.repo = Path(cls.fx["path"])
         cls.base = cls.fx["head"]
         # Delegation is off by default: this project turns it on, with its own default timeout.
-        toml = cls.repo / ".ratchet.toml"
+        toml = cls.repo / ".proofmark.toml"
         toml.write_text(toml.read_text(encoding="utf-8") + DELEGATE_ON, encoding="utf-8", newline="\n")
-        for args in (["add", ".ratchet.toml"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit",
+        for args in (["add", ".proofmark.toml"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit",
                                                 "-q", "-m", "turn delegation on"]):
             subprocess.run(["git", *args], cwd=cls.repo, check=True, capture_output=True)
 
@@ -173,8 +173,8 @@ class Delegate(unittest.TestCase):
         fake = self.tmp / "fake_agy.py"
         fake.write_text(FAKE_AGY, encoding="utf-8", newline="\n")
         self.argv_file = self.tmp / "argv.json"
-        env = {"RATCHET_DELEGATE_DIR": str(self.tmp / "jobs"), "RATCHET_DELEGATE_WORKTREES": str(self.tmp / "wt"),
-               "RATCHET_AGY_CLI": str(fake), "FAKE_AGY_MODE": "ok", "FAKE_AGY_ARGV": str(self.argv_file)}
+        env = {"PROOFMARK_DELEGATE_DIR": str(self.tmp / "jobs"), "PROOFMARK_DELEGATE_WORKTREES": str(self.tmp / "wt"),
+               "PROOFMARK_AGY_CLI": str(fake), "FAKE_AGY_MODE": "ok", "FAKE_AGY_ARGV": str(self.argv_file)}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(rmtree, self.tmp)  # runs last
@@ -236,10 +236,10 @@ class Delegate(unittest.TestCase):
         self.assertEqual(r["warnings"], [])
         self.assertNotIn("log", r)  # stderr.txt shows no progress in json mode
         cfg = json.loads((wt / ".agents" / "mcp_config.json").read_text(encoding="utf-8"))
-        e = cfg["mcpServers"]["ratchet"]
-        self.assertEqual(e["env"], {"RATCHET_REPO": str(wt)})
-        self.assertEqual(e["args"], ["-m", "ratchet_mcp", "--stdio", "main"])
-        self.assertTrue((wt / ".agents" / "skills" / "ratchet" / "SKILL.md").is_file())
+        e = cfg["mcpServers"]["proofmark"]
+        self.assertEqual(e["env"], {"PROOFMARK_REPO": str(wt)})
+        self.assertEqual(e["args"], ["-m", "proofmark_mcp", "--stdio", "main"])
+        self.assertTrue((wt / ".agents" / "skills" / "proofmark" / "SKILL.md").is_file())
 
         s = self.wait(r["job"])
         self.assertEqual(s["state"], "done", s)
@@ -393,7 +393,7 @@ class Delegate(unittest.TestCase):
 
     def test_a_live_agy_whose_runner_died_keeps_the_job_running_and_the_lock_held(self):
         """The one-agy rule: a runner can die (OOM, a kill) while agy goes on, and agy is what must not run twice."""
-        root = Path(os.environ["RATCHET_DELEGATE_DIR"])
+        root = Path(os.environ["PROOFMARK_DELEGATE_DIR"])
         jd = root / "20261205-000000-abcdef"
         jd.mkdir(parents=True)
         (jd / "job.json").write_text("{}", encoding="utf-8")
@@ -526,7 +526,7 @@ class Delegate(unittest.TestCase):
     def test_the_job_outlives_a_tree_kill_of_whoever_started_it(self):
         os.environ["FAKE_AGY_MODE"] = "delay"
         os.environ["FAKE_AGY_DELAY"] = "5"
-        code = ("import json, sys, time; sys.path.insert(0, sys.argv[1]); from ratchet_mcp import delegate as d; "
+        code = ("import json, sys, time; sys.path.insert(0, sys.argv[1]); from proofmark_mcp import delegate as d; "
                 "r = d.delegate_start(brief=sys.argv[2], base=sys.argv[3], branch='delegate/orphan', repo=sys.argv[4]); "
                 "print(json.dumps(r), flush=True); time.sleep(120)")
         p = subprocess.Popen([sys.executable, "-c", code, str(ROOT), BRIEF, self.base, str(self.repo)],
@@ -587,7 +587,7 @@ class Delegate(unittest.TestCase):
         self.assertNotEqual(d.worktree_dir(self.repo, "a/b"), d.worktree_dir(self.repo, "a-b"))
 
     def test_the_remove_command_works_from_anywhere_with_spaces_in_the_path(self):
-        os.environ["RATCHET_DELEGATE_WORKTREES"] = str(self.tmp / "work trees")
+        os.environ["PROOFMARK_DELEGATE_WORKTREES"] = str(self.tmp / "work trees")
         r, s = self.run_ok("delegate/spaced")
         sh = shutil.which("sh")
         if not sh:
@@ -644,15 +644,15 @@ class Delegate(unittest.TestCase):
             d.delegate_start(brief=BRIEF, base="nope", branch="delegate/x", repo=str(self.repo))
         with self.assertRaises(t.ToolError):
             d.delegate_status("../etc")
-        os.environ["RATCHET_AGY_CLI"] = str(self.tmp / "missing.py")
+        os.environ["PROOFMARK_AGY_CLI"] = str(self.tmp / "missing.py")
         with self.assertRaises(t.ToolError) as cm:
             self.start("delegate/x")
-        self.assertIn("RATCHET_AGY_CLI", str(cm.exception))
+        self.assertIn("PROOFMARK_AGY_CLI", str(cm.exception))
         self.assertEqual(t.git(self.repo, "branch", "--list", "delegate/x"), "")
         self.assertFalse(self.lock().exists())
 
     def test_it_refuses_unless_the_project_turns_it_on(self):
-        toml = self.repo / ".ratchet.toml"
+        toml = self.repo / ".proofmark.toml"
         on = toml.read_text(encoding="utf-8")
         self.addCleanup(rc.clear_cache)
         self.addCleanup(toml.write_text, on, encoding="utf-8", newline="\n")
@@ -683,7 +683,7 @@ class Delegate(unittest.TestCase):
         self.assertEqual(s["commits"], [])
 
     def test_parse_agy_finds_the_object_after_noise(self):
-        from ratchet_mcp.delegate_runner import parse_agy
+        from proofmark_mcp.delegate_runner import parse_agy
         self.assertEqual(parse_agy('{"status": "SUCCESS"}'), {"status": "SUCCESS"})
         self.assertEqual(parse_agy('warning: x\n{"status": "SUCCESS", "response": "a\\nb"}\n'),
                          {"status": "SUCCESS", "response": "a\nb"})

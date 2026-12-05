@@ -281,7 +281,9 @@ def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, esca
                 continue
             a_pick = {"model": mid, "quota": why}
             break
-    res = {"role": entry["role"], "what": entry.get("what"), "claude": c_pick, "antigravity": a_pick,
+    res = {"role": entry["role"], "what": entry.get("what"), "claude": c_pick,
+           "model": c_pick["model"] if c_pick else None, "effort": c_pick["effort"] if c_pick else None,
+           "agent_options": dict(c_pick) if c_pick else None, "antigravity": a_pick,
            "antigravity_when": entry.get("antigravity_when"), "why": entry.get("why"), "passed_over": passed}
     if short and entry.get("short"):
         if a_pick:
@@ -309,7 +311,9 @@ def models(role: str | None = None, refresh: bool = False, size: str | None = No
     risk (the project's review.risks), or the change touches a class in review.risk_classes; a review role then takes
     the security-review model. escalate: 1, 2, … for each time the same class has failed two rounds in a row; it climbs
     the role's ladder. A model in the project's models.ask_first is offered, never picked: ask the owner before using
-    it. repo: the project whose .proofmark.toml applies (default $PROOFMARK_REPO; defaults without either)."""
+    it. repo: the project whose .proofmark.toml applies (default $PROOFMARK_REPO; defaults without either).
+    Each role has `model` and `effort` (the Claude pick) and `agent_options` ({"model", "effort"}): pass those into the
+    agent or workflow stage's options, never letting an agent inherit the session's model."""
     cfg = project_config(repo)
     path = roles_file(cfg)
     table = load_roles(path)

@@ -14,12 +14,36 @@ with --github, the GitHub CLI. Writes only the metrics log.
       pull requests and their size (lines added and removed).
       The log is shared by every project on the machine: a report reads this project's records (and old ones that
       name no project); --all-projects reads every project's. Transcripts are always this project's.
+      Every report weighs tokens by what they cost (see WEIGHTS below): weighted_k is input-token equivalents. With
+      --by change it also compares the [experiments] switches: weighted cost per change and gating findings per
+      round, by review tier, for each set of switches the rounds were logged under, with how many changes each
+      figure rests on. The plain report compares the rounds alone the same way.
   metrics round --change ID --round N --gating G --other O [--confirmed C --rejected R --unresolved U]
-                [--fix-induced F] [--tests-added T] [--classes CLASS,CLASS] [--note TEXT]
+                [--fix-induced F] [--fixed X] [--tests-added T] [--classes CLASS,CLASS] [--note TEXT]
+                [--tier none|light|standard|deep] [--action stop|re-review|escalate|tell-owner]
+                [--verified V] [--auto-accepted A] [--audited N --audit-rejected R]
                 [--role pr-review --model opus --effort high] [--by-model JSON]
       Log one review round, after its findings are sorted (workflow §6). --classes are self-check class ids (ACC ...
       TEST). --role, --model and --effort say who reviewed; --by-model counts findings per model that found them:
       {"opus": {"found": 4, "confirmed": 3, "gating": 1, "rejected": 1, "only_it": 2}, "sonnet": {...}}.
+      --fix-induced counts gating findings in code the previous round's fixes added; --fixed the gating findings
+      fixed (and checked) before --action stop. --verified counts findings a verifier judged, --auto-accepted those
+      accepted on a recorded artifact with no verifier, --audited and --audit-rejected the backlog audit sample and
+      how many of it the verifier rejected. --tier is the round's review tier and --action what comes next.
+      A record that can't be right is refused, so the log stays fit to measure with:
+        fix_induced or fixed above gating, audit_rejected above audited;
+        a round number not above every round already logged for the change (gaps are fine: a round may be skipped);
+        a tier below one an earlier round of the change logged (a tier only goes up within a change);
+        --action stop while gating findings are left unfixed (gating above fixed).
+      Every record (round and escaped) also stores the project's [experiments] switches as they were when written.
+  metrics drift [--since DATE] [--json] [--limit N]
+      Which model and effort each Claude Code subagent actually ran with, against what the models table
+      (models.file, or the bundled models.json) gives its role. The model comes from the subagent's .meta.json
+      beside its transcript (else the model its calls name); the effort from the transcript's lines (Claude Code
+      writes it there, not in .meta.json). The role is told, in this order, from the agent type (proofmark:reviewer,
+      or a role name), from the description's first word (pr-review: ..., verify: ...) and from the Workflow phase
+      (Review, Verify, Fix, Implement, Build); an agent whose role can't be told is counted apart. inherited counts
+      agents started without naming a model (.meta.json's modelNotNamed): they ran on the session's model.
   metrics escaped --change ID --found-by owner|dev|review|ci|user [--class CLASS] [--issue N] [--note TEXT]
       Log a bug found in code that had already been merged.
 
@@ -57,6 +81,59 @@ MIN_CHANGE_FRESH = 100_000
 # Nothing under this counts as a change, PR or not: a session that only linked a pull request someone else wrote.
 MIN_ANY_CHANGE = 10_000
 
+# Weighted cost, in input-token equivalents of the call's own model: each kind of token at its price over the
+# model's plain input price. Cache reads 0.1; cache writes 1.25 for the five-minute cache and 2 for the one-hour
+# cache (usage.cache_creation splits them; without the split all are taken as five-minute); output at the model's
+# output price over its input price, from OUTPUT_RATIO by the model id's family (Anthropic's list prices: 5 for every
+# current Claude model; fable is assumed the same), else DEFAULT_OUTPUT_RATIO. Thinking tokens are billed as output
+# and are already in output_tokens. Weighted cost compares changes on the same model mix; it isn't dollars.
+WEIGHTS = {"input": 1.0, "cache_read": 0.1, "cache_write_5m": 1.25, "cache_write_1h": 2.0}
+OUTPUT_RATIO = {"opus": 5.0, "sonnet": 5.0, "haiku": 5.0, "fable": 5.0}
+DEFAULT_OUTPUT_RATIO = 5.0
+FAMILIES = ("opus", "sonnet", "haiku", "fable")
+# Review tiers in rising order, and what a round says comes next.
+TIERS = ("none", "light", "standard", "deep")
+ACTIONS = ("stop", "re-review", "escalate", "tell-owner")
+# The [experiments] switches (see proofmark_config.EXPERIMENTS); a record without them predates the switches: all off.
+SWITCHES = proofmark_config.EXPERIMENTS
+# drift: a role agent's name -> the models-table roles it may stand for, first found wins; and a Workflow phase or
+# description's first word -> the same. Anything else that names a role in the table is that role.
+AGENT_ROLES = {"implementer": ("implement",), "fixer": ("fix",), "reviewer": ("pr-review",),
+               "verifier": ("pr-verifier", "closing-verifier"), "check-runner": ("check-runner", "search"),
+               "implement": ("implement",), "build": ("implement",), "fix": ("fix",), "review": ("pr-review",),
+               "verify": ("pr-verifier", "closing-verifier")}
+
+
+def family(model):
+    """opus, sonnet, haiku or fable for a model id (claude-opus-5-5, opus), else the id itself ("" for none)."""
+    m = str(model or "").lower()
+    return next((f for f in FAMILIES if f in m), m)
+
+
+def weighted(model, u):
+    """A call's usage in input-token equivalents (see WEIGHTS)."""
+    n = lambda k, d=u: int((d or {}).get(k) or 0)  # noqa: E731
+    write = n("cache_creation_input_tokens")
+    split = u.get("cache_creation") if isinstance(u.get("cache_creation"), dict) else None
+    hour = n("ephemeral_1h_input_tokens", split) if split else 0
+    hour = min(hour, write)
+    ratio = OUTPUT_RATIO.get(family(model), DEFAULT_OUTPUT_RATIO)
+    return (n("input_tokens") * WEIGHTS["input"] + n("cache_read_input_tokens") * WEIGHTS["cache_read"]
+            + (write - hour) * WEIGHTS["cache_write_5m"] + hour * WEIGHTS["cache_write_1h"]
+            + n("output_tokens") * ratio)
+
+
+def switches_label(rec):
+    """The experiments a record was written under: "none", or the switches on, joined by "+"."""
+    e = rec.get("experiments") if isinstance(rec.get("experiments"), dict) else {}
+    on = [k for k in SWITCHES if e.get(k)]
+    return "+".join(on) if on else "none"
+
+
+def tier_rank(t):
+    return TIERS.index(t) if t in TIERS else -1
+
+
 # What each target measures. The figures come from metrics.targets; a target is a claim to test, not a fact.
 TARGET_TEXT = {
     "share_peak_over_threshold": "share of agents whose context passed metrics.peak_threshold tokens",
@@ -83,6 +160,8 @@ LONG_RUN = None
 PART_FLAG = None        # the flag before {part} in long_check.command ("--part"), or "" when {part} stands alone
 PART_WORDS = 0          # the words long_check.command has after its first two, {part} left out
 LIST_RUN = None         # long_check.list_parts as a regex: a run that only lists the parts
+EXPERIMENTS = {}        # [experiments]: switch -> on, stored on every record
+MODELS_FILE = ""        # models.file, resolved; "" = the bundled models.json beside this script's folder
 
 
 # Shared with server_info, so both read the same folders: see proofmark_config.transcript_globs.
@@ -94,8 +173,15 @@ transcript_globs = proofmark_config.transcript_globs
 def setup(repo, all_projects=False):
     """Read the project's settings into the module's globals."""
     global CFG, PROJECT, ALL_PROJECTS, REPO, BUG_LABEL, TRANSCRIPTS, TARGETS, PEAK, MAX_ROUNDS, PLACEHOLDER
-    global LONG_RUN, PART_FLAG, PART_WORDS, LIST_RUN
+    global LONG_RUN, PART_FLAG, PART_WORDS, LIST_RUN, EXPERIMENTS, MODELS_FILE
     CFG = cfg = proofmark_config.load(repo)
+    EXPERIMENTS = {k: bool(cfg.get(f"experiments.{k}")) for k in SWITCHES}
+    f = cfg.get("models.file")
+    if f:
+        f = os.path.expanduser(f)
+        MODELS_FILE = f if os.path.isabs(f) else os.path.join(str(cfg.root), f)
+    else:
+        MODELS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models.json")
     PROJECT, ALL_PROJECTS = cfg.get("project.name"), all_projects
     REPO, BUG_LABEL = cfg.get("project.github_repo"), cfg.get("github.bug_label")
     TRANSCRIPTS = transcript_globs(cfg)
@@ -158,6 +244,7 @@ def day(s):
 
 def append(rec):
     rec["project"] = PROJECT
+    rec["experiments"] = dict(EXPERIMENTS)
     rec["at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     with open(LOG, "a", encoding="utf-8") as f:
@@ -197,7 +284,7 @@ def scan_transcript(path):
     also each call's branch and message id, the pull requests linked in this repository (with their time), and the
     delegated jobs this session started with delegate_start (with theirs)."""
     calls, first, last, full, parts = {}, None, None, 0, 0
-    prs, jobs, starts = [], {}, set()
+    prs, jobs, starts, efforts = [], {}, set(), {}
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
@@ -213,6 +300,8 @@ def scan_transcript(path):
             n = re.fullmatch(r"#?(\d+)", str(d.get("prNumber") or "").strip())
             if n and ts and d.get("prRepository") in (None, REPO):
                 prs.append((ts, d.get("gitBranch"), int(n.group(1))))
+            if d.get("type") == "assistant" and isinstance(d.get("effort"), str) and d["effort"]:
+                efforts[d["effort"]] = efforts.get(d["effort"], 0) + 1
             m = d.get("message")
             if not isinstance(m, dict):
                 continue
@@ -232,20 +321,23 @@ def scan_transcript(path):
                 if c.get("type") == "tool_use" and c.get("name") == "Bash":
                     f_, p_ = long_check_run(str((c.get("input") or {}).get("command", "")))
                     full, parts = full + f_, parts + p_
-    peak = cum = fresh = out = 0
+    peak = cum = fresh = out = wt = 0
     models = {}
     timeline = []
+    weights = {}
     for mid, (ts, model, u, branch) in calls.items():
         ctx = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
         o = int(u.get("output_tokens") or 0)
         f = int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0) + o
-        peak, cum, out, fresh = max(peak, ctx + o), cum + ctx + o, out + o, fresh + f
+        w = weights[mid] = weighted(model, u)
+        peak, cum, out, fresh, wt = max(peak, ctx + o), cum + ctx + o, out + o, fresh + f, wt + w
         models[model] = models.get(model, 0) + 1
         timeline.append((ts or "", branch, f, mid))
     model = max(models, key=models.get) if models else None
+    effort = max(efforts, key=efforts.get) if efforts else None
     return {"start": first, "end": last, "calls": len(calls), "peak": peak, "cumulative": cum, "fresh": fresh, "output": out,
-            "model": model, "full_long_check": full, "part_long_check": parts,
-            "timeline": sorted(timeline, key=lambda x: x[0]), "prs": prs, "jobs": jobs}
+            "weighted": wt, "weights": weights, "model": model, "effort": effort, "full_long_check": full,
+            "part_long_check": parts, "timeline": sorted(timeline, key=lambda x: x[0]), "prs": prs, "jobs": jobs}
 
 
 def agents():
@@ -264,7 +356,8 @@ def agents():
                 m = json.load(f)
         except (OSError, json.JSONDecodeError):
             m = {}
-        a.update(type=m.get("agentType"), description=m.get("description"), path=p)
+        m = m if isinstance(m, dict) else {}
+        a.update(type=m.get("agentType"), description=m.get("description"), path=p, meta=m)
         out.append(a)
     return out
 
@@ -317,6 +410,43 @@ def config_notes():
     return [f"config: {n}" for n in CFG.notes] + [f"config problem: {p}" for p in CFG.problems]
 
 
+def change_label(rounds):
+    """A change's experiments and tier, from its logged rounds: the switches its rounds were logged under ("mixed"
+    when they differ) and the highest tier any round logged ("untiered" when none did)."""
+    labels = {switches_label(r) for r in rounds}
+    label = labels.pop() if len(labels) == 1 else ("mixed" if labels else "no round logged")
+    tiers = [r.get("tier") for r in rounds if r.get("tier") in TIERS]
+    tier = max(tiers, key=tier_rank) if tiers else ("untiered" if rounds else "no round logged")
+    return label, tier
+
+
+def compare(changes):
+    """The experiments comparison: for each set of switches, then each tier, how many changes, their rounds and
+    gating findings per round and, where `changes` gives a change's weighted cost (in tokens; None = not known), the
+    median weighted cost per change and how many changes it rests on. `changes` is [(rounds, weighted), ...]."""
+    out = {}
+    for rounds, cost in changes:
+        label, tier = change_label(rounds)
+        g = out.setdefault(label, {}).setdefault(tier, {"changes": 0, "rounds": 0, "gating": 0, "_cost": []})
+        g["changes"] += 1
+        g["rounds"] += len(rounds)
+        g["gating"] += sum(int(r.get("gating") or 0) for r in rounds)
+        for f in ("verified", "auto_accepted", "audited", "audit_rejected"):
+            if any(f in r for r in rounds):
+                g[f] = g.get(f, 0) + sum(int(r.get(f) or 0) for r in rounds)
+        if cost is not None:
+            g["_cost"].append(cost)
+    for label in out.values():
+        for g in label.values():
+            g["gating_per_round"] = round(g["gating"] / g["rounds"], 2) if g["rounds"] else None
+            costs = g.pop("_cost")
+            if costs:
+                g["changes_with_cost"] = len(costs)
+                g["median_weighted_k_per_change"] = round(statistics.median(costs) / 1000)
+    return {k: dict(sorted(v.items(), key=lambda t: (tier_rank(t[0]) < 0, tier_rank(t[0]), t[0])))
+            for k, v in sorted(out.items(), key=lambda t: (t[0] != "none", t[0]))}
+
+
 def report(a):
     split = day(a.split) if a.split else None
     since = day(a.since) if a.since else None
@@ -324,7 +454,8 @@ def report(a):
     if a.by == "change":
         return by_change(a, split, keep)
     res = {"project": "all" if ALL_PROJECTS else PROJECT, "split": a.split, "since": a.since, "agents": {},
-           "leads": {}, "rounds": {}, "models": {}, "escaped": {}, "github": {}, "notes": config_notes()}
+           "leads": {}, "rounds": {}, "experiments": {}, "models": {}, "escaped": {}, "github": {},
+           "notes": config_notes()}
     if LONG_RUN is None:
         res["notes"].append("full long-check runs aren't counted: the project sets no long_check.command "
                             "(or long_check.run_pattern)")
@@ -344,6 +475,8 @@ def report(a):
             "total_fresh_m": round(sum(x["fresh"] for x in xs) / 1e6, 1),
             "median_processed_k": round(statistics.median(x["cumulative"] for x in xs) / 1000),
             "median_output_k": round(statistics.median(x["output"] for x in xs) / 1000, 1),
+            "median_weighted_k": round(statistics.median(x["weighted"] for x in xs) / 1000),
+            "total_weighted_m": round(sum(x["weighted"] for x in xs) / 1e6, 1),
         }
         if LONG_RUN is not None:
             res["agents"][k]["full_long_check_per_agent"] = round(sum(x["full_long_check"] for x in xs) / len(xs), 3)
@@ -353,7 +486,8 @@ def report(a):
             lg.setdefault(period_of(x["start"], split), []).append(x)
     for k, xs in sorted(lg.items()):
         res["leads"][k] = {"sessions": len(xs), "total_fresh_m": round(sum(x["fresh"] for x in xs) / 1e6, 1),
-                           "total_processed_m": round(sum(x["cumulative"] for x in xs) / 1e6, 1)}
+                           "total_processed_m": round(sum(x["cumulative"] for x in xs) / 1e6, 1),
+                           "total_weighted_m": round(sum(x["weighted"] for x in xs) / 1e6, 1)}
 
     log = [r for r in read_log() if keep(r.get("at"))]
     changes = {}
@@ -379,6 +513,14 @@ def report(a):
             "fix_induced_per_round": round(sum(r.get("fix_induced", 0) for r in later) / len(later), 2) if later else None,
             "tests_added": sum(r.get("tests_added", 0) for r in allr),
         }
+        for f in ("verified", "auto_accepted", "audited", "audit_rejected"):
+            if any(f in r for r in allr):
+                res["rounds"][k][f] = sum(int(r.get(f) or 0) for r in allr)
+    by_change_id = {}
+    for r in log:
+        if r.get("kind") == "round":
+            by_change_id.setdefault((r.get("project"), str(r.get("change"))), []).append(r)
+    res["experiments"] = compare(list((rs, None) for rs in by_change_id.values()))
     for r in log:
         if r.get("kind") != "round":
             continue
@@ -555,7 +697,7 @@ def by_change(a, split, keep):
             seen_calls.add(mid)
             b = s.at_index(i)
             if b:
-                events.setdefault(b, []).append((t, "lead", f))
+                events.setdefault(b, []).append((t, "lead", (f, x["weights"].get(mid, 0))))
             else:
                 loose.append((t, f))
         linked = set()  # Claude Code repeats the last-linked PR on later turns, on whatever branch: only a new one counts
@@ -573,18 +715,19 @@ def by_change(a, split, keep):
             else:
                 notes.append(f"delegated job {job} was started on no change branch: not counted")
     for x in sorted(agents(), key=lambda x: x["start"] or ""):
-        fresh = 0
+        fresh = wt = 0
         for _, _, f, mid in x["timeline"]:
             if mid not in seen_calls:
                 seen_calls.add(mid)
                 fresh += f
+                wt += x["weights"].get(mid, 0)
         lead = lead_of(x["path"])
         s = sessions.get(os.path.normpath(lead)) if lead else None
         b = s.at(x["start"]) if s else None
         if b is None:  # no lead transcript, or a lead on no change branch: the agent's own branch, if it had one
             b = Session(x["timeline"]).at(x["start"])
         if b:
-            add(b, x["start"], "agent", fresh)
+            add(b, x["start"], "agent", (fresh, wt))
         elif epoch(x["start"]) is not None:
             loose.append((epoch(x["start"]), fresh))
 
@@ -638,15 +781,17 @@ def by_change(a, split, keep):
         key = f"PR #{p['number']}" if p else s["label"]
         m = merged.setdefault(key, {"change": key, "pr": p["number"] if p else None, "branches": set(),
                                     "start": s["start"], "end": s["end"], "lead": 0, "agent": 0, "agents": 0,
-                                    "jobs": [], "segments": []})
+                                    "lead_w": 0, "agent_w": 0, "jobs": [], "segments": [], "round_recs": []})
         m["branches"].add(s["branch"])
         m["segments"].append(s)
         m["start"], m["end"] = min(m["start"], s["start"]), max(m["end"], s["end"])
         for _, kind, v in s["events"]:
             if kind == "lead":
-                m["lead"] += v
+                m["lead"] += v[0]
+                m["lead_w"] += v[1]
             elif kind == "agent":
-                m["agent"] += v
+                m["agent"] += v[0]
+                m["agent_w"] += v[1]
                 m["agents"] += 1
             elif kind == "job":
                 m["jobs"].append(v)
@@ -673,6 +818,7 @@ def by_change(a, split, keep):
         if m is None:
             unmatched.add(str(r.get("change")))
             continue
+        m["round_recs"].append(r)
         m["rounds"] = max(m.get("rounds", 0), int(r.get("round") or 0))
         m["fix_induced"] = m.get("fix_induced", 0) + int(r.get("fix_induced") or 0)
         m["gating"] = m.get("gating", 0) + int(r.get("gating") or 0)
@@ -688,7 +834,11 @@ def by_change(a, split, keep):
         row = {"change": m["change"], "branches": sorted(m["branches"]), "start": iso(m["start"])[:16],
                "period": period_of(iso(m["start"]), split), "total_fresh_k": round(total / 1000),
                "lead_fresh_k": round(m["lead"] / 1000), "agent_fresh_k": round(m["agent"] / 1000),
-               "agents": m["agents"]}
+               "agents": m["agents"], "weighted_k": round((m["lead_w"] + m["agent_w"]) / 1000),
+               "lead_weighted_k": round(m["lead_w"] / 1000), "agent_weighted_k": round(m["agent_w"] / 1000)}
+        if m["round_recs"]:
+            row["experiments"], row["tier"] = change_label(m["round_recs"])
+        row["_compare"] = (m["round_recs"], m["lead_w"] + m["agent_w"])
         if m["jobs"]:
             got = [j for j in (agy_job(x) for x in m["jobs"]) if j]
             known = [j["tokens"] for j in got if j["tokens"] is not None]
@@ -716,7 +866,9 @@ def by_change(a, split, keep):
         rs = [r for r in counted if r["period"] == k]
         tot = [r["total_fresh_k"] for r in rs]
         s = {"changes": len(rs), "median_fresh_k": round(statistics.median(tot)), "p90_fresh_k": round(pct(tot, 0.9)),
-             "total_fresh_m": round(sum(tot) / 1000, 1), "median_agents": statistics.median(r["agents"] for r in rs)}
+             "total_fresh_m": round(sum(tot) / 1000, 1), "median_agents": statistics.median(r["agents"] for r in rs),
+             "median_weighted_k": round(statistics.median(r["weighted_k"] for r in rs)),
+             "total_weighted_m": round(sum(r["weighted_k"] for r in rs) / 1000, 1)}
         sized = [r["fresh_k_per_100_lines"] for r in rs if "fresh_k_per_100_lines" in r]
         if sized:
             s["sized_changes"] = len(sized)
@@ -741,9 +893,12 @@ def by_change(a, split, keep):
         notes.append("fresh tokens on no change branch (sessions on main, a detached HEAD or a placeholder "
                      "throughout), left out of the per-change figures: "
                      + ", ".join(f"{k} {v}k" for k, v in unattributed.items()))
+    experiments = compare([r["_compare"] for r in counted])
+    for r in rows:
+        del r["_compare"]
     shown = rows if a.limit is None else (rows[-a.limit:] if a.limit else [])
     return {"project": "all" if ALL_PROJECTS else PROJECT, "split": a.split, "since": a.since, "by": "change",
-            "summary": summary, "changes": shown,
+            "summary": summary, "experiments": experiments, "changes": shown,
             "change_count": len(rows), "unattributed_k": unattributed, "notes": notes}
 
 
@@ -752,14 +907,17 @@ def iso(t):
 
 
 # Per-change figures worth comparing before and after; counts and totals depend on how long each period is.
-COMPARABLE = {"median_fresh_k", "p90_fresh_k", "median_agents", "median_fresh_k_per_100_lines", "median_rounds"}
+COMPARABLE = {"median_fresh_k", "p90_fresh_k", "median_agents", "median_fresh_k_per_100_lines", "median_rounds",
+              "median_weighted_k"}
 
 
 def show_changes(res):
     head = f"split at {res['split']}" if res["split"] else "by ISO week"
     print(f"{res['project']}: workflow cost per change ({head}{', since ' + res['since'] if res['since'] else ''})\n")
     print("A change is a branch, or the pull request its branches went into. fresh: new input and output tokens, lead\n"
-          "and its Claude Code agents together. agy: delegated (Antigravity) jobs' own tokens, counted apart.")
+          "and its Claude Code agents together. weighted: every token at its price, in input-token equivalents\n"
+          "(cache reads 0.1, cache writes 1.25 or 2, output at the model's output/input price ratio). agy: delegated\n"
+          "(Antigravity) jobs' own tokens, counted apart.")
     if not res["summary"]:
         print("  nothing yet\n")
     before = res["summary"].get("before") if res["split"] else None
@@ -769,16 +927,26 @@ def show_changes(res):
             delta = change(before, period, k, v) if k in COMPARABLE else ""
             print(f"    {k:30} {v}{delta}")
     print()
+    if res.get("experiments"):
+        print("Experiments: per set of [experiments] switches the change's rounds were logged under, then per review\n"
+              "tier (the highest its rounds logged): changes, gating findings per round, median weighted cost per\n"
+              "change.")
+        for label, tiers in res["experiments"].items():
+            print(f"  {label}")
+            for tier, g in tiers.items():
+                print(f"    {tier:16} " + ", ".join(f"{k} {v}" for k, v in g.items() if v is not None))
+        print()
     rows = res["changes"]
     if rows:
         shown = len(rows)
         print(f"Changes ({shown} of {res['change_count']}, oldest first)" if shown < res["change_count"]
               else f"Changes ({shown}, oldest first)")
-        print(f"  {'start':16}  {'fresh_k':>8} {'lead':>6} {'agents':>11} {'rounds':>6} {'lines':>6} {'agy_k':>6}  change")
+        print(f"  {'start':16}  {'fresh_k':>8} {'weighted':>8} {'lead':>6} {'agents':>11} {'rounds':>6} {'lines':>6} "
+              f"{'agy_k':>6}  change")
         for r in rows:
             ag = f"{r['agent_fresh_k']}/{r['agents']}"
             name = r["change"] + ("" if r["counted"] else "  (stray, not in the summary)")
-            print(f"  {r['start']:16}  {r['total_fresh_k']:>8} {r['lead_fresh_k']:>6} {ag:>11} "
+            print(f"  {r['start']:16}  {r['total_fresh_k']:>8} {r['weighted_k']:>8} {r['lead_fresh_k']:>6} {ag:>11} "
                   f"{r.get('rounds', ''):>6} {r.get('lines', ''):>6} {r.get('agy_tokens_k', ''):>6}  {name}")
         print("  (agents: their fresh tokens, in thousands / how many)\n")
     for n in res["notes"]:
@@ -806,10 +974,15 @@ def show(res):
     print(f"{res['project']}: workflow metrics ({head}{', since ' + res['since'] if res['since'] else ''})\n")
     sections = [
         ("Agents (from transcripts). Tokens in thousands (_k) or millions (_m). peak: the context at its largest, as an\n"
-         "agent's completion notice reports it. fresh: new input and output, the cost that matters. processed: fresh plus\n"
-         "the cached context re-read on every call.", "agents"),
+         "agent's completion notice reports it. fresh: new input and output (no cache reads). processed: fresh plus\n"
+         "the cached context re-read on every call. weighted: the cost, every token at its price, in input-token\n"
+         "equivalents (cache reads 0.1, cache writes 1.25 or 2, output at the model's output/input price ratio).",
+         "agents"),
         ("Lead sessions (from transcripts)", "leads"),
         ("Review rounds (from the log)", "rounds"),
+        ("Experiments (from the log): per set of [experiments] switches the rounds were logged under, then per\n"
+         "review tier, the changes and gating findings per round. Cost per change: metrics report --by change.",
+         "experiments"),
         ("Models (from the log). round: who reviewed, and what its rounds found. finder: findings per model that\n"
          "found them; only_it counts confirmed findings no other model in that round found.", "models"),
         ("Bugs found after merge (from the log)", "escaped"),
@@ -861,6 +1034,156 @@ def by_model(s):
     return v
 
 
+def round_problems(a, log):
+    """Why a round can't be logged as given, against the rounds already logged for its change (this project's, and
+    those that name no project). Empty when it can."""
+    probs = []
+    if a.fix_induced > a.gating:
+        probs.append(f"fix_induced ({a.fix_induced}) is above gating ({a.gating}): it counts gating findings in code "
+                     "the last fixes added, so it can't be more than gating")
+    if a.fixed > a.gating:
+        probs.append(f"fixed ({a.fixed}) is above gating ({a.gating}): it counts the gating findings fixed")
+    if (a.audit_rejected or 0) > (a.audited or 0):
+        probs.append(f"audit_rejected ({a.audit_rejected}) is above audited ({a.audited or 0})")
+    if a.action == "stop" and a.gating > a.fixed:
+        probs.append(f"action stop with {a.gating - a.fixed} gating finding(s) unfixed (gating {a.gating}, fixed "
+                     f"{a.fixed}): fix them and give --fixed, or choose re-review, escalate or tell-owner")
+    earlier = [r for r in log if isinstance(r, dict) and r.get("kind") == "round"
+               and str(r.get("change")) == str(a.change)]
+    if earlier:
+        last = max(int(r.get("round") or 0) for r in earlier)
+        if a.round <= last:
+            probs.append(f"round {a.round} isn't after round {last}, already logged for {a.change}: rounds go up, "
+                         "one record each")
+        tiers = [r["tier"] for r in earlier if r.get("tier") in TIERS]
+        top = max(tiers, key=tier_rank) if tiers else None
+        if a.tier and top and tier_rank(a.tier) < tier_rank(top):
+            probs.append(f"tier {a.tier} is below {top}, which an earlier round of {a.change} logged: a tier only "
+                         "goes up within a change")
+    return probs
+
+
+# ------------------------------------------------------------------------------------------------------------- drift
+
+def load_roles():
+    """The models table's roles by name, or (None, why) when it can't be read."""
+    try:
+        with open(MODELS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        return None, f"can't read the models table {MODELS_FILE}: {e}"
+    roles = data.get("roles") if isinstance(data, dict) else None
+    if not isinstance(roles, list):
+        return None, f"the models table {MODELS_FILE} has no roles list"
+    return {r["role"]: r for r in roles if isinstance(r, dict) and isinstance(r.get("role"), str)}, None
+
+
+def expected(entry):
+    """Every [model, effort] the role may run with: its claude list, small, escalate and ask_first."""
+    out = []
+    for k in ("claude", "small", "escalate", "ask_first"):
+        for x in entry.get(k) or []:
+            if isinstance(x, (list, tuple)) and x and isinstance(x[0], str):
+                pair = (family(x[0]), x[1] if len(x) > 1 and isinstance(x[1], str) else None)
+                if pair not in out:
+                    out.append(pair)
+    return out
+
+
+def role_of(meta, roles):
+    """(role, how it was told) for a subagent's .meta.json, or (None, None)."""
+    def pick(word):
+        w = str(word or "").strip().lower()
+        if w.startswith("proofmark:"):
+            w = w.split(":", 1)[1]
+        if w in roles:
+            return w
+        return next((r for r in AGENT_ROLES.get(w, ()) if r in roles), None)
+    r = pick(meta.get("agentType"))
+    if r:
+        return r, "agent type"
+    desc = str(meta.get("description") or "")
+    m = re.match(r"\s*([A-Za-z][\w-]*)\s*[:\s]", desc + " ")
+    r = pick(m.group(1)) if m else None
+    if r:
+        return r, "description"
+    r = pick(meta.get("workflowPhase"))
+    if r:
+        return r, "workflow phase"
+    return None, None
+
+
+def drift(a):
+    since = day(a.since) if a.since else None
+    roles, err = load_roles()
+    notes = config_notes() + ([err] if err else [])
+    roles = roles or {}
+    by_role, unknown, drifted, total, no_effort = {}, {"agents": 0, "inherited": 0, "ran": {}}, [], 0, 0
+    for x in agents():
+        if since and day(x["start"]) < since:
+            continue
+        total += 1
+        meta = x.get("meta") or {}
+        model = meta.get("model") or x.get("model")
+        effort = meta.get("effort") if isinstance(meta.get("effort"), str) else x.get("effort")
+        ran = " ".join(v for v in (family(model) or "unknown", effort) if v)
+        inherited = meta.get("modelNotNamed") is True
+        no_effort += effort is None
+        role, told = role_of(meta, roles)
+        if role is None:
+            unknown["agents"] += 1
+            unknown["inherited"] += inherited
+            unknown["ran"][ran] = unknown["ran"].get(ran, 0) + 1
+            continue
+        ok_pairs = expected(roles[role])
+        fam = family(model)
+        ok = any(fam == m and (effort is None or e is None or effort == e) for m, e in ok_pairs)
+        firsts = [p for k in ("claude", "small") for p in expected({"claude": (roles[role].get(k) or [])[:1]})]
+        first = any(fam == m and (effort is None or e is None or effort == e) for m, e in firsts)
+        g = by_role.setdefault(role, {"agents": 0, "drift": 0, "not_first_choice": 0, "inherited": 0, "ran": {},
+                                      "told_by": {},
+                                      "expected": [" ".join(v for v in p if v) for p in ok_pairs]})
+        g["agents"] += 1
+        g["drift"] += not ok
+        g["not_first_choice"] += ok and not first
+        g["inherited"] += inherited
+        g["ran"][ran] = g["ran"].get(ran, 0) + 1
+        g["told_by"][told] = g["told_by"].get(told, 0) + 1
+        if not ok:
+            drifted.append({"start": x["start"], "role": role, "told_by": told, "ran": ran, "inherited": inherited,
+                            "type": meta.get("agentType"), "description": meta.get("description")})
+    if no_effort:
+        notes.append(f"{no_effort} agent(s) name no effort in their transcript: only their model was compared")
+    drifted.sort(key=lambda d: d["start"] or "")
+    return {"project": PROJECT, "since": a.since, "models_table": os.path.basename(MODELS_FILE), "agents": total,
+            "drifted": len(drifted), "inherited": sum(g["inherited"] for g in by_role.values()) + unknown["inherited"],
+            "by_role": dict(sorted(by_role.items())), "unknown_role": unknown,
+            "drifted_agents": drifted[-a.limit:] if a.limit else [], "notes": notes}
+
+
+def show_drift(res):
+    print(f"{res['project']}: models the agents ran with, against the models table ({res['models_table']})"
+          f"{', since ' + res['since'] if res['since'] else ''}\n")
+    print(f"  agents {res['agents']}, off the table for their role {res['drifted']}, started without naming a model "
+          f"(ran on the session's) {res['inherited']}\n")
+    for role, g in res["by_role"].items():
+        ran = ", ".join(f"{k} {v}" for k, v in sorted(g["ran"].items(), key=lambda t: -t[1]))
+        print(f"  {role:18} agents {g['agents']}, drift {g['drift']}, on the table but not its first choice "
+              f"{g['not_first_choice']}, inherited {g['inherited']}; ran {ran}; "
+              f"table: {', '.join(g['expected']) or 'no Claude model'}")
+    u = res["unknown_role"]
+    if u["agents"]:
+        ran = ", ".join(f"{k} {v}" for k, v in sorted(u["ran"].items(), key=lambda t: -t[1]))
+        print(f"  {'(role not told)':18} agents {u['agents']}, inherited {u['inherited']}; ran {ran}")
+    if res["drifted_agents"]:
+        print(f"\nLatest drifted agents ({len(res['drifted_agents'])} of {res['drifted']})")
+        for d in res["drifted_agents"]:
+            print(f"  {str(d['start'])[:16]:16}  {d['role']:16} {d['ran']:14} {d['description'] or ''}")
+    print()
+    for n in res["notes"]:
+        print(f"note: {n}")
+
+
 def main():
     ap = argparse.ArgumentParser(prog="metrics", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -880,8 +1203,12 @@ def main():
     o.add_argument("--round", required=True, type=nonneg)
     o.add_argument("--gating", required=True, type=nonneg)
     o.add_argument("--other", required=True, type=nonneg)
-    for k in ("confirmed", "rejected", "unresolved", "fix-induced", "tests-added"):
+    for k in ("confirmed", "rejected", "unresolved", "fix-induced", "tests-added", "fixed"):
         o.add_argument(f"--{k}", type=nonneg, default=0)
+    for k in ("verified", "auto-accepted", "audited", "audit-rejected"):
+        o.add_argument(f"--{k}", type=nonneg, default=None)
+    o.add_argument("--tier", choices=TIERS)
+    o.add_argument("--action", choices=ACTIONS)
     o.add_argument("--classes", default="")
     o.add_argument("--note", default="")
     o.add_argument("--role", default="")
@@ -894,6 +1221,10 @@ def main():
     e.add_argument("--class", dest="cls", default="")
     e.add_argument("--issue", type=nonneg)
     e.add_argument("--note", default="")
+    d = sub.add_parser("drift", parents=[common])
+    d.add_argument("--since")
+    d.add_argument("--json", action="store_true")
+    d.add_argument("--limit", type=nonneg, default=20, help="list at most N drifted agents (default 20)")
     a = ap.parse_args()
     if a.repo is not None and not os.path.isdir(os.path.expanduser(a.repo)):
         die(f"--repo isn't a folder: {a.repo}")
@@ -911,15 +1242,23 @@ def main():
             print(json.dumps(res, indent=2))
         else:
             show_changes(res) if a.by == "change" else show(res)
+    elif a.cmd == "drift":
+        res = drift(a)
+        print(json.dumps(res, indent=2)) if a.json else show_drift(res)
     elif a.cmd == "round":
         if a.round < 1:
             die("--round starts at 1")
+        problems = round_problems(a, read_log())
+        if problems:
+            die("round not logged: " + "; ".join(problems))
+        optional = (("role", a.role), ("model", a.model), ("effort", a.effort), ("by_model", a.by_model),
+                    ("tier", a.tier), ("action", a.action), ("verified", a.verified),
+                    ("auto_accepted", a.auto_accepted), ("audited", a.audited), ("audit_rejected", a.audit_rejected))
         append({"kind": "round", "change": str(a.change), "round": a.round, "gating": a.gating, "other": a.other,
                 "confirmed": a.confirmed, "rejected": a.rejected, "unresolved": a.unresolved,
-                "fix_induced": a.fix_induced, "tests_added": a.tests_added,
+                "fix_induced": a.fix_induced, "fixed": a.fixed, "tests_added": a.tests_added,
                 "classes": [c.strip().upper() for c in a.classes.split(",") if c.strip()], "note": a.note,
-                **{k: v for k, v in (("role", a.role), ("model", a.model), ("effort", a.effort),
-                                     ("by_model", a.by_model)) if v}})
+                **{k: v for k, v in optional if v not in (None, "", {})}})
     else:
         append({"kind": "escaped", "change": str(a.change), "found_by": a.found_by, "class": a.cls.upper(),
                 "issue": a.issue, "note": a.note})

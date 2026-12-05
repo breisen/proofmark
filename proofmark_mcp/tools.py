@@ -999,7 +999,7 @@ def metrics_next(change: str, repo: str | None = None) -> dict[str, Any]:
             rules.append(f"Class(es) {', '.join(repeated)} failed in rounds {rounds[-2]['round']} and {n}: change approach or "
                          "model, and write a test that matches the bug (§6 steps 7 and 8).")
     keys = ("round", "gating", "other", "confirmed", "rejected", "unresolved", "fix_induced", "tests_added", "classes",
-            "at")
+            "tier", "action", "at")
     return _scoped(_noted({"change": str(change), "rounds": [{k: x.get(k) for k in keys} for x in rounds],
                            "next": rules}, cfg), cfg)
 
@@ -1007,14 +1007,26 @@ def metrics_next(change: str, repo: str | None = None) -> dict[str, Any]:
 def metrics_round(change: str, round: int, gating: int | None = None, other: int | None = None, confirmed: int = 0,
                   rejected: int = 0, unresolved: int = 0, fix_induced: int = 0, tests_added: int = 0, classes: str = "",
                   note: str = "", findings: list[dict[str, Any]] | None = None, role: str = "", model: str = "",
-                  effort: str = "", repo: str | None = None) -> dict[str, Any]:
+                  effort: str = "", tier: str = "", action: str = "", fixed: int = 0, verified: int | None = None,
+                  auto_accepted: int | None = None, audited: int | None = None, audit_rejected: int | None = None,
+                  repo: str | None = None) -> dict[str, Any]:
     """Log one review round after its findings are sorted (§6 step 5), then say what §6 asks for next. `repo` (or
     $PROOFMARK_REPO) is the project the round belongs to: its name goes in the record. Give the counts, or
     give `findings` and the counts are derived: each finding has `verdict` (confirmed, rejected or unresolved), `gates`
     (bool), `class` (ACC … TEST), `fix_induced` (bool: in code the previous round's fixes added), `test_added` (bool)
     and `found_by`: the model, or list of models, that reported it (e.g. "opus", ["opus", "gemini-4-carbon-high"]).
     role, model and effort say who reviewed (the `models` tool's pick, e.g. pr-review, opus, high). The report then
-    shows, per model, what its rounds found and how many findings only it found, so models.json can follow results."""
+    shows, per model, what its rounds found and how many findings only it found, so models.json can follow results.
+
+    tier is the round's review tier (none, light, standard, deep) and action what comes next (stop, re-review,
+    escalate, tell-owner). fixed counts the gating findings fixed and checked (needed for action stop while any
+    gate). verified counts findings a verifier judged, auto_accepted those accepted on a recorded artifact with no
+    verifier, audited and audit_rejected the backlog audit sample and how many of it the verifier rejected. With
+    `findings`, each may also carry `fixed`, `verified`, `auto_accepted` and `audited` (bools) and these are counted.
+    fix_induced counts gating findings only. The record is refused when it can't be right: fix_induced or fixed above
+    gating, audit_rejected above audited, a round not after every round logged for the change, a tier below an
+    earlier round's, or action stop with gating findings unfixed. Every record stores the project's [experiments]
+    switches."""
     by_model = None
     if findings is not None:
         conf = [f for f in findings if str(f.get("verdict", "")).lower() == "confirmed"]
@@ -1022,7 +1034,16 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
         other = len(conf) - gating
         confirmed, rejected = len(conf), sum(1 for f in findings if str(f.get("verdict", "")).lower() == "rejected")
         unresolved = sum(1 for f in findings if str(f.get("verdict", "")).lower() == "unresolved")
-        fix_induced = sum(1 for f in conf if f.get("fix_induced"))
+        fix_induced = sum(1 for f in conf if f.get("fix_induced") and f.get("gates"))
+        fixed = sum(1 for f in conf if f.get("fixed") and f.get("gates"))
+        if any("verified" in f for f in findings):
+            verified = sum(1 for f in findings if f.get("verified"))
+        if any("auto_accepted" in f for f in findings):
+            auto_accepted = sum(1 for f in findings if f.get("auto_accepted"))
+        if any("audited" in f for f in findings):
+            audited = sum(1 for f in findings if f.get("audited"))
+            audit_rejected = sum(1 for f in findings if f.get("audited")
+                                 and str(f.get("verdict", "")).lower() == "rejected")
         tests_added = sum(1 for f in findings if f.get("test_added"))
         classes = ",".join(sorted({str(f.get("class", "")).upper() for f in conf if f.get("gates") and f.get("class")}))
         by_model = {}
@@ -1048,13 +1069,39 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
     args = ["round", "--change", str(change), "--round", str(round), "--gating", str(gating), "--other", str(other),
             "--confirmed", str(confirmed), "--rejected", str(rejected), "--unresolved", str(unresolved),
             "--fix-induced", str(fix_induced), "--tests-added", str(tests_added), "--classes", classes, "--note", note,
-            "--role", role, "--model", model, "--effort", effort]
+            "--role", role, "--model", model, "--effort", effort, "--fixed", str(fixed)]
+    if tier:
+        args += ["--tier", tier]
+    if action:
+        args += ["--action", action]
+    for flag, v in (("--verified", verified), ("--auto-accepted", auto_accepted), ("--audited", audited),
+                    ("--audit-rejected", audit_rejected)):
+        if v is not None:
+            args += [flag, str(v)]
     if by_model:
         args += ["--by-model", json.dumps(by_model)]
     res = run_script("metrics", args, repo)
     if res["exit"]:
         raise ToolError((res["stderr"] or res["stdout"]).strip())
     return {"logged": res["stdout"].strip(), "log": metrics_log_path(), "next": metrics_next(change, repo)["next"]}
+
+
+def audit_rejection_rate(repo: str | None = None) -> dict[str, Any]:
+    """The backlog audit's record so far, from the metrics log's rounds: {audited, rejected, rate}. rate is rejected /
+    audited, None before anything was audited. `repo` (or $PROOFMARK_REPO) limits it to that project's rounds (and
+    those that name no project); without one, every project's count."""
+    r = _optional_repo(repo)
+    project = _cfg(r).get("project.name") if r else None
+    audited = rejected = 0
+    for x in _read_log():
+        if not isinstance(x, dict) or x.get("kind") != "round":
+            continue
+        if project and x.get("project") not in (None, "", project):
+            continue
+        a, j = x.get("audited"), x.get("audit_rejected")
+        audited += a if isinstance(a, int) and not isinstance(a, bool) and a > 0 else 0
+        rejected += j if isinstance(j, int) and not isinstance(j, bool) and j > 0 else 0
+    return {"audited": audited, "rejected": rejected, "rate": round(rejected / audited, 4) if audited else None}
 
 
 def metrics_escaped(change: str, found_by: str, cls: str = "", issue: int | None = None, note: str = "",
@@ -1078,7 +1125,10 @@ def metrics_report(split: str | None = None, since: str | None = None, github: b
     before and after a date (YYYY-MM-DD); without it, metrics.adopted when the project sets it, else by ISO week.
     by="change" reports cost per change instead: each branch (or the pull request its branches went into) with its
     lead's and agents' fresh tokens, delegated jobs, review rounds and, with github=True, its size; limit keeps the
-    latest N changes in the list. The log is shared by every project on this machine: the report covers the project of
+    latest N changes in the list. Token figures include a weighted cost (weighted_k: every token at its price, in
+    input-token equivalents), and `experiments` compares the [experiments] switches the rounds were logged under, by
+    review tier: changes, gating findings per round and, with by="change", median weighted cost per change.
+    The log is shared by every project on this machine: the report covers the project of
     `repo` (or $PROOFMARK_REPO) unless all_projects is true. Without a repository it covers every project, and its
     `scope` says so."""
     if by not in (None, "change"):

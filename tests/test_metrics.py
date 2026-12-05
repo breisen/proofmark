@@ -545,5 +545,274 @@ command_pattern = '(script:|npm )'
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
 
+class Efficiency(unittest.TestCase):
+    """The efficiency batch's measuring: weighted cost, records that can't be right refused, the [experiments]
+    switches on every record and compared in the report, and which model each agent really ran with."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="metrics-eff-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = git_repo(self.tmp / "app", '[project]\nname = "app"\n')
+        self.proj = self.tmp / "projects" / "-work-app"
+        self.log = self.tmp / "log.jsonl"
+        self.env = {**os.environ, "PROOFMARK_TRANSCRIPTS": str(self.tmp / "projects" / "-work-app*"),
+                    "PROOFMARK_METRICS_LOG": str(self.log), "PROOFMARK_DELEGATE_DIR": str(self.tmp / "jobs")}
+
+    def metrics(self, *args):
+        return subprocess.run([sys.executable, str(METRICS), *args, "--repo", str(self.repo)], capture_output=True,
+                              text=True, encoding="utf-8", env=self.env)
+
+    def round(self, change, n, gating=0, *extra):
+        return self.metrics("round", "--change", change, "--round", str(n), "--gating", str(gating), "--other", "0",
+                            *extra)
+
+    def records(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(x) for x in self.log.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+    def set_toml(self, text):
+        (self.repo / ".proofmark.toml").write_text('[project]\nname = "app"\n' + text, encoding="utf-8")
+
+    # ------------------------------------------------------------------------------------------------ weighted cost
+
+    def test_weighted_cost_prices_each_kind_of_token(self):
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+        loader = SourceFileLoader("metrics_script", str(METRICS))
+        m = importlib.util.module_from_spec(importlib.util.spec_from_loader("metrics_script", loader))
+        loader.exec_module(m)
+        u = {"input_tokens": 1000, "cache_read_input_tokens": 1_000_000, "cache_creation_input_tokens": 10_000,
+             "cache_creation": {"ephemeral_5m_input_tokens": 6_000, "ephemeral_1h_input_tokens": 4_000},
+             "output_tokens": 1000}
+        # 1000 + 1,000,000 x 0.1 + 6000 x 1.25 + 4000 x 2 + 1000 x 5
+        self.assertEqual(m.weighted("claude-opus-5-5", u), 121_500)
+        # Without the split, every cache write is a five-minute one; an unknown model's output takes the default.
+        self.assertEqual(m.weighted("some-model", {"cache_creation_input_tokens": 100, "output_tokens": 10}),
+                         100 * 1.25 + 10 * m.DEFAULT_OUTPUT_RATIO)
+        self.assertEqual(m.weighted(None, {}), 0)
+
+    def test_reports_show_weighted_cost(self):
+        u = {"input_tokens": 1000, "cache_read_input_tokens": 1_000_000, "cache_creation_input_tokens": 10_000,
+             "cache_creation": {"ephemeral_5m_input_tokens": 6_000, "ephemeral_1h_input_tokens": 4_000},
+             "output_tokens": 1000}
+        write(self.proj / "s1.jsonl", [{"type": "assistant", "timestamp": "2026-12-01T10:00:00Z",
+                                        "gitBranch": "claude/w", "message": {"id": "w1", "model": "claude-opus-5-5",
+                                                                             "usage": u}},
+                                       call("w2", "2026-12-01T10:01:00Z", "claude/w", 200_000)])
+        write(self.proj / "s1" / "subagents" / "agent-a.jsonl",
+              [call("a1", "2026-12-01T10:00:30Z", "claude/w", 50_000, cached=100_000)])
+        self.assertEqual(self.round("claude/w", 1).returncode, 0)
+        p = self.metrics("report", "--json", "--by", "change")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        row = {r["change"]: r for r in json.loads(p.stdout)["changes"]}["claude/w"]
+        self.assertEqual((row["lead_weighted_k"], row["agent_weighted_k"], row["weighted_k"]), (322, 60, 382))
+        self.assertIn("weighted", self.metrics("report", "--by", "change").stdout)
+        r = json.loads(self.metrics("report", "--json", "--split", "none").stdout)
+        self.assertEqual(next(iter(r["agents"].values()))["total_weighted_m"], 0.1)
+        self.assertEqual(next(iter(r["leads"].values()))["total_weighted_m"], 0.3)
+
+    # ------------------------------------------------------------------------------------------- refused records
+
+    def test_a_round_that_cant_be_right_is_refused(self):
+        bad = [
+            (("claude/r", 1, 1, "--fix-induced", "7"), "fix_induced (7) is above gating (1)"),
+            (("claude/r", 1, 1, "--fixed", "2"), "fixed (2) is above gating (1)"),
+            (("claude/r", 1, 0, "--audited", "2", "--audit-rejected", "3"), "audit_rejected (3) is above audited"),
+            (("claude/r", 1, 2, "--action", "stop", "--fixed", "1"), "1 gating finding(s) unfixed"),
+            (("claude/r", 1, 0, "--tier", "huge"), "invalid choice"),
+            (("claude/r", 1, 0, "--action", "pause"), "invalid choice"),
+        ]
+        for args, why in bad:
+            p = self.round(*args)
+            self.assertNotEqual(p.returncode, 0, args)
+            self.assertIn(why, p.stderr, args)
+        self.assertEqual(self.records(), [])  # nothing written
+        # Good records: a stop once every gating finding is fixed; a skipped round number; a tier that goes up.
+        self.assertEqual(self.round("claude/r", 1, 2, "--tier", "light", "--action", "re-review").returncode, 0)
+        self.assertEqual(self.round("claude/r", 3, 1, "--tier", "deep", "--fixed", "1", "--action", "stop").returncode,
+                         0)
+        for args, why in (((3, 0), "round 3 isn't after round 3"), ((2, 0), "round 2 isn't after round 3"),
+                          ((4, 0, "--tier", "standard"), "tier standard is below deep")):
+            p = self.round("claude/r", *args)
+            self.assertNotEqual(p.returncode, 0, args)
+            self.assertIn(why, p.stderr)
+        self.assertEqual(self.round("claude/r", 4, 0, "--tier", "deep").returncode, 0)
+        self.assertEqual(self.round("claude/other", 1, 0, "--tier", "none").returncode, 0)  # another change: its own
+        recs = self.records()
+        self.assertEqual([(r["change"], r["round"], r.get("tier"), r.get("action")) for r in recs],
+                         [("claude/r", 1, "light", "re-review"), ("claude/r", 3, "deep", "stop"),
+                          ("claude/r", 4, "deep", None), ("claude/other", 1, "none", None)])
+        # Another project's rounds of the same name don't count against this one's.
+        with self.log.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"kind": "round", "change": "claude/n", "round": 5, "gating": 0, "other": 0,
+                                "tier": "deep", "project": "elsewhere"}) + "\n")
+        self.assertEqual(self.round("claude/n", 1, 0, "--tier", "light").returncode, 0)
+
+    def test_every_record_stores_the_experiment_switches(self):
+        self.round("claude/e", 1)
+        self.set_toml("[experiments]\nverify_plan = true\nreview_tiers = true\n")
+        self.round("claude/e", 2, 0, "--verified", "3", "--auto-accepted", "1", "--audited", "2",
+                   "--audit-rejected", "1")
+        self.metrics("escaped", "--change", "claude/e", "--found-by", "user")
+        a, b, c = self.records()
+        off = {k: False for k in ("role_agents", "verify_plan", "cheap_fix", "review_tiers", "lane_review")}
+        self.assertEqual(a["experiments"], off)
+        self.assertEqual(b["experiments"], {**off, "verify_plan": True, "review_tiers": True})
+        self.assertEqual(c["experiments"], b["experiments"])
+        self.assertEqual((b["verified"], b["auto_accepted"], b["audited"], b["audit_rejected"]), (3, 1, 2, 1))
+        self.assertNotIn("verified", a)  # not given: not recorded as 0
+        # The switches are config like any other: false by default, a non-boolean is a problem.
+        sys.path.insert(0, str(ROOT))
+        from proofmark_mcp import config as rc
+        rc.clear_cache()
+        cfg = rc.load(self.repo)
+        self.assertTrue(cfg.get("experiments.verify_plan"))
+        self.assertFalse(cfg.get("experiments.cheap_fix"))
+        self.set_toml("[experiments]\nlane_review = \"yes\"\nnot_a_switch = true\n")
+        rc.clear_cache()
+        cfg = rc.load(self.repo)
+        self.assertFalse(cfg.get("experiments.lane_review"))
+        self.assertTrue(any("experiments.lane_review should be true or false" in p for p in cfg.problems), cfg.problems)
+        self.assertTrue(any("unknown key experiments.not_a_switch" in p for p in cfg.problems), cfg.problems)
+
+    def test_the_report_compares_experiments_by_tier(self):
+        write(self.proj / "s1.jsonl", [call("b1", "2026-12-01T10:00:00Z", "claude/base", 400_000),
+                                       call("c1", "2026-12-01T12:00:00Z", "claude/cut", 100_000),
+                                       call("d1", "2026-12-01T14:00:00Z", "claude/cut2", 300_000),
+                                       call("n1", "2026-12-01T16:00:00Z", "claude/none", 150_000)])
+        at = "2026-12-01T17:00:00+00:00"
+        on = {"verify_plan": True}
+        recs = [("claude/base", 1, 2, "standard", {}), ("claude/base", 2, 0, "standard", {}),
+                ("claude/cut", 1, 1, "light", on), ("claude/cut", 2, 0, "standard", on),
+                ("claude/cut2", 1, 0, "standard", on)]
+        self.log.write_text("".join(json.dumps({"kind": "round", "change": c, "round": n, "gating": g, "other": 0,
+                                                "tier": t, "experiments": e, "project": "app", "at": at}) + "\n"
+                                    for c, n, g, t, e in recs), encoding="utf-8")
+        p = self.metrics("report", "--json", "--by", "change")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        ex = json.loads(p.stdout)["experiments"]
+        self.assertEqual(ex["none"]["standard"], {"changes": 1, "rounds": 2, "gating": 2, "gating_per_round": 1.0,
+                                                  "changes_with_cost": 1, "median_weighted_k_per_change": 400})
+        self.assertEqual(ex["verify_plan"]["standard"], {"changes": 2, "rounds": 3, "gating": 1,
+                                                         "gating_per_round": 0.33, "changes_with_cost": 2,
+                                                         "median_weighted_k_per_change": 200})
+        self.assertEqual(ex["no round logged"]["no round logged"]["changes"], 1)  # claude/none
+        self.assertEqual(list(ex)[0], "none")  # the baseline first
+        rows = {r["change"]: r for r in json.loads(p.stdout)["changes"]}
+        self.assertEqual((rows["claude/cut"]["experiments"], rows["claude/cut"]["tier"]), ("verify_plan", "standard"))
+        text = self.metrics("report", "--by", "change").stdout
+        self.assertIn("Experiments:", text)
+        self.assertIn("median_weighted_k_per_change 200", text)
+        # The plain report compares the rounds alone.
+        r = json.loads(self.metrics("report", "--json", "--split", "none").stdout)
+        self.assertEqual(r["experiments"]["verify_plan"]["standard"]["changes"], 2)
+        self.assertNotIn("median_weighted_k_per_change", r["experiments"]["verify_plan"]["standard"])
+        self.assertIn("Experiments (from the log)", self.metrics("report", "--split", "none").stdout)
+
+    # ------------------------------------------------------------------------------------------------------- drift
+
+    def agent(self, name, meta, model="claude-opus-5-5", effort=None, ts="2026-12-01T10:00:00Z"):
+        line = {"type": "assistant", "timestamp": ts, "gitBranch": "claude/d",
+                "message": {"id": name, "model": model, "usage": {"input_tokens": 10, "output_tokens": 1}}}
+        if effort:
+            line["effort"] = effort
+        p = self.proj / "s1" / "subagents" / f"agent-{name}.jsonl"
+        write(p, [line])
+        if meta is not None:
+            (p.parent / f"agent-{name}.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    def drift(self, *args):
+        p = self.metrics("drift", "--json", *args)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def test_drift_compares_what_agents_ran_with_against_the_models_table(self):
+        # As Claude Code writes them: model in .meta.json, effort on the transcript's lines.
+        self.agent("f1", {"agentType": "proofmark:fixer", "description": "fix round 1", "model": "claude-opus-5-5",
+                          "modelNotNamed": True}, effort="high")
+        self.agent("f2", {"agentType": "general-purpose", "description": "fix: the null check",
+                          "model": "claude-sonnet-5-5"}, model="claude-sonnet-5-5", effort="medium")
+        self.agent("v1", {"agentType": "workflow-subagent", "description": "Check finding 3", "workflowPhase": "Verify",
+                          "model": "claude-haiku-5-5", "modelNotNamed": True}, effort="medium")
+        self.agent("r1", {"agentType": "workflow-subagent", "description": "pr-review round 2", "workflowPhase": "Review",
+                          "model": "claude-sonnet-5-5"}, model="claude-sonnet-5-5", effort="low")
+        self.agent("u1", {"agentType": "web-fetch", "description": "Look something up"})  # model from the transcript
+        self.agent("m1", None, effort="high", ts="2026-11-01T10:00:00Z")  # no .meta.json at all; before --since
+        r = self.drift()
+        self.assertEqual((r["agents"], r["drifted"], r["inherited"]), (6, 2, 2))
+        fix = r["by_role"]["fix"]
+        self.assertEqual((fix["agents"], fix["drift"], fix["not_first_choice"]), (2, 0, 1))  # opus high: escalation
+        self.assertEqual(fix["ran"], {"opus high": 1, "sonnet medium": 1})
+        self.assertEqual(fix["told_by"], {"agent type": 1, "description": 1})
+        verifier = r["by_role"]["closing-verifier"]  # no pr-verifier role in this table: the closing one
+        self.assertEqual((verifier["drift"], verifier["told_by"]), (1, {"workflow phase": 1}))
+        self.assertEqual(r["by_role"]["pr-review"]["drift"], 1)  # sonnet low isn't on the table
+        self.assertEqual(r["unknown_role"]["agents"], 2)
+        self.assertEqual(r["unknown_role"]["ran"], {"opus": 1, "opus high": 1})
+        self.assertEqual(sorted(d["ran"] for d in r["drifted_agents"]), ["haiku medium", "sonnet low"])
+        self.assertTrue(any("name no effort" in n for n in r["notes"]))
+        self.assertEqual(self.drift("--since", "2026-11-15")["agents"], 5)
+        self.assertEqual(self.drift("--limit", "0")["drifted_agents"], [])
+        text = self.metrics("drift").stdout
+        self.assertIn("off the table for their role 2", text)
+        self.assertIn("(role not told)", text)
+        # The project's own table (models.file) is the one compared against.
+        (self.repo / "roles.json").write_text(json.dumps({"roles": [
+            {"role": "fix", "claude": [["haiku", "low"]]}, {"role": "pr-verifier", "claude": [["haiku", "medium"]]}]}),
+            encoding="utf-8")
+        self.set_toml('[models]\nfile = "roles.json"\n')
+        r = self.drift()
+        self.assertEqual(r["models_table"], "roles.json")
+        self.assertEqual(r["by_role"]["fix"]["drift"], 2)
+        self.assertEqual(r["by_role"]["pr-verifier"]["drift"], 0)
+        self.assertNotIn("pr-review", r["by_role"])  # not in this table: its agent's role can't be told
+        (self.repo / "roles.json").write_text("{", encoding="utf-8")
+        r = self.drift()
+        self.assertTrue(any("can't read the models table" in n for n in r["notes"]), r["notes"])
+        self.assertEqual(r["unknown_role"]["agents"], 6)
+
+    # --------------------------------------------------------------------------------------------- the MCP side
+
+    def test_the_mcp_tools_record_and_read_the_new_fields(self):
+        sys.path.insert(0, str(ROOT))
+        from proofmark_mcp import tools as t
+        keys = ("PROOFMARK_METRICS_LOG", "PROOFMARK_REPO")
+        old = {k: os.environ.get(k) for k in keys}
+        os.environ.update(PROOFMARK_METRICS_LOG=str(self.log), PROOFMARK_REPO=str(self.repo))
+        try:
+            self.assertEqual(t.audit_rejection_rate(), {"audited": 0, "rejected": 0, "rate": None})
+            findings = [
+                {"verdict": "confirmed", "gates": True, "fix_induced": True, "fixed": True, "verified": True},
+                {"verdict": "confirmed", "gates": False, "fix_induced": True, "auto_accepted": True},
+                {"verdict": "rejected", "gates": False, "audited": True, "verified": True},
+                {"verdict": "confirmed", "gates": False, "audited": True, "verified": True},
+            ]
+            r = t.metrics_round(change="claude/m", round=1, findings=findings, tier="standard", action="stop")
+            rec = json.loads(r["logged"].split(": ", 1)[1])
+            self.assertEqual((rec["gating"], rec["fix_induced"], rec["fixed"]), (1, 1, 1))  # gating ones only
+            self.assertEqual((rec["verified"], rec["auto_accepted"], rec["audited"], rec["audit_rejected"]),
+                             (3, 1, 2, 1))
+            self.assertEqual((rec["tier"], rec["action"]), ("standard", "stop"))
+            self.assertEqual(t.metrics_next("claude/m")["rounds"][0]["tier"], "standard")
+            with self.assertRaises(t.ToolError) as cm:
+                t.metrics_round(change="claude/m", round=2, gating=1, other=0, fix_induced=2)
+            self.assertIn("fix_induced (2) is above gating (1)", str(cm.exception))
+            with self.assertRaises(t.ToolError) as cm:
+                t.metrics_round(change="claude/m", round=2, gating=0, other=0, tier="light")
+            self.assertIn("a tier only goes up", str(cm.exception))
+            t.metrics_round(change="claude/m2", round=1, gating=0, other=0, audited=8, audit_rejected=0)
+            self.assertEqual(t.audit_rejection_rate(), {"audited": 10, "rejected": 1, "rate": 0.1})
+            with self.log.open("a", encoding="utf-8") as f:  # another project's audits count only without a repo
+                f.write(json.dumps({"kind": "round", "change": "x", "round": 1, "gating": 0, "other": 0,
+                                    "audited": 10, "audit_rejected": 9, "project": "elsewhere"}) + "\n")
+            self.assertEqual(t.audit_rejection_rate(repo=str(self.repo))["audited"], 10)
+            os.environ.pop("PROOFMARK_REPO")
+            self.assertEqual(t.audit_rejection_rate(), {"audited": 20, "rejected": 10, "rate": 0.5})
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
 if __name__ == "__main__":
     unittest.main()

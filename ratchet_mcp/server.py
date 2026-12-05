@@ -19,9 +19,7 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 from contextlib import AsyncExitStack, asynccontextmanager
-from pathlib import Path
 from typing import Any
 
 from mcp.server import MCPServer
@@ -32,6 +30,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from . import config as rc
 from . import delegate as d
 from . import github as gh
 from . import models as m
@@ -84,16 +83,14 @@ def homepage() -> str:
     return str(p.get("homepage") or p.get("repository") or HOMEPAGE_FALLBACK)
 
 
-def transcripts_glob(repo: str | None) -> str:
-    """Where Claude Code keeps this project's transcripts: $RATCHET_TRANSCRIPTS, else the project folder Claude Code
-    names after the repository's path (every character but a letter or digit becomes -), with * for its worktrees."""
-    env = os.environ.get("RATCHET_TRANSCRIPTS")
-    if env:
-        return os.path.expanduser(env)
-    if not repo:
-        return ""
-    name = re.sub(r"[^A-Za-z0-9]", "-", str(Path(repo).resolve()))
-    return os.path.join(os.path.expanduser("~/.claude/projects"), name + "*")
+def transcripts_globs(repo: str | None) -> list[str]:
+    """The globs of the Claude Code folders the metrics script reads for this project: the same function it uses
+    (ratchet_config.transcript_globs), so $RATCHET_TRANSCRIPTS is split on os.pathsep and $CLAUDE_CONFIG_DIR and the
+    main worktree count. Without a repository, only $RATCHET_TRANSCRIPTS's globs."""
+    if repo:
+        return rc.transcript_globs(rc.load(repo))
+    env = os.environ.get("RATCHET_TRANSCRIPTS", "").strip()
+    return [os.path.expanduser(g.strip()) for g in env.split(os.pathsep) if g.strip()]
 
 
 def version() -> str:
@@ -151,17 +148,14 @@ def build_dev_server() -> MCPServer:
         dev_tools = sorted(x.name for x in await server.list_tools())
         repo = os.environ.get("RATCHET_REPO")
         project: dict[str, Any] | None = None
-        globs = [transcripts_glob(repo)] if os.environ.get("RATCHET_TRANSCRIPTS") or repo else []
         if repo:
             try:
                 s = t.project_config(repo)
                 project = {k: s[k] for k in ("root", "source", "notes", "problems", "derived", "env_overrides")}
                 project["name"] = s["values"]["project"]["name"]
-                own = s["values"]["metrics"]["transcripts"]
-                if own and not os.environ.get("RATCHET_TRANSCRIPTS"):
-                    globs = [os.path.expanduser(x) for x in own]
             except t.ToolError as e:
                 project = {"error": str(e)}
+        globs = transcripts_globs(repo)
         try:
             agy = " ".join(d.find_agy())
         except t.ToolError as e:

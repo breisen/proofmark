@@ -15,7 +15,8 @@ workflow skill's §0).
 
 - **Install**: a throwaway instance from the commit under test, on this machine, started with `app_test.start`
   (`{port}` filled in with a free port) and filled with fictional data by `app_test.seed`. It answers at
-  `app_test.url` when the project sets it. Never a shared, dev or production install: those may hold real
+  `app_test.url` with `{port}` filled in the same way, or at http://127.0.0.1:{port} when url is empty. Give the
+  tester that exact address. Never a shared, dev or production install: those may hold real
   people's data. Start it yourself.
 - **Accounts**: one for each of `app_test.accounts`, made for the tester on that instance, plus whatever the
   project's limits need (a resource another account owns, a link or token that can be revoked), so the tester can

@@ -2,7 +2,8 @@
 skills/workflow/scripts/ratchet_config.py (stdlib only, so the skills folder works on its own when it is copied into
 a checkout). Loaded once by path and registered as the module `ratchet_config`, so every importer shares its cache.
 
-Read config per call, from the call's repository: load(repo) is cached by (root, the file's mtime).
+Read config per call, from the call's repository: load(repo) is cached by (root, the file's mtime); the values
+worked out from git (project.name, github_repo, default_branch) are worked out again on every call.
 """
 from __future__ import annotations
 
@@ -47,6 +48,9 @@ FEATURES = _mod.FEATURES
 ENV_OVERRIDES = _mod.ENV_OVERRIDES
 FILENAME = _mod.FILENAME
 NO_FILE_NOTE = _mod.NO_FILE_NOTE
+MAX_TIMEOUT_MINUTES = _mod.MAX_TIMEOUT_MINUTES
+transcript_globs = _mod.transcript_globs
 
 __all__ = ["load", "find_root", "clear_cache", "validate", "Config", "DEFAULTS", "SCHEMA", "RECORDS", "CLASS_IDS",
-           "DEFAULT_CLASSES", "UI_CLASSES", "FEATURES", "ENV_OVERRIDES", "FILENAME", "NO_FILE_NOTE"]
+           "DEFAULT_CLASSES", "UI_CLASSES", "FEATURES", "ENV_OVERRIDES", "FILENAME", "NO_FILE_NOTE",
+           "MAX_TIMEOUT_MINUTES", "transcript_globs"]

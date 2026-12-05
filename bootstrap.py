@@ -163,10 +163,11 @@ def config_lines(repo: str | None) -> list[str]:
     cfg = load_project_config(repo)
     if cfg is None:
         return [f"  note {CONFIG_NAME}: found, but {CONFIG_SCRIPT} couldn't load to check it"]
+    missing = [f"  note {CONFIG_NAME}: {m}" for m in getattr(cfg, "missing_files", lambda: [])()]
     if not cfg.problems:
-        return [f"  ok   {CONFIG_NAME}: {cfg.source} (project {cfg.get('project.name') or Path(repo).name})"]
+        return [f"  ok   {CONFIG_NAME}: {cfg.source} (project {cfg.get('project.name') or Path(repo).name})"] + missing
     return ([f"  note {CONFIG_NAME}: {len(cfg.problems)} problem(s) in {cfg.source}; each bad key keeps its default"]
-            + [f"       {p}" for p in cfg.problems])
+            + [f"       {p}" for p in cfg.problems] + missing)
 
 
 def project_name(repo: str | None) -> str | None:
@@ -712,8 +713,8 @@ def init_next_steps(repo: str) -> list[str]:
     return [f"Next: open {cfg}. Every setting is commented out and shows its default; uncomment only what differs.",
             "  At least set [tests] run_one and run_all to this project's test commands, and [rules] file to where "
             "its firm rules are.",
-            "  Turn on the optional parts it uses (long_check, ui, app_test, changelog, ...) by setting the key each "
-            "names.",
+            "  Turn on the optional parts it uses (long_check, ui, app_test, ...) by setting the key each names. The "
+            "changelog is on by default: set [changelog] file = \"\" if the project keeps none.",
             f"  Check it: python {CONFIG_SCRIPT} check --repo {repo}",
             f"  Then commit {CONFIG_NAME}, so every worktree and every agent gets the same settings."]
 

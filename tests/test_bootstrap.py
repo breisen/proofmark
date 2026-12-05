@@ -420,9 +420,14 @@ class Init(unittest.TestCase):
         self.assertIn(f"bootstrap.py init --repo {self.repo}", line)
         self.assertIsNone(bootstrap.no_config_line(None))
         self.assertTrue(any("init --repo" in l for l in bootstrap.config_lines(str(self.repo))))
-        run_main(["init", "--repo", str(self.repo)])
+        out, _, _ = run_main(["init", "--repo", str(self.repo)])
+        self.assertIn('the changelog is on by default: set [changelog] file = ""', out.replace("The", "the"))
         self.assertIsNone(bootstrap.no_config_line(str(self.repo)))
-        self.assertTrue(bootstrap.config_lines(str(self.repo))[0].lstrip().startswith("ok"))
+        lines = bootstrap.config_lines(str(self.repo))
+        self.assertTrue(lines[0].lstrip().startswith("ok"))
+        # The default rules file and changelog the checkout doesn't have are noted.
+        self.assertEqual([("CONTRIBUTING.md" in l, "CHANGELOG.md" in l) for l in lines[1:]],
+                         [(True, False), (False, True)], lines)
 
     def test_check_reports_problems_in_the_config(self):
         self.cfg.write_text("[tests]\nrun_onee = \"pytest {files}\"\n", encoding="utf-8")

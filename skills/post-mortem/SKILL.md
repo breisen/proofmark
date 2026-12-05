@@ -19,7 +19,8 @@ The database is `$RATCHET_SUGGESTIONS_DB`, or `~/.claude/ratchet-suggestions.db`
 agent, not only Claude Code. Every installed copy of the script, plugin or `.agents/skills`, writes to that one
 database, so the box shows all agents' entries together, from every project that uses ratchet. Each entry carries
 its project: pass `--project <project.name>` (from the `project_config` tool) to `add`, `seen` and `none`. Without
-it, the script takes the folder name of the git repository it runs in, which in a worktree is the worktree's name.
+it, the script uses project.name from the repository's .ratchet.toml, which by default is the main checkout's
+folder name, so entries from a worktree go to its project.
 `summary` and `list` take `--project` too, to show one project.
 
 When one copy is newer and has upgraded the database, an older copy refuses to open it until it is updated: update the plugin, or run `python bootstrap.py skills` again in the

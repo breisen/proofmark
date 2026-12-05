@@ -66,7 +66,7 @@ edit the user's global agent config unless they ask; `connect` writes project-le
   defined once, in `skills/workflow/scripts/ratchet_config.py`; `templates/ratchet.toml` lists every key.
 - Server code is `ratchet_mcp/`; tests are `.venv` python
   `-m unittest tests/test_mcp_server.py tests/test_bootstrap.py tests/test_config.py tests/test_suggestion_box.py tests/test_models.py tests/test_github.py tests/test_metrics.py tests/test_delegate.py`
-  (test_delegate.py starts real processes and takes about a minute and a half).
+  (test_delegate.py starts real processes and takes two to three minutes).
 - To test the MCP server itself, use the skill `skills/mcp-test/SKILL.md` and the three `mcp-*` agents in `agents/`.
 - To test a project's app as its users, use the skill `skills/app-test/SKILL.md` and `agents/app-user-tester.md`.
   They read `[app_test]` from the project's `.ratchet.toml` and stay off until it sets `start`.

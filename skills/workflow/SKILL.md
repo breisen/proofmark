@@ -84,8 +84,9 @@ New issues use **Problem / Proposal / Done when**. *Done when* is what review ch
 ## 2. Find the code
 
 - The map is in the files `docs.map` names: what lives where, how to run things, and which test file covers what.
-- When the project sets `docs.code_graph_dir` and that folder exists, ask the graph first (`query_graph`,
-  `affected`). Don't build one for a single task.
+- When the project sets `docs.code_graph_dir` and that folder exists, ask the code-graph tool that built it first
+  (for example graphify's MCP server: `query_graph`, `affected`). Ratchet doesn't provide these tools; without them,
+  read the folder's report directly. Don't build a graph for a single task.
 - Read the code a change calls, not only the lines it edits.
 
 ## 3. Build
@@ -123,7 +124,7 @@ and added lines that `selfcheck.paths` and `selfcheck.lines` give, or generic on
 | A11Y | Accessibility | Only when the project sets `ui.paths`. Focus kept and visible, spoken name contains the visible text, changes announced, works at each `ui.viewports` width, and `ui.a11y_check` passes (a check by hand when it is empty). |
 | DESIGN | Interface | Only when the project sets `ui.paths`. Pages that change: the checks in [design-review.md](design-review.md). |
 | DOC | Words | Docs (`docs.paths`), help text and the changelog say what the code does today. |
-| TEST | Tests bite | A negative case, an assertion that something was collected, revert proof (§4). Diffs in `tests.property_paths` (parsers, importers, normalisers) get one property-style test: never raises (a warning instead), the same twice, or read back unchanged. |
+| TEST | Tests bite | A negative case, an assertion that something was collected, revert proof (§4). A new test file is run by CI: check that `tests.run_all`, or the workflow under `ci.paths` that runs the tests, picks it up when it lists files by name. Diffs in `tests.property_paths` (by default parsers, importers, uploads and normalisers; "" turns it off) get one property-style test: never raises (a warning instead), the same twice, or read back unchanged. |
 
 ## 4. Verify
 
@@ -196,8 +197,9 @@ Changes on GitHub are seen by everyone watching the repository. Beyond what this
 1. **Package:** `sh <this skill's folder>/scripts/review-package BASE HEAD [OUT]` writes the commits, files and
    diff to one file. Reviewers read that file, and look outside the diff only for a named risk.
 2. **Brief** with [review-round.md](review-round.md): the package, the issue's *Done when*, the self-check, but not
-   your verdict. Depth scales with risk, not size: a path in `review.risks` (by default auth, data and schema, CI
-   and test helpers), data mutation, or a deleted check gets the deep pass. A "small refactor" in those paths
+   your verdict. Depth scales with risk, not size: a path in `review.risks` (by default auth, data and schema, CI,
+   test helpers, and untrusted input: parsers, importers, uploads), a change touching a class in
+   `review.risk_classes`, data mutation, or a deleted check gets the deep pass. A "small refactor" in those paths
    counts as risky until shown otherwise. For a deleted guard, run `git log -S` to see whether a fix added it.
 3. **Every finding names its actor**, one of `review.actors`. A finding where that actor already has the power the
    exploit grants is dropped.
@@ -207,10 +209,12 @@ Changes on GitHub are seen by everyone watching the repository. Beyond what this
    Only confirmed and unresolved findings reach you, and you still check each one you relay.
 5. **Sort:** gating means a regression in a path the round changed, data safety, privacy, security, or an
    accessibility blocker. Everything else gets one issue each in the backlog (on the `github.backlog_milestone`
-   milestone when the project sets `github.milestones`), labelled with one of `github.backlog_labels`, or `privacy`
-   for a trade-off needing the owner. A data-safety fault that predates the round, in a path the round didn't
-   change, goes to the backlog as `pre-existing,safety`. Findings bundled into one issue (a closing check's issue
-   per area) take the most serious label of any of them (the first that applies in `github.severity_labels`), or
+   milestone when the project sets `github.milestones`), labelled with one of `github.backlog_labels`, or with the
+   privacy entry of `github.severity_labels` for a trade-off needing the owner. A data-safety fault that predates
+   the round, in a path the round didn't change, goes to the backlog labelled with the pre-existing entry of
+   `github.backlog_labels` and the data-safety entry of `github.severity_labels`. Where the project has no such
+   entry, use the closest label `gh label list` shows, and say so. Findings bundled into one issue (a closing
+   check's issue per area) take the most serious label of any of them (the first that applies in `github.severity_labels`), or
    those items get their own issue: the release bar reads labels. Requirements the reviewer could not verify from
    the diff come back as their own list, and the lead settles each. Then log the round (see [Measuring](#measuring)).
 6. **Fix with one agent** given the whole list of gating findings, not one agent per finding. Then run one scoped

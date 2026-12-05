@@ -85,45 +85,10 @@ PART_WORDS = 0          # the words long_check.command has after its first two, 
 LIST_RUN = None         # long_check.list_parts as a regex: a run that only lists the parts
 
 
-def encode_folder(path):
-    """Claude Code's name for a working folder's transcripts: the absolute path, every character that isn't a letter
-    or a digit turned into "-" (C:\\Users\\me\\app -> C--Users-me-app, /work/app -> -work-app)."""
-    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
-
-
-def main_worktree(root):
-    """The main worktree's folder: the parent of git's common dir (a linked worktree shares it). root when git can't
-    say."""
-    try:
-        p = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=str(root), capture_output=True, text=True,
-                           timeout=30, stdin=subprocess.DEVNULL,
-                           **({"creationflags": 0x08000000} if os.name == "nt" else {}))  # CREATE_NO_WINDOW
-    except (OSError, subprocess.SubprocessError):
-        return str(root)
-    common = p.stdout.strip()
-    if p.returncode or not common:
-        return str(root)
-    c = common if os.path.isabs(common) else os.path.join(str(root), common)
-    return os.path.dirname(os.path.normpath(os.path.abspath(c)))
-
-
-def transcript_globs(cfg):
-    """Where the transcripts are: $RATCHET_TRANSCRIPTS, else metrics.transcripts, else Claude Code's folders for the
-    main worktree, this worktree and the worktrees under or beside them (their names start with the main one's and
-    "-")."""
-    env = os.environ.get("RATCHET_TRANSCRIPTS", "").strip()
-    if env:
-        return [os.path.expanduser(g) for g in env.split(os.pathsep) if g.strip()]
-    if cfg.get("metrics.transcripts"):
-        return [os.path.expanduser(g) for g in cfg.get("metrics.transcripts")]
-    base = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects")
-    out = []
-    for folder in dict.fromkeys((main_worktree(cfg.root), str(cfg.root))):
-        name = glob.escape(encode_folder(folder))
-        for g in (os.path.join(base, name), os.path.join(base, name + "-*")):
-            if g not in out:
-                out.append(g)
-    return out
+# Shared with server_info, so both read the same folders: see ratchet_config.transcript_globs.
+encode_folder = ratchet_config.encode_folder
+main_worktree = ratchet_config.main_worktree
+transcript_globs = ratchet_config.transcript_globs
 
 
 def setup(repo, all_projects=False):

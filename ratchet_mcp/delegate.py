@@ -500,8 +500,8 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
     if timeout_minutes is None:
         timeout_minutes = cfg.get("delegate.timeout_minutes")
     if (isinstance(timeout_minutes, bool) or not isinstance(timeout_minutes, (int, float))
-            or not 0 < timeout_minutes <= 24 * 60):
-        raise ToolError("timeout_minutes must be more than 0 and at most 1440")
+            or not 0 < timeout_minutes <= rc.MAX_TIMEOUT_MINUTES):
+        raise ToolError(f"timeout_minutes must be more than 0 and at most {rc.MAX_TIMEOUT_MINUTES}")
     b = _commit(r, base)
     _check_branch(r, branch)
     agy = find_agy()

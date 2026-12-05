@@ -5,10 +5,15 @@
 # Optional features stay off until you set the key that turns them on.
 #
 # Values that belong to one machine (paths, URLs, commands with local paths) go in RATCHET_* environment variables,
-# never here: RATCHET_DEV_DEPLOY and RATCHET_DEV_URL win over [deploy]; RATCHET_METRICS_LOG, RATCHET_TRANSCRIPTS and
-# RATCHET_SUGGESTIONS_DB have no key here.
+# never here: RATCHET_DEV_DEPLOY and RATCHET_DEV_URL win over [deploy], and RATCHET_TRANSCRIPTS wins over [metrics]
+# transcripts; RATCHET_METRICS_LOG and RATCHET_SUGGESTIONS_DB have no key here.
 #
-# Regexes are written as '...' literal strings, so a backslash is just a backslash.
+# Regexes are written as '...' literal strings, so a backslash is just a backslash. The ones check-weakened matches
+# with grep -E and awk (tests.assert_pattern, tests.skip_patterns, code.broad_catch_pattern, ci.command_pattern) keep
+# to POSIX extended regexes: no (?...), \d, \w or \s, and no \b except in assert_pattern. `check` says when one doesn't.
+#
+# Path lists (docs.paths, code.paths, tests.dirs) read as git reads a path: an entry without * ? or [ is that file or
+# folder ("app" and "app/" both cover app/x.py); any other entry is a glob.
 
 # Large files many changes touch. A structural edit to one lands first, alone.
 #shared_files = []
@@ -18,7 +23,8 @@
 #name = ""
 # One line of context for reviewers: what the project is and whose data it holds.
 #description = ""
-# owner/name on GitHub. Empty: read from the origin remote's URL.
+# owner/name on GitHub. Empty: read from the origin remote's URL when origin is on github.com; any other origin
+# (GitLab, GitHub Enterprise, a local path) leaves it unknown, so GitHub isn't asked.
 #github_repo = ""
 # The branch changes merge into. Empty: origin's HEAD, else main.
 #default_branch = ""
@@ -26,9 +32,10 @@
 #[docs]
 # Where an agent finds the code map: what lives where, and how to run things.
 #map = ["README.md", "CONTRIBUTING.md"]
-# What counts as docs (the DOC self-check class). Folders end in /; the rest are globs.
+# What counts as docs (the DOC self-check class): folders and globs.
 #paths = ["docs/", "*.md"]
-# A code-graph output folder (e.g. "graphify-out"). When set, agents ask the graph first.
+# A code-graph output folder (e.g. "graphify-out"). When set, agents ask the code-graph tool that built it first
+# (e.g. graphify's MCP server: query_graph, affected); ratchet doesn't provide those tools.
 #code_graph_dir = ""
 
 #[rules]
@@ -42,9 +49,13 @@
 #[code]
 # Source paths for self-check scans and check-weakened's broad-except scan. Empty: every path not in tests or docs.
 #paths = []
+# What a broad catch looks like on an added source line (check-weakened). The default is Python's; "" turns the scan
+# off. For JavaScript or TypeScript, e.g. broad_catch_pattern = 'catch *\([^)]*\) *\{ *\}|catch *\{'
+#broad_catch_pattern = 'except *(\(.*)?(Exception|BaseException)|except *:'
 
 #[tests]
-# Folders that hold tests.
+# Folders that hold tests. Set it too when the tests aren't under tests/ (e.g. ["test/"]): check-weakened's
+# deleted-test and assertion checks and self_check read it, and besides it count only changed files tests.files names.
 #dirs = ["tests/"]
 # Which changed files are runnable tests (a regex on the repo-relative path).
 #files = '^tests/(.*/)?test_[^/]*\.py$'
@@ -60,10 +71,11 @@
 #assert_pattern = '(self\.assert|\bassert\b|expect\()'
 # How check-weakened spots a skipped test (regexes).
 #skip_patterns = ["@skip", "pytest.mark.skip", '\.skip\(', "xfail"]
-# Parser and importer paths whose diffs get one property-style test (the TEST class). Empty: none.
-#property_paths = ""
+# Parser, importer, upload and normaliser paths whose diffs get one property-style test (the TEST class). Empty: none.
+#property_paths = '(pars(e|er|ing)|import(er|s)?[/._]|upload|normali[sz])'
 # Which tests cover a source file: `source` is a regex with a (?P<name>...) group, `tests` a glob with {name}.
-# Add one [[tests.map]] block per rule.
+# Add one [[tests.map]] block per rule. The default maps only Python files; other languages need their own, e.g.
+# source = '^src/(.*/)?(?P<name>\w+)\.[jt]s$' and tests = "test/**/{name}.test.[jt]s".
 #[[tests.map]]
 #source = '^(src/|lib/)?(.*/)?(?P<name>\w+)\.py$'
 #tests = "tests/**/test_{name}*.py"
@@ -87,7 +99,7 @@
 # Widths, in CSS pixels, a page must work at.
 #viewports = [375, 1280]
 # Widths screenshots are taken at.
-#screenshot_widths = [412, 1400]
+#screenshot_widths = [375, 1280]
 # A command that checks accessibility. Empty: check by hand.
 #a11y_check = ""
 
@@ -103,9 +115,10 @@
 #[review]
 # Who may call the code, for reviewers to name in a finding.
 #actors = ["anonymous visitor", "signed-in user", "admin", "whoever controls untrusted input"]
-# What a removed guard looks like (a regex on a deleted line).
-#guard_pattern = '^\s*(raise|if not|assert|return .*(40[134]|forbidden|unauthori[sz]ed))'
-# Findings in these classes go to the security-review model.
+# What a removed guard looks like (a regex on a deleted line). The default is Python-shaped, with throw for
+# JavaScript; for JavaScript or TypeScript, e.g. guard_pattern = '^\s*(throw\b|if \(!|assert|return .*(40[134]))'
+#guard_pattern = '^\s*(raise|throw\b|if not|assert|return .*(40[134]|forbidden|unauthori[sz]ed))'
+# Changes touching these classes, and findings in them, go to the security-review model and get the deep pass.
 #risk_classes = ["ACC", "IN", "OUT", "NET", "ENC"]
 # How a closing check splits the project: one [[review.areas]] block each, {name, paths = 'regex'}.
 # Empty: by top-level folder.
@@ -129,9 +142,12 @@
 #[[review.risks]]
 #name = "test helpers"
 #paths = '^tests/.*(conftest|helpers?|fixtures?)'
+#[[review.risks]]
+#name = "input"
+#paths = '(pars(e|er|ing)|import(er|s)?[/._]|upload|normali[sz])'
 
 #[changelog]
-# The changelog a user-visible change gets an entry in. "" means the project keeps none.
+# The changelog a user-visible change gets an entry in. On by default: "" means the project keeps none.
 #file = "CHANGELOG.md"
 # The heading new entries go under.
 #section = "## [Unreleased]"
@@ -159,7 +175,7 @@
 #[ci]
 # Where CI configuration lives.
 #paths = [".github/workflows/"]
-# What a command line in CI configuration looks like (a regex).
+# What a command line in CI configuration looks like (a regex, matched by awk).
 #command_pattern = '(run:|script:|python |pytest|npm |make )'
 
 #[schema]
@@ -192,7 +208,7 @@
 #[delegate]
 # Let the lead hand jobs to Antigravity (delegate_start).
 #enabled = false
-# How long a delegated job may run.
+# How long a delegated job may run, in minutes (1 to 1440).
 #timeout_minutes = 60
 
 #[design]
@@ -214,7 +230,7 @@
 #start = ""
 # Fills that instance with fictional data.
 #seed = ""
-# Where the instance answers.
+# Where the instance answers; {port} is filled in as in start. Empty: http://127.0.0.1:{port}.
 #url = ""
 # The accounts the tester signs in as.
 #accounts = ["admin", "user"]

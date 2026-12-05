@@ -119,8 +119,11 @@ How setup copies the skills and writes the configs is under [Setup in detail](#s
    there.
 
 3. **Edit it.** Uncomment only what differs from the defaults. At least set `[tests]` `run_one` and `run_all` to the
-   project's test commands, and `[rules]` `file` to where its firm rules are written. Turn on the optional parts the
-   project uses by setting the key each names (see [Configuration](#configuration)).
+   project's test commands, and `[rules]` `file` to where its firm rules are written. When the tests aren't under
+   `tests/`, set `[tests]` `dirs` too: check-weakened and `self_check` read it, and besides it count only the changed
+   files `tests.files` names. Turn on the optional parts the project uses by setting the key each names (see
+   [Configuration](#configuration)). The changelog is on by default: set `[changelog]` `file = ""` if the project
+   keeps none.
 
 4. **Check it, then commit it.**
 
@@ -130,7 +133,9 @@ How setup copies the skills and writes the configs is under [Setup in detail](#s
    ```
 
    `check` exits 1 when the file has problems: an unknown key (a typo, with the nearest real key suggested), a wrong
-   type, or a regex that doesn't compile. Commit the file, so every worktree and every agent gets the same settings.
+   type, a regex that doesn't compile, or one check-weakened's grep and awk can't read. It notes a `rules.file` or
+   `changelog.file` the checkout doesn't have, and exits 2 when `--repo` isn't a folder. Commit the file, so every
+   worktree and every agent gets the same settings.
 
 ### A minimal example
 
@@ -226,6 +231,31 @@ With this file, `select_tests` maps `app/books.py` to `tests/unit/test_books*.py
 `app/templates/` needs the browser suite. The self-check adds the A11Y and DESIGN classes, because `ui.paths` is set.
 A closing check sends one reviewer to each area. The shared dev install's deploy command, if there is one, belongs
 to the machine, not the file: set `RATCHET_DEV_DEPLOY` where the agent runs.
+
+### A TypeScript example
+
+The defaults are shaped for Python. A TypeScript project with its tests in `test/` and vitest sets the tests, how a
+source file maps to its test, and what a removed guard and a broad catch look like:
+
+```toml
+[tests]
+dirs = ["test/"]
+files = '^test/.*\.test\.[jt]s$'
+run_one = "npx vitest run {files}"
+run_all = "npx vitest run"
+assert_pattern = '(expect\(|assert)'
+skip_patterns = ['\.skip\(', '(^|[^a-z])xit\(', '\.todo\(']
+
+[[tests.map]]
+source = '^src/(.*/)?(?P<name>\w+)\.[jt]s$'
+tests = "test/**/{name}.test.[jt]s"
+
+[code]
+broad_catch_pattern = 'catch *\([^)]*\) *\{ *\}|catch *\{'
+
+[review]
+guard_pattern = '^\s*(throw\b|if \(!|assert|return .*(40[134]))'
+```
 
 ## Setup in detail
 
@@ -376,9 +406,11 @@ process serves two streamable HTTP endpoints:
 - `verify_report`: an agent's report against `git log` and `check-weakened`, its SELF-CHECK against the project's
   classes.
 - `metrics_round`: takes the findings and derives the counts, with who reviewed and which model found each one.
-- `metrics_escaped`: a bug that got past review.
+  It needs the project (`repo` or `RATCHET_REPO`), whose name goes in the record, and refuses without one.
+- `metrics_escaped`: a bug that got past review. It needs the project too.
 - `metrics_report`: per agent and period, or `by="change"` for what each branch or pull request cost. It reports the
   current project's records unless `all_projects=true`, and splits at `metrics.adopted` unless given `split`.
+  Without a project it reports every project's, and its `scope` says so.
 - `metrics_next`: what §6 step 8 says to do now, from the project's round limits.
 - `delegate_start`, `delegate_status`, `delegate_cancel`: see
   [Handing a brief to Antigravity](#handing-a-brief-to-antigravity).
@@ -493,10 +525,10 @@ problem, never ignored. The tables:
 | Table | What it holds | Turns a feature on |
 |---|---|---|
 | `shared_files` (top-level key) | Large files many changes touch; a structural edit to one lands first, alone. | |
-| `[project]` | `name`, `description`, `github_repo`, `default_branch`. Empty values are worked out from git: the main worktree's folder name, the `origin` remote, origin's HEAD (else `main`). | |
+| `[project]` | `name`, `description`, `github_repo`, `default_branch`. Empty values are worked out from git: the main worktree's folder name, the `origin` remote when it is on github.com (any other origin leaves `github_repo` unknown, so GitHub isn't asked), origin's HEAD (else `main`). | |
 | `[docs]` | Where the code map is (`map`), what counts as docs (`paths`), a code-graph folder. | `code_graph_dir` |
 | `[rules]` | The firm-rules file, extra rules stated inline, and whether test data must be fictional. | |
-| `[code]` | Source paths for the self-check scans and check-weakened. Empty: everything not in tests or docs. | |
+| `[code]` | Source paths for the self-check scans and check-weakened (empty: everything not in tests or docs), and what a broad catch looks like (`broad_catch_pattern`, Python's by default). | |
 | `[tests]` | Test folders, which files are tests, `run_one` / `run_all`, the source-to-test `map`, `rules` and `line_rules` that always pull in a test, and check-weakened's assertion and skip patterns. | |
 | `[long_check]` | A slow suite: its command (with `{part}` when it runs in parts), how to list parts, how many run at once, which paths need it, how metrics spots a full run. | `command` |
 | `[ui]` | Which paths are the user interface, the widths a page must work at, screenshot widths, an accessibility command. | `paths` (adds A11Y, DESIGN and the design review) |

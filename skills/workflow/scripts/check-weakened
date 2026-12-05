@@ -6,10 +6,12 @@
 # finding. Exit 1 when there are hits, 0 when none. Local only: no network, no hooks.
 #
 # Run it in the repository. Its settings come from the project's .ratchet.toml, read with ratchet_config.py beside
-# this script (Python 3.11+: $RATCHET_PYTHON, else python3, else python): tests.dirs, tests.assert_pattern,
-# tests.skip_patterns, code.paths (empty: every path outside tests.dirs and docs.paths), ci.paths and
-# ci.command_pattern. The patterns are matched by awk and grep -E, so keep them to what POSIX extended regular
-# expressions and Python's re both read (grep's \b works; awk's doesn't).
+# this script (Python 3.11+: $RATCHET_PYTHON, else python3, else python): tests.dirs and tests.files (the changed files
+# it names count as tests too), tests.assert_pattern, tests.skip_patterns, code.paths (empty: every path outside the
+# tests and docs.paths), code.broad_catch_pattern (empty: no broad-catch scan), ci.paths and ci.command_pattern. The
+# patterns are matched by awk and grep -E, so they are kept to what POSIX extended regular expressions and Python's re
+# both read; `ratchet_config.py check` refuses the rest ((?...), \d, \w, \s, and \b in the awk ones). The project's
+# .ratchet.toml is left out of the skip scan: the markers in it are settings.
 set -eu
 [ $# -ge 1 ] || { echo "usage: check-weakened BASE [HEAD]" >&2; exit 2; }
 base=$1 head=${2:-HEAD}
@@ -21,17 +23,27 @@ done
 # The settings, as shell assignments: one Python start for all of them. Lists come one item per line.
 here=$(dirname "$(printf '%s' "$0" | tr '\\' '/')")
 cfg_prog='
-import shlex, sys
+import shlex, subprocess, sys
 sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 sys.path.insert(0, sys.argv[1])
 import ratchet_config as rc
 c = rc.load(sys.argv[2])
 def out(name, v):
     print(name + "=" + shlex.quote("\n".join(v) if isinstance(v, list) else str(v)))
-tests = c.get("tests.dirs")
-code = c.get("code.paths") or ["."] + [":(exclude)" + p for p in tests + c.get("docs.paths")]
+files_rx = c.regex("tests.files")
+changed = []
+if files_rx:
+    d = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", sys.argv[3], sys.argv[4]],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    changed = [p for p in d.stdout.split("\0") if p and "\n" not in p and files_rx.search(p)]
+own = ":(exclude,literal)" + rc.FILENAME
+tests = c.get("tests.dirs") + [":(literal)" + p for p in changed]
+code = c.get("code.paths") or (["."] + [":(exclude)" + p for p in c.get("tests.dirs") + c.get("docs.paths")]
+                               + [":(exclude,literal)" + p for p in changed])
 out("tests_dirs", tests)
-out("code_paths", code)
+out("code_paths", code + [own])
+out("skip_paths", [".", own])
+out("broad_re", c.get("code.broad_catch_pattern"))
 out("ci_paths", c.get("ci.paths"))
 out("ci_re", c.get("ci.command_pattern"))
 out("assert_re", c.get("tests.assert_pattern"))
@@ -42,7 +54,7 @@ for p in c.problems:
 settings=
 for py in "${RATCHET_PYTHON:-}" python3 python; do
   [ -n "$py" ] || continue
-  if settings=$("$py" -c "$cfg_prog" "$here" "$(pwd)" 2>/dev/null); then break; fi
+  if settings=$("$py" -c "$cfg_prog" "$here" "$(pwd)" "$base" "$head" 2>/dev/null); then break; fi
   settings=
 done
 [ -n "$settings" ] ||
@@ -70,7 +82,7 @@ added() {
 
 # Suppressions any project can add, then the project's own test-skip markers (tests.skip_patterns).
 suppress='unittest\.skip|skipTest|skipIf|skipUnless|expectedFailure|# *type: *ignore|# *nosec|# *pragma: *no cover|continue-on-error|if: *false|--no-verify|eslint-disable|# *noqa: *S[0-9]'
-skips=$(added "$suppress${skip_re:+|$skip_re}" .)
+skips=$(added "$suppress${skip_re:+|$skip_re}" $skip_paths)
 [ -z "$skips" ] || say "Skips or suppressions added:
 $skips
 "
@@ -82,10 +94,12 @@ $cont
 "
 fi
 
-broad=$(added 'except *(\(.*)?(Exception|BaseException)|except *:' $code_paths)
-[ -z "$broad" ] || say "Broad excepts added in source paths (each must refuse, or say why carrying on is safe):
+if [ -n "$broad_re" ]; then
+  broad=$(added "$broad_re" $code_paths)
+  [ -z "$broad" ] || say "Broad excepts added in source paths (each must refuse, or say why carrying on is safe):
 $broad
 "
+fi
 
 if [ -n "$tests_dirs" ]; then
   gone=$(git diff --diff-filter=D --name-only "$base" "$head" -- $tests_dirs)
@@ -132,8 +146,12 @@ $ci
 fi
 
 if [ -n "$tests_dirs" ] && [ -n "$assert_re" ]; then
-  minus=$(git diff -U0 "$base" "$head" -- $tests_dirs | grep -E '^-[^-]' | cut -c2- | grep -cE "$assert_re" || true)
-  plus=$(git diff -U0 "$base" "$head" -- $tests_dirs | grep -E '^\+[^+]' | cut -c2- | grep -cE "$assert_re" || true)
+  # grep -c exits 1 when it counts nothing; 2 means it couldn't read the pattern, which must not pass as "0".
+  bad_re() { echo "check-weakened: grep -E can't read tests.assert_pattern: $assert_re" >&2; exit 2; }
+  minus=$(git diff -U0 "$base" "$head" -- $tests_dirs | grep -E '^-[^-]' | cut -c2- | grep -cE "$assert_re") ||
+    [ $? -eq 1 ] || bad_re
+  plus=$(git diff -U0 "$base" "$head" -- $tests_dirs | grep -E '^\+[^+]' | cut -c2- | grep -cE "$assert_re") ||
+    [ $? -eq 1 ] || bad_re
   [ "$minus" -le "$plus" ] || say "More assertions removed than added in the test folders: -$minus +$plus (a loosened or dropped check?)"
 fi
 

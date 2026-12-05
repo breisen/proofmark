@@ -7,6 +7,7 @@ import os
 import shutil
 import socket
 import sys
+import subprocess
 import tempfile
 import threading
 import time
@@ -22,7 +23,7 @@ from ratchet_mcp import config as rc  # noqa: E402
 from ratchet_mcp import delegate as d  # noqa: E402
 from ratchet_mcp import tools as t  # noqa: E402
 from ratchet_mcp.server import (DEFAULT_PORT, DEV_PATH, MAIN_INSTRUCTIONS, MAIN_PATH, build_app,  # noqa: E402
-                                build_dev_server, build_main_server, transcripts_glob)
+                                build_dev_server, build_main_server, transcripts_globs)
 
 DEV_ONLY = {"fixture_repo", "run_script", "plugin_check", "metrics_log", "server_info"}
 WORKFLOW = {"project_config", "review_package", "check_weakened", "select_tests", "revert_proof", "self_check",
@@ -192,7 +193,14 @@ class ToolTests(Fixtures):
         missing = t.verify_report(base=f["base"], report="STATUS: done\nnothing else", repo=f["path"])
         self.assertIn("no HEAD: line", missing["problems"])
 
+    def in_repo(self, scenario="fix"):
+        """RATCHET_REPO names a fixture for the rest of the test: metrics records need a project."""
+        env = mock.patch.dict(os.environ, {"RATCHET_REPO": self.fx[scenario]["path"]})
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_metrics_round_next_and_log(self):
+        self.in_repo()
         self.assertIn("No round logged", t.metrics_next("x1")["next"][0])
         findings = [
             {"verdict": "confirmed", "gates": True, "class": "ACC", "fix_induced": False},
@@ -223,6 +231,7 @@ class ToolTests(Fixtures):
         self.assertEqual(log["records"][-1]["kind"], "escaped")
 
     def test_metrics_round_records_who_reviewed_and_who_found_what(self):
+        self.in_repo()
         findings = [
             {"verdict": "confirmed", "gates": True, "class": "ACC", "found_by": ["opus", "gemini-4-carbon-high"]},
             {"verdict": "confirmed", "gates": False, "class": "DOC", "found_by": "gemini-4-carbon-high"},
@@ -246,6 +255,27 @@ class ToolTests(Fixtures):
         self.assertEqual(rep["round: pr-review opus high"]["gating"], 2)
         self.assertEqual(rep["finder: gemini-4-carbon-high"]["only_it"], 1)
         self.assertEqual(rep["finder: opus"]["rejected_share"], 0.33)
+
+    def test_metrics_without_a_repository_never_guess_the_project(self):
+        log = os.path.join(tempfile.mkdtemp(prefix="metrics-norepo-"), "log.jsonl")
+        self.addCleanup(shutil.rmtree, os.path.dirname(log), True)
+        with mock.patch.dict(os.environ, {"RATCHET_METRICS_LOG": log}):
+            old = os.environ.pop("RATCHET_REPO", None)
+            try:
+                with self.assertRaises(t.ToolError) as cm:
+                    t.metrics_round(change="42", round=1, gating=1, other=0)
+                self.assertIn("no repository", str(cm.exception))
+                with self.assertRaises(t.ToolError):
+                    t.metrics_escaped(change="42", found_by="user")
+                with self.assertRaises(t.ToolError):
+                    t.run_script("metrics", ["round", "--change", "42", "--round", "1"])
+                self.assertFalse(os.path.exists(log))  # nothing filed under the plugin folder's name
+                r = t.metrics_report(split="2000-01-01")
+                self.assertIn("every project", r["scope"])
+                self.assertIn("every project", t.metrics_next("42")["scope"])
+            finally:
+                if old:
+                    os.environ["RATCHET_REPO"] = old
 
     def test_metrics_next_follows_the_projects_round_limits(self):
         f = configured(self, "fix", "[review]\nremove_surface_round = 2\ntell_owner_round = 3\nmax_rounds = 4\n")
@@ -442,6 +472,40 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(any("tests.run_on" in p for p in r["config_problems"]), r)
         self.assertEqual(r["tests"], ["tests/test_app.py"])  # the bad key is reported; the rest still works
 
+    def test_path_lists_read_as_git_reads_them(self):
+        self.assertTrue(t._in_paths("app/x.py", ["app"]))
+        self.assertTrue(t._in_paths("app/x.py", ["app/"]))
+        self.assertTrue(t._in_paths("app/x.py", ["./app"]))
+        self.assertTrue(t._in_paths("app", ["app"]))
+        self.assertFalse(t._in_paths("apple/x.py", ["app"]))
+        self.assertTrue(t._in_paths("docs/x.md", ["*.md"]))
+        f = configured(self, "fix", '[code]\npaths = ["app"]\n[tests]\ndirs = ["spec"]\n')
+        cfg = rc.load(f["path"])
+        self.assertTrue(t._is_code(cfg, "app/x.py"))
+        self.assertTrue(t._is_test(cfg, "spec/x_spec.rb"))
+        # tests.files makes a test outside tests.dirs, so it isn't source code; .ratchet.toml is never code.
+        f = configured(self, "fix", "[tests]\nfiles = '^test/.*\\.test\\.js$'\n")
+        cfg = rc.load(f["path"])
+        self.assertFalse(t._is_code(cfg, "test/a.test.js"))
+        self.assertTrue(t._is_code(cfg, "src/a.js"))
+        self.assertFalse(t._is_code(cfg, ".ratchet.toml"))
+
+    def test_the_adopting_commit_is_settings_not_code(self):
+        f = configured(self, "fix", None)
+        repo = Path(f["path"])
+        git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a],
+                                        cwd=repo, check=True, capture_output=True)
+        git("add", "-A")
+        git("commit", "-q", "-m", "drop the file")
+        (repo / ".ratchet.toml").write_text((Path(t.PLUGIN_ROOT) / "templates" / "ratchet.toml").read_text(
+            encoding="utf-8"), encoding="utf-8", newline="\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "adopt ratchet")
+        s = t.self_check(base="HEAD~1", head="HEAD", repo=f["path"])
+        self.assertEqual(s["applies"], {}, s["applies"])
+        self.assertEqual(t.select_tests(base="HEAD~1", head="HEAD", repo=f["path"])["unmapped"], [])
+        self.assertTrue(t.check_weakened(base="HEAD~1", head="HEAD", repo=f["path"])["clean"])
+
     def test_without_a_file_the_defaults_apply_and_the_result_says_so(self):
         f = configured(self, "fix", None)
         s = t.project_config(f["path"])
@@ -549,7 +613,13 @@ parallel = 2
             for path in ("tools.py", "server.py", "github.py", "selfcheck.py", "__init__.py"):
                 with self.subTest(word=word, file=path):
                     self.assertNotIn(word, (Path(t.__file__).parent / path).read_text(encoding="utf-8"))
-        self.assertTrue(transcripts_glob("/work/shop").endswith("-work-shop*") or os.environ.get("RATCHET_TRANSCRIPTS"))
+        with mock.patch.dict(os.environ, {"RATCHET_TRANSCRIPTS": "", "CLAUDE_CONFIG_DIR": "/cfg"}):
+            globs = transcripts_globs("/work/shop")
+            self.assertTrue(any(g.endswith("-work-shop") for g in globs), globs)
+            self.assertTrue(all(g.startswith(os.path.join("/cfg", "projects")) for g in globs), globs)
+        with mock.patch.dict(os.environ, {"RATCHET_TRANSCRIPTS": os.pathsep.join(["/x/a*", "/x/b*"])}):
+            self.assertEqual(transcripts_globs(None), ["/x/a*", "/x/b*"])  # split as metrics splits it
+            self.assertEqual(transcripts_globs("/work/shop"), ["/x/a*", "/x/b*"])
 
 
 def git_repo(tmp: Path) -> callable:

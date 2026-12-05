@@ -7,7 +7,8 @@
 
 Project values live in .ratchet.toml at the repository root (committed). Machine values live in RATCHET_* environment
 variables (never committed); where both exist the variable wins (RATCHET_DEV_DEPLOY over deploy.dev_command,
-RATCHET_DEV_URL over deploy.dev_url). With no .ratchet.toml every value is a default.
+RATCHET_DEV_URL over deploy.dev_url, RATCHET_TRANSCRIPTS over metrics.transcripts). With no .ratchet.toml every value
+is a default.
 
 Imported, it gives load(repo) -> Config and find_root(start) -> Path. The MCP server loads this same file (one
 source of truth), and reads it per call, from the call's repository: one server serves many projects.
@@ -39,8 +40,21 @@ DEFAULT_CLASSES = [c for c in CLASS_IDS if c not in UI_CLASSES]
 # Keys whose empty value means "work it out from git".
 DERIVED_KEYS = ("project.name", "project.github_repo", "project.default_branch")
 
-# An environment variable that, when set and not empty, wins over the key.
-ENV_OVERRIDES = {"deploy.dev_command": "RATCHET_DEV_DEPLOY", "deploy.dev_url": "RATCHET_DEV_URL"}
+# An environment variable that, when set and not empty, wins over the key. A list key's variable holds its items
+# separated by os.pathsep (":", ";" on Windows).
+ENV_OVERRIDES = {"deploy.dev_command": "RATCHET_DEV_DEPLOY", "deploy.dev_url": "RATCHET_DEV_URL",
+                 "metrics.transcripts": "RATCHET_TRANSCRIPTS"}
+
+# The longest a delegated job may run, in minutes (delegate.timeout_minutes and delegate_start's argument).
+MAX_TIMEOUT_MINUTES = 24 * 60
+
+# Hosts whose remote URLs give project.github_repo. Another host (GitLab, GitHub Enterprise, a local path) leaves it
+# "", so GitHub isn't asked about a repository that only shares the owner/name.
+GITHUB_HOSTS = ("github.com", "ssh.github.com", "www.github.com")
+
+# Paths that take untrusted input (parsers, importers, uploads, normalisers): a deep review pass and one
+# property-style test by default.
+INPUT_PATHS = r"(pars(e|er|ing)|import(er|s)?[/._]|upload|normali[sz])"
 
 DEFAULTS: dict[str, Any] = {
     "project": {
@@ -61,6 +75,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "code": {
         "paths": [],
+        "broad_catch_pattern": r"except *(\(.*)?(Exception|BaseException)|except *:",
     },
     "tests": {
         "dirs": ["tests/"],
@@ -72,7 +87,7 @@ DEFAULTS: dict[str, Any] = {
         "line_rules": [],
         "assert_pattern": r"(self\.assert|\bassert\b|expect\()",
         "skip_patterns": ["@skip", "pytest.mark.skip", r"\.skip\(", "xfail"],
-        "property_paths": "",
+        "property_paths": INPUT_PATHS,
     },
     "long_check": {
         "command": "",
@@ -84,7 +99,7 @@ DEFAULTS: dict[str, Any] = {
     "ui": {
         "paths": "",
         "viewports": [375, 1280],
-        "screenshot_widths": [412, 1400],
+        "screenshot_widths": [375, 1280],
         "a11y_check": "",
     },
     "selfcheck": {
@@ -99,8 +114,9 @@ DEFAULTS: dict[str, Any] = {
             {"name": "data", "paths": "(migration|schema|models?)[/._]"},
             {"name": "ci", "paths": r"^\.github/"},
             {"name": "test helpers", "paths": "^tests/.*(conftest|helpers?|fixtures?)"},
+            {"name": "input", "paths": INPUT_PATHS},
         ],
-        "guard_pattern": r"^\s*(raise|if not|assert|return .*(40[134]|forbidden|unauthori[sz]ed))",
+        "guard_pattern": r"^\s*(raise|throw\b|if not|assert|return .*(40[134]|forbidden|unauthori[sz]ed))",
         "risk_classes": ["ACC", "IN", "OUT", "NET", "ENC"],
         "areas": [],
         "remove_surface_round": 3,
@@ -178,10 +194,12 @@ DEFAULTS: dict[str, Any] = {
     },
 }
 
-# Type of every key. Types: str, bool, int>=0, int>=1, number, regex (a str that compiles; "" allowed), date ("" or
-# YYYY-MM-DD), list[str], list[int], list[regex], list[class] (self-check class ids), enum:a|b|c, records (a list of
-# tables whose fields RECORDS gives), classmap[regex] (a table from class id to regex), targets (a table from a
-# metrics target name to a number).
+# Type of every key. Types: str, bool, int>=0, int>=1, int:LO..HI, number, regex (a str that compiles; "" allowed),
+# ere (a regex check-weakened also hands to grep -E: no Python-only syntax such as (?...), \d, \w or \s), ere-awk (the
+# same, matched by awk, so no \b or \B either), date ("" or YYYY-MM-DD), list[str], list[int], list[regex] and
+# list[ere-awk] (no empty item: it would match every line), list[class] (self-check class ids), enum:a|b|c, records
+# (a list of tables whose fields RECORDS gives), classmap[regex] (a table from class id to regex), targets (a table
+# from a metrics target name to a number).
 SCHEMA: dict[str, str] = {
     "project.name": "str",
     "project.description": "str",
@@ -194,6 +212,7 @@ SCHEMA: dict[str, str] = {
     "rules.extra": "list[str]",
     "rules.fictional_data": "bool",
     "code.paths": "list[str]",
+    "code.broad_catch_pattern": "ere-awk",
     "tests.dirs": "list[str]",
     "tests.files": "regex",
     "tests.run_one": "str",
@@ -201,8 +220,8 @@ SCHEMA: dict[str, str] = {
     "tests.map": "records",
     "tests.rules": "records",
     "tests.line_rules": "records",
-    "tests.assert_pattern": "regex",
-    "tests.skip_patterns": "list[regex]",
+    "tests.assert_pattern": "ere",
+    "tests.skip_patterns": "list[ere-awk]",
     "tests.property_paths": "regex",
     "long_check.command": "str",
     "long_check.list_parts": "str",
@@ -235,7 +254,7 @@ SCHEMA: dict[str, str] = {
     "github.severity_labels": "list[str]",
     "github.tracking_issue": "int>=0",
     "ci.paths": "list[str]",
-    "ci.command_pattern": "regex",
+    "ci.command_pattern": "ere-awk",
     "shared_files": "list[str]",
     "schema.numbered_steps": "bool",
     "schema.doc": "str",
@@ -246,7 +265,7 @@ SCHEMA: dict[str, str] = {
     "models.file": "str",
     "models.ask_first": "list[str]",
     "delegate.enabled": "bool",
-    "delegate.timeout_minutes": "int>=1",
+    "delegate.timeout_minutes": f"int:1..{MAX_TIMEOUT_MINUTES}",
     "design.guide": "str",
     "design.audience": "str",
     "design.personas": "list[str]",
@@ -320,16 +339,44 @@ def find_root(start: str | os.PathLike | None = None) -> Path:
     return p
 
 
+def _not_ere(pattern: str, awk: bool) -> str:
+    """The first piece of `pattern` that POSIX extended regexes (grep -E; awk when `awk`) don't read, or ""."""
+    i = 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\" and i + 1 < len(pattern):
+            esc = pattern[i:i + 2]
+            if esc[1] in "dDwWsS" or (awk and esc[1] in "bB"):
+                return esc
+            i += 2
+            continue
+        if pattern.startswith("(?", i):
+            return "(?"
+        i += 1
+    return ""
+
+
 def _github_repo_from_url(url: str) -> str:
-    """owner/name from a remote URL (https, ssh or scp-like); "" when it has no host/owner/name."""
+    """owner/name from a GitHub remote URL (https, ssh or scp-like); "" for another host, a local path or a URL
+    without host/owner/name."""
     u = url.strip().rstrip("/")
     if u.endswith(".git"):
         u = u[:-4]
-    u = re.sub(r"^[a-z][a-z0-9+.-]*://", "", u, flags=re.I)  # scheme
+    m = re.match(r"^([a-z][a-z0-9+.-]*)://", u, flags=re.I)
+    if m:
+        if m.group(1).lower() == "file":
+            return ""
+        u = u[m.end():]
+    elif re.match(r"^([a-z]:)?[\\/]", u, flags=re.I) or u.startswith("."):
+        return ""  # a local path: C:/x, /srv/x, \\server\x, ../x
+    elif not re.match(r"^[^/:]+:", u):
+        return ""  # no scheme and no scp-like host: a relative path
     u = re.sub(r"^[^/@]*@", "", u)  # user@
-    u = u.replace(":", "/").replace("\\", "/")
-    parts = [x for x in u.split("/") if x]
-    return f"{parts[-2]}/{parts[-1]}" if len(parts) >= 3 else ""  # host/owner/name at least
+    m = re.match(r"^([^/:]+)(?::\d+)?[/:](.*)$", u.replace("\\", "/"))  # host, optional :port, then the path
+    if not m or m.group(1).lower() not in GITHUB_HOSTS:
+        return ""
+    parts = [x for x in m.group(2).split("/") if x]
+    return f"{parts[0]}/{parts[1]}" if len(parts) == 2 else ""
 
 
 def _derive(root: Path) -> dict[str, str]:
@@ -347,6 +394,41 @@ def _derive(root: Path) -> dict[str, str]:
     head = _run_git(root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
     if head and head.startswith("refs/remotes/origin/"):
         out["project.default_branch"] = head[len("refs/remotes/origin/"):]
+    return out
+
+
+def encode_folder(path: str | os.PathLike) -> str:
+    """Claude Code's name for a working folder's transcripts: the absolute path, every character that isn't a letter
+    or a digit turned into "-" (C:\\Users\\me\\app -> C--Users-me-app, /work/app -> -work-app)."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def main_worktree(root: str | os.PathLike) -> str:
+    """The main worktree's folder: the parent of git's common dir (a linked worktree shares it). root when git can't
+    say."""
+    common = _run_git(root, "rev-parse", "--git-common-dir")
+    if not common:
+        return str(root)
+    c = common if os.path.isabs(common) else os.path.join(str(root), common)
+    return os.path.dirname(os.path.normpath(os.path.abspath(c)))
+
+
+def transcript_globs(cfg: "Config") -> list[str]:
+    """Where the project's Claude Code transcripts are: metrics.transcripts ($RATCHET_TRANSCRIPTS wins, its globs
+    separated by os.pathsep), else Claude Code's folders under $CLAUDE_CONFIG_DIR or ~/.claude for the main worktree,
+    this worktree and the worktrees under or beside them (their names start with the main one's and "-"). The metrics
+    script and server_info both use this."""
+    import glob
+    own = cfg.get("metrics.transcripts")
+    if own:
+        return [os.path.expanduser(g) for g in own]
+    base = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects")
+    out: list[str] = []
+    for folder in dict.fromkeys((main_worktree(cfg.root), str(cfg.root))):
+        name = glob.escape(encode_folder(folder))
+        for g in (os.path.join(base, name), os.path.join(base, name + "-*")):
+            if g not in out:
+                out.append(g)
     return out
 
 
@@ -371,6 +453,11 @@ def _check(t: str, v: Any, key: str) -> tuple[Any, list[str]]:
         if not isinstance(v, int) or isinstance(v, bool):
             return v, [f"{key} should be an integer, not {_tname(v)}"]
         return v, [] if v >= lo else [f"{key} should be at least {lo}, not {v}"]
+    if t.startswith("int:"):
+        lo, hi = (int(x) for x in t[4:].split(".."))
+        if not isinstance(v, int) or isinstance(v, bool):
+            return v, [f"{key} should be an integer, not {_tname(v)}"]
+        return v, [] if lo <= v <= hi else [f"{key} should be from {lo} to {hi}, not {v}"]
     if t == "number":
         ok = isinstance(v, (int, float)) and not isinstance(v, bool)
         return v, [] if ok else [f"{key} should be a number, not {_tname(v)}"]
@@ -382,6 +469,13 @@ def _check(t: str, v: Any, key: str) -> tuple[Any, list[str]]:
         except re.error as e:
             return v, [f"{key} is not a valid regex ({e}): {v!r}"]
         return v, []
+    if t in ("ere", "ere-awk"):
+        v2, probs = _check("regex", v, key)
+        if probs:
+            return v2, probs
+        bad = _not_ere(v, awk=t == "ere-awk")
+        return v, [f"{key} uses {bad}, which grep -E and awk don't read (check-weakened matches it with them): "
+                   f"{v!r}"] if bad else []
     if t == "date":
         if isinstance(v, dt.date) and not isinstance(v, dt.datetime):
             return v.isoformat(), []
@@ -404,7 +498,9 @@ def _check(t: str, v: Any, key: str) -> tuple[Any, list[str]]:
             return v, [f"{key} should be a list, not {_tname(v)}"]
         probs: list[str] = []
         for i, item in enumerate(v):
-            if inner == "class":
+            if inner in ("regex", "ere-awk") and item == "":
+                probs.append(f"{key}[{i}] is empty, which matches every line")
+            elif inner == "class":
                 if not isinstance(item, str) or item not in CLASS_IDS:
                     probs.append(f"{key}[{i}] is not a self-check class id: {item!r} (use {' '.join(CLASS_IDS)})")
             else:
@@ -513,18 +609,27 @@ def validate(data: dict) -> tuple[dict, list[str], set[str]]:
                 continue
             _set(merged, key, norm)
             seen.add(key)
-    # Checks across keys.
+    # Checks across keys. The keys a check names go back to their defaults, as a key with its own problem does.
+    def reset(*keys: str) -> None:
+        for k in keys:
+            _set(merged, k, copy.deepcopy(_get(DEFAULTS, k)))
+            seen.discard(k)
+
     if "{files}" not in merged["tests"]["run_one"]:
         problems.append("tests.run_one needs {files}, where the test files go")
+        reset("tests.run_one")
     lc = merged["long_check"]
     if lc["list_parts"] and "{part}" not in lc["command"]:
         problems.append("long_check.list_parts is set but long_check.command has no {part}")
-    if "{part}" in lc["command"] and not lc["list_parts"]:
+        reset("long_check.command", "long_check.list_parts")
+    elif "{part}" in lc["command"] and not lc["list_parts"]:
         problems.append("long_check.command has {part} but long_check.list_parts is empty")
+        reset("long_check.command", "long_check.list_parts")
     rv = merged["review"]
     if not rv["remove_surface_round"] <= rv["tell_owner_round"] <= rv["max_rounds"]:
         problems.append("review rounds should satisfy remove_surface_round <= tell_owner_round <= max_rounds "
                         f"(they are {rv['remove_surface_round']}, {rv['tell_owner_round']}, {rv['max_rounds']})")
+        reset("review.remove_surface_round", "review.tell_owner_round", "review.max_rounds")
     return merged, problems, seen
 
 
@@ -550,18 +655,26 @@ class Config:
         """Keys an environment variable currently overrides: key -> variable name."""
         return {k: env for k, env in ENV_OVERRIDES.items() if os.environ.get(env, "").strip()}
 
+    @staticmethod
+    def _env_value(key: str) -> Any:
+        """The value ENV_OVERRIDES' variable gives `key`: the text, or for a list key its items split on os.pathsep."""
+        raw = os.environ[ENV_OVERRIDES[key]].strip()
+        if SCHEMA[key].startswith("list["):
+            return [x.strip() for x in raw.split(os.pathsep) if x.strip()]
+        return raw
+
     def as_dict(self) -> dict:
         """Every setting, resolved (defaults, file, derived values, environment overrides). A fresh copy."""
         out = copy.deepcopy(self._values)
-        for key, env in self.overridden.items():
-            _set(out, key, os.environ[env].strip())
+        for key in self.overridden:
+            _set(out, key, self._env_value(key))
         return out
 
     def get(self, key: str, default: Any = _MISSING) -> Any:
         """A value by dotted key ("tests.run_one") or a whole table ("tests"). KeyError for a key that doesn't exist,
         unless `default` is given."""
         if key in ENV_OVERRIDES and os.environ.get(ENV_OVERRIDES[key], "").strip():
-            return os.environ[ENV_OVERRIDES[key]].strip()
+            return self._env_value(key)
         v = _get(self._values, key)
         if v is _MISSING:
             if default is not _MISSING:
@@ -590,6 +703,16 @@ class Config:
         """handoff.dir with {project} filled in and ~ expanded."""
         return Path(os.path.expanduser(self.get("handoff.dir").replace("{project}", self.get("project.name"))))
 
+    def missing_files(self) -> list[str]:
+        """Notes for files the settings name that the checkout doesn't have (rules.file, changelog.file)."""
+        out = []
+        rules, log = self.get("rules.file"), self.get("changelog.file")
+        if rules and not (self.root / rules).exists():
+            out.append(f"rules.file {rules} not found; set [rules] file to where the firm rules are")
+        if log and not (self.root / log).exists():
+            out.append(f"changelog.file {log} not found; set [changelog] file = \"\" if the project keeps none")
+        return out
+
     def summary(self) -> dict:
         """What the project_config tool returns: root, source, notes, problems, values."""
         return {"root": str(self.root), "source": str(self.source) if self.source else None, "notes": self.notes,
@@ -608,7 +731,8 @@ def clear_cache() -> None:
 
 def load(repo: str | os.PathLike | None = None) -> Config:
     """The settings of the repository holding `repo` (default: the current folder): defaults merged with its
-    .ratchet.toml. Cached by (root, the file's mtime), so an edit is seen on the next call."""
+    .ratchet.toml. Cached by (root, the file's mtime), so an edit is seen on the next call. Values worked out from git
+    (DERIVED_KEYS) are worked out again on every call, so a new origin remote or default branch is seen too."""
     root = find_root(repo)
     path = root / FILENAME
     try:
@@ -619,6 +743,12 @@ def load(repo: str | os.PathLike | None = None) -> Config:
     with _lock:
         hit = _cache.get(ck)
     if hit is not None:
+        again = [k for k in DERIVED_KEYS if k in hit.derived]
+        if again:
+            got = _derive(root)
+            with _lock:
+                for k in again:
+                    _set(hit._values, k, got[k])
         return hit
     notes: list[str] = []
     problems: list[str] = []
@@ -629,8 +759,10 @@ def load(repo: str | os.PathLike | None = None) -> Config:
     else:
         source = path
         try:
-            with open(path, "rb") as f:
-                data = tomllib.load(f)
+            raw = path.read_bytes()
+            if raw.startswith(b"\xef\xbb\xbf"):  # a byte-order mark, as Windows PowerShell 5.1 and some editors write
+                notes.append(f"a byte-order mark at the start of {FILENAME} was ignored")
+            data = tomllib.loads(raw.decode("utf-8-sig"))
         except tomllib.TOMLDecodeError as e:
             problems.append(f"{FILENAME} is not valid TOML ({e}); using defaults")
         except (OSError, UnicodeDecodeError) as e:
@@ -696,6 +828,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("check", help="exit 1 when .ratchet.toml has problems")
     p.add_argument("--repo")
     a = ap.parse_args(argv)
+    if a.repo and not Path(a.repo).expanduser().is_dir():
+        print(f"ratchet_config: --repo {a.repo}: no such folder", file=sys.stderr)
+        return 2
     cfg = load(a.repo)
     if a.cmd == "get":
         try:
@@ -706,8 +841,12 @@ def main(argv: list[str] | None = None) -> int:
         _print_value(v)
         return 0
     if a.cmd == "check":
+        if _run_git(cfg.root, "rev-parse", "--show-toplevel") is None:
+            print(f"note: {cfg.root} isn't a git checkout")
         for msg in cfg.notes:
             print(msg)
+        for msg in cfg.missing_files():
+            print(f"note: {msg}")
         for msg in cfg.problems:
             print(f"problem: {msg}")
         if cfg.problems:

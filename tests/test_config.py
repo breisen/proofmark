@@ -169,7 +169,7 @@ class FullFile(Base):
         self.assertTrue(cfg.feature("delegate") and cfg.feature("ui") and cfg.feature("long_check"))
         self.assertTrue(cfg.feature("tracking_issue"))
         self.assertEqual(cfg.regex("ui.paths").pattern, "^www/")
-        self.assertIsNone(cfg.regex("tests.property_paths"))
+        self.assertEqual(cfg.regex("tests.property_paths").pattern, rc.DEFAULTS["tests"]["property_paths"])
         self.assertIn("git.merge_method", cfg.file_keys)
 
     def test_env_wins_over_file(self):
@@ -181,6 +181,21 @@ class FullFile(Base):
             self.assertEqual(cfg.get("deploy")["dev_command"], "/opt/dev/deploy")
             self.assertEqual(cfg.as_dict()["deploy"]["dev_url"], "http://a")
             self.assertEqual(cfg.overridden, {"deploy.dev_command": "RATCHET_DEV_DEPLOY"})
+
+    def test_transcripts_env_wins_split_on_pathsep(self):
+        self.write('[metrics]\ntranscripts = ["/file/glob*"]\n')
+        cfg = rc.load(self.repo)
+        self.assertEqual(rc.transcript_globs(cfg), ["/file/glob*"])
+        with mock.patch.dict(os.environ, {"RATCHET_TRANSCRIPTS": os.pathsep.join(["/a/x*", "/b/y*"])}):
+            self.assertEqual(cfg.get("metrics.transcripts"), ["/a/x*", "/b/y*"])
+            self.assertEqual(cfg.overridden, {"metrics.transcripts": "RATCHET_TRANSCRIPTS"})
+            self.assertEqual(cfg.summary()["values"]["metrics"]["transcripts"], ["/a/x*", "/b/y*"])
+            self.assertEqual(rc.transcript_globs(cfg), ["/a/x*", "/b/y*"])
+
+    def test_default_transcripts_follow_claude_config_dir(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.tmp / "cfg")}):
+            globs = rc.transcript_globs(rc.load(self.repo))
+        self.assertTrue(globs and all(g.startswith(str(self.tmp / "cfg" / "projects")) for g in globs), globs)
 
 
 class Problems(Base):
@@ -237,6 +252,44 @@ class Problems(Base):
         self.assertIn("remove_surface_round <= tell_owner_round",
                       self.problems("[review]\ntell_owner_round = 9\n")[0])
 
+    def test_cross_key_problems_keep_the_defaults(self):
+        self.write('[tests]\nrun_one = "make test"\n[long_check]\ncommand = "x --part {part}"\n'
+                   '[review]\ntell_owner_round = 9\n')
+        cfg = rc.load(self.repo)
+        self.assertEqual(len(cfg.problems), 3, cfg.problems)
+        self.assertEqual(cfg.get("tests.run_one"), rc.DEFAULTS["tests"]["run_one"])
+        self.assertEqual(cfg.get("long_check.command"), "")
+        self.assertFalse(cfg.feature("long_check"))
+        self.assertEqual(cfg.get("review.tell_owner_round"), rc.DEFAULTS["review"]["tell_owner_round"])
+        self.assertFalse({"tests.run_one", "long_check.command", "review.tell_owner_round"} & cfg.file_keys)
+
+    def test_timeout_has_an_upper_bound(self):
+        self.assertIn("from 1 to 1440", self.problems("[delegate]\ntimeout_minutes = 5000\n")[0])
+        self.assertEqual(rc.load(self.repo).get("delegate.timeout_minutes"), 60)
+        self.assertEqual(self.problems("[delegate]\ntimeout_minutes = 1440\n"), [])
+
+    def test_patterns_check_weakened_matches_keep_to_ere(self):
+        p = self.problems("[tests]\nassert_pattern = '(?i)\\bassert\\b'\n")
+        self.assertEqual(len(p), 1)
+        self.assertIn("tests.assert_pattern uses (?", p[0])
+        self.assertEqual(rc.load(self.repo).get("tests.assert_pattern"), rc.DEFAULTS["tests"]["assert_pattern"])
+        self.assertEqual(self.problems("[tests]\nassert_pattern = '\\bassert\\b'\n"), [])  # grep reads \b
+        self.assertIn("uses \\b", self.problems("[tests]\nskip_patterns = ['\\bxit']\n")[0])  # awk doesn't
+        self.assertIn("uses \\d", self.problems("[ci]\ncommand_pattern = 'run\\d'\n")[0])
+        self.assertIn("uses \\s", self.problems("[code]\nbroad_catch_pattern = 'catch\\s'\n")[0])
+        self.assertEqual(self.problems("[ci]\ncommand_pattern = 'run\\\\d'\n"), [])  # an escaped backslash
+        p = self.problems('[tests]\nskip_patterns = ["", "xfail"]\n')
+        self.assertEqual(len(p), 1)
+        self.assertIn("tests.skip_patterns[0] is empty", p[0])
+
+    def test_byte_order_mark_is_ignored(self):
+        p = self.repo / ".ratchet.toml"
+        p.write_bytes(b"\xef\xbb\xbf[git]\nopen_prs = \"auto\"\n")
+        cfg = rc.load(self.repo)
+        self.assertEqual(cfg.problems, [])
+        self.assertEqual(cfg.get("git.open_prs"), "auto")
+        self.assertTrue(any("byte-order mark" in n for n in cfg.notes), cfg.notes)
+
     def test_invalid_toml(self):
         p = self.problems("[tests\n")
         self.assertEqual(len(p), 1)
@@ -266,6 +319,21 @@ class Derived(Base):
         self.assertEqual(f("ssh://git@github.com:22/acme/widget.git"), "acme/widget")
         self.assertEqual(f("git@github.com:acme/widget"), "acme/widget")
         self.assertEqual(f("widget"), "")
+        # Only a GitHub origin names a GitHub repository.
+        for url in ("git@gitlab.com:acme/widget.git", "https://gitlab.com/group/sub/proj.git",
+                    "https://github.example.com/acme/w.git", "C:/repos/upstream/proj", "/srv/git/team/proj.git",
+                    "file:///srv/git/team/proj.git", "../upstream/proj"):
+            with self.subTest(url=url):
+                self.assertEqual(f(url), "")
+
+    def test_derived_values_follow_git_after_a_cache_hit(self):
+        first = rc.load(self.repo)
+        self.assertEqual((first.get("project.github_repo"), first.get("project.default_branch")), ("", "main"))
+        git(self.repo, "remote", "add", "origin", "https://github.com/acme/widget.git")
+        git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        again = rc.load(self.repo)
+        self.assertEqual((again.get("project.github_repo"), again.get("project.default_branch")),
+                         ("acme/widget", "trunk"))
 
     def test_file_value_wins(self):
         git(self.repo, "remote", "add", "origin", "https://github.com/acme/widget.git")
@@ -345,6 +413,20 @@ class Cli(Base):
         code, out, _ = self.run_cli("check", "--repo", str(self.repo))
         self.assertEqual(code, 1)
         self.assertIn("problem: unknown key tests.bogus", out)
+
+    def test_check_notes_missing_files_and_refuses_a_missing_folder(self):
+        self.write("")
+        code, out, _ = self.run_cli("check", "--repo", str(self.repo))
+        self.assertEqual(code, 0)
+        self.assertIn("note: rules.file CONTRIBUTING.md not found", out)
+        self.assertIn("note: changelog.file CHANGELOG.md not found", out)
+        (self.repo / "CONTRIBUTING.md").write_text("rules\n", encoding="utf-8")
+        self.write('[changelog]\nfile = ""\n')
+        code, out, _ = self.run_cli("check", "--repo", str(self.repo))
+        self.assertNotIn("not found", out)
+        code, out, err = self.run_cli("check", "--repo", str(self.tmp / "nosuch"))
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("no such folder", err)
 
     def test_show(self):
         self.write('[git]\nmerge_method = "merge"\n')

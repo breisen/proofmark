@@ -486,6 +486,64 @@ command_pattern = '(script:|npm )'
         self.assertIn("More assertions removed than added in the test folders: -2 +0", out)
         self.assertEqual(p.stderr, "")
 
+    def run_check(self, repo, base):
+        p = subprocess.run([shutil.which("sh"), str(CHECK_WEAKENED), base, "HEAD"], cwd=repo, capture_output=True,
+                           text=True, encoding="utf-8", env={**os.environ, "RATCHET_PYTHON": sys.executable})
+        return p
+
+    def commit(self, repo, files, delete=()):
+        for rel, text in files.items():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text(text, encoding="utf-8", newline="\n")
+        for rel in delete:
+            (repo / rel).unlink()
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "head")
+
+    def tmp(self):
+        tmp = Path(tempfile.mkdtemp(prefix="weakened-test-")).resolve()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        return tmp
+
+    @unittest.skipUnless(shutil.which("sh"), "check-weakened is a POSIX shell script")
+    def test_the_adopting_commit_is_clean(self):
+        # The template's commented skip_patterns line holds the very markers the skip scan looks for.
+        repo = git_repo(self.tmp() / "adopt", None, {"README.md": "x\n"})
+        base = git(repo, "rev-parse", "HEAD")
+        template = (ROOT / "templates" / "ratchet.toml").read_text(encoding="utf-8")
+        self.commit(repo, {".ratchet.toml": template})
+        p = self.run_check(repo, base)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("nothing found", p.stdout)
+
+    @unittest.skipUnless(shutil.which("sh"), "check-weakened is a POSIX shell script")
+    def test_tests_files_count_outside_tests_dirs(self):
+        # tests.dirs left at tests/, the tests in test/: tests.files still makes them tests.
+        toml = "[tests]\nfiles = '^test/.*\\.test\\.js$'\nassert_pattern = 'expect\\('\n"
+        repo = git_repo(self.tmp() / "js", toml, {
+            "test/a.test.js": "it('a', () => {\n  expect(add(1, 2)).toBe(3);\n})\n",
+            "test/b.test.js": "it('b', () => { expect(1).toBe(1) })\n",
+            "src/a.js": "export const add = (a, b) => a + b\n"})
+        base = git(repo, "rev-parse", "HEAD")
+        self.commit(repo, {"test/a.test.js": "it('a', () => {\n})\n"}, delete=["test/b.test.js"])
+        out = self.run_check(repo, base).stdout
+        self.assertIn("Test files deleted:\ntest/b.test.js\n", out)
+        self.assertIn("More assertions removed than added in the test folders: -2 +0", out)
+
+    @unittest.skipUnless(shutil.which("sh"), "check-weakened is a POSIX shell script")
+    def test_broad_catch_pattern(self):
+        js = "[code]\nbroad_catch_pattern = 'catch *\\([^)]*\\) *\\{ *\\}|catch *\\{'\n"
+        repo = git_repo(self.tmp() / "js", js, {"src/a.js": "x()\n"})
+        base = git(repo, "rev-parse", "HEAD")
+        self.commit(repo, {"src/a.js": "try { x() } catch (e) {}\n"})
+        out = self.run_check(repo, base).stdout
+        self.assertIn("Broad excepts added in source paths", out)
+        self.assertIn("src/a.js: try { x() } catch (e) {}", out)
+        self.commit(repo, {".ratchet.toml": "[code]\nbroad_catch_pattern = ''\n",
+                           "src/a.js": "try { y() } catch (e) {}\n"})  # "" turns the scan off
+        p = self.run_check(repo, "HEAD~1")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

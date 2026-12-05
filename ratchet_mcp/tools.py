@@ -147,13 +147,18 @@ def _glob_rx(glob: str) -> re.Pattern:
 
 
 def _in_paths(p: str, entries: list[str]) -> bool:
-    """Is repo-relative path p one of entries: a folder (ending in /) it sits in, or a glob it matches (a glob with no
-    / also matches the file name in any folder, so *.md covers docs/x.md)."""
+    """Is repo-relative path p one of entries, read as git reads a pathspec (check-weakened hands the same entries to
+    git): an entry with no glob character (* ? [) is that path or a folder p sits in, with or without a trailing /
+    ("app" and "app/" both cover app/x.py); any other entry is a glob p matches (a glob with no / also matches the file
+    name in any folder, so *.md covers docs/x.md)."""
     for e in entries:
-        if not e:
+        if e.startswith("./"):
+            e = e[2:]
+        if not e.strip("/"):
             continue
-        if e.endswith("/"):
-            if p.startswith(e[2:] if e.startswith("./") else e):
+        if not any(c in e for c in "*?["):
+            e = e.rstrip("/")
+            if p == e or p.startswith(e + "/"):
                 return True
         elif _glob_rx(e).match(p) or ("/" not in e and _glob_rx(e).match(p.rsplit("/", 1)[-1])):
             return True
@@ -171,12 +176,14 @@ def _is_doc(cfg: rc.Config, p: str) -> bool:
 
 
 def _is_code(cfg: rc.Config, p: str) -> bool:
-    """Source code: code.paths when the project sets it, else every path that isn't under tests.dirs or docs.paths
-    (the same rule check-weakened uses)."""
+    """Source code: code.paths when the project sets it, else every path that isn't a test (tests.dirs or tests.files)
+    or under docs.paths (the same rule check-weakened uses). The project's .ratchet.toml is settings, never code."""
+    if p == rc.FILENAME:
+        return False
     paths = cfg.get("code.paths")
     if paths:
         return _in_paths(p, paths)
-    return not (_in_paths(p, cfg.get("tests.dirs")) or _is_doc(cfg, p))
+    return not (_is_test(cfg, p) or _is_doc(cfg, p))
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
@@ -207,14 +214,24 @@ def _sh() -> str:
 
 def run_script(name: str, args: list[str] | None = None, repo: str | None = None, timeout: int = 300) -> dict[str, Any]:
     """Run one of the plugin's scripts (review-package, check-weakened, metrics) in the repository and return its exit code
-    and output. The shell scripts run with `sh`; metrics runs with this server's Python, in the repository when one is
-    given (or $RATCHET_REPO is set) so it reads that project's .ratchet.toml, else in the plugin's folder."""
+    and output. The shell scripts run with `sh`; metrics runs with this server's Python, in the repository (`repo`, or
+    $RATCHET_REPO) so it reads that project's .ratchet.toml and files records under its name. Without a repository,
+    metrics runs only to read every project's records (`report --all-projects`); anything else is refused, so a record
+    is never filed, or a report made, under the plugin folder's name."""
     args = args or []
     if name not in ("review-package", "check-weakened", "metrics"):
         raise ToolError("name must be review-package, check-weakened or metrics")
     script = SCRIPTS / name
     cmd = [sys.executable, str(script), *args] if name == "metrics" else [_sh(), str(script), *args]
-    cwd = resolve_repo(repo) if name != "metrics" else (_optional_repo(repo) or PLUGIN_ROOT)
+    if name != "metrics":
+        cwd = resolve_repo(repo)
+    else:
+        cwd = _optional_repo(repo)
+        if cwd is None:
+            if not (args[:1] == ["report"] and "--all-projects" in args):
+                raise ToolError("no repository: pass `repo` (a checkout of the project) or set RATCHET_REPO; metrics "
+                                "files its records under that project's name")
+            cwd = PLUGIN_ROOT
     try:
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
                            env={**os.environ, "RATCHET_PYTHON": sys.executable})
@@ -314,9 +331,10 @@ def review_package(base: str, head: str, out: str | None = None, repo: str | Non
 
 def check_weakened(base: str, head: str = "HEAD", repo: str | None = None) -> dict[str, Any]:
     """Run check-weakened on base..head: skips and suppressions added (tests.skip_patterns), `|| true` in CI (ci.paths),
-    broad excepts in source code (code.paths), deleted test files, removed CI lines, more assertions removed than added
-    (tests.assert_pattern). A hit whose line carries `weakened: <reason>` is excused; every other hit is a blocking
-    finding until the report gives its reason."""
+    broad catches in source code (code.broad_catch_pattern in code.paths), deleted test files and more assertions
+    removed than added (tests.assert_pattern) in the tests (tests.dirs, and files tests.files names), removed CI lines.
+    The project's .ratchet.toml is never scanned for skips: its skip patterns are settings. A hit whose line carries
+    `weakened: <reason>` is excused; every other hit is a blocking finding until the report gives its reason."""
     r = resolve_repo(repo)
     _commit(r, base), _commit(r, head)
     res = run_script("check-weakened", [base, head], str(r))
@@ -378,7 +396,7 @@ def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any
                 if any(lrx.search(ln) for ln in added.get(p, [])):
                     for t in rule["tests"]:
                         hit = add(t, rule["why"] or f"{p} adds a line that tests.line_rules names") or hit
-        if not hit and not (long_rx and long_rx.search(p)):
+        if not hit and not (long_rx and long_rx.search(p)) and p != rc.FILENAME:  # settings, not code
             unmapped.append(p)
     tests = sorted(reasons)
     run_one = cfg.get("tests.run_one")
@@ -519,7 +537,8 @@ def self_check(base: str, head: str, repo: str | None = None) -> dict[str, Any]:
                 if n and not path_hit(cid, p):
                     why.append(f"{n} added line(s) in {p}")
         if cid == "TEST" and "TEST" not in own_paths and any(code.get(p) for p in changed):
-            why.append("code changed: a negative case, an assertion something was collected, revert proof")
+            why.append("code changed: a negative case, an assertion something was collected, revert proof, and a "
+                       "new test file that CI runs (tests.run_all or the ci.paths workflow, if it lists files)")
         if why:
             applies[cid] = why[:6]
     lines = []
@@ -661,11 +680,19 @@ def _round_limits(cfg: rc.Config | None) -> tuple[int, int, int]:
     return tuple(cfg.get(f"review.{k}") for k in keys)  # type: ignore[return-value]
 
 
+def _scoped(out: dict[str, Any], cfg: rc.Config | None) -> dict[str, Any]:
+    """Say in a metrics result that, with no repository, every project's records counted."""
+    if cfg is None:
+        out["scope"] = "every project's rounds for this change id: no repository given"
+    return out
+
+
 def metrics_next(change: str, repo: str | None = None) -> dict[str, Any]:
     """What the workflow's §6 says to do next for a change, from the logged rounds: stop when a round found nothing
     gating, a remove-surface pass from review.remove_surface_round (default 3), tell the owner when round
     review.tell_owner_round (default 5) still gates, and a class failing two rounds in a row means a new approach and a
-    test for it. `repo` (or $RATCHET_REPO) picks the project whose settings and logged rounds count."""
+    test for it. `repo` (or $RATCHET_REPO) picks the project whose settings and logged rounds count; without one, every
+    project's rounds for this change id count, and the result says so."""
     r = _optional_repo(repo)
     cfg = _cfg(r) if r else None
     remove_at, tell_at, max_rounds = _round_limits(cfg)
@@ -676,7 +703,7 @@ def metrics_next(change: str, repo: str | None = None) -> dict[str, Any]:
     rules: list[str] = []
     if not rounds:
         rules.append("No round logged for this change. Round 1 covers every class in §3; depth follows risk (§6 step 2).")
-        return _noted({"change": str(change), "rounds": [], "next": rules}, cfg)
+        return _scoped(_noted({"change": str(change), "rounds": [], "next": rules}, cfg), cfg)
     last = rounds[-1]
     n, g = last["round"], last.get("gating", 0)
     if g == 0:
@@ -696,10 +723,10 @@ def metrics_next(change: str, repo: str | None = None) -> dict[str, Any]:
         if repeated:
             rules.append(f"Class(es) {', '.join(repeated)} failed in rounds {rounds[-2]['round']} and {n}: change approach or "
                          "model, and write a test that matches the bug (§6 steps 7 and 8).")
-    return _noted({"change": str(change), "rounds": [{k: x.get(k) for k in ("round", "gating", "other", "confirmed",
-                                                                            "rejected", "unresolved", "fix_induced",
-                                                                            "tests_added", "classes", "at")}
-                                                     for x in rounds], "next": rules}, cfg)
+    keys = ("round", "gating", "other", "confirmed", "rejected", "unresolved", "fix_induced", "tests_added", "classes",
+            "at")
+    return _scoped(_noted({"change": str(change), "rounds": [{k: x.get(k) for k in keys} for x in rounds],
+                           "next": rules}, cfg), cfg)
 
 
 def metrics_round(change: str, round: int, gating: int | None = None, other: int | None = None, confirmed: int = 0,
@@ -742,6 +769,7 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
                     c["rejected"] += 1
     if gating is None or other is None:
         raise ToolError("give gating and other, or findings")
+    repo = str(resolve_repo(repo))  # the record carries the project's name: never guess it
     args = ["round", "--change", str(change), "--round", str(round), "--gating", str(gating), "--other", str(other),
             "--confirmed", str(confirmed), "--rejected", str(rejected), "--unresolved", str(unresolved),
             "--fix-induced", str(fix_induced), "--tests-added", str(tests_added), "--classes", classes, "--note", note,
@@ -758,6 +786,7 @@ def metrics_escaped(change: str, found_by: str, cls: str = "", issue: int | None
                     repo: str | None = None) -> dict[str, Any]:
     """Log a bug found in code that had already been merged. found_by is owner, dev, review, ci or user; cls is the
     self-check class (ACC … TEST) when known; issue is its GitHub number. `repo` (or $RATCHET_REPO) is the project."""
+    repo = str(resolve_repo(repo))  # the record carries the project's name: never guess it
     args = ["escaped", "--change", str(change), "--found-by", found_by, "--class", cls, "--note", note]
     if issue is not None:
         args += ["--issue", str(issue)]
@@ -775,12 +804,15 @@ def metrics_report(split: str | None = None, since: str | None = None, github: b
     by="change" reports cost per change instead: each branch (or the pull request its branches went into) with its
     lead's and agents' fresh tokens, delegated jobs, review rounds and, with github=True, its size; limit keeps the
     latest N changes in the list. The log is shared by every project on this machine: the report covers the project of
-    `repo` (or $RATCHET_REPO) unless all_projects is true."""
+    `repo` (or $RATCHET_REPO) unless all_projects is true. Without a repository it covers every project, and its
+    `scope` says so."""
     if by not in (None, "change"):
         raise ToolError(f"by must be 'change' or left out, not {by!r}")
     if limit is not None and (by != "change" or limit < 0):
         raise ToolError("limit goes with by='change' and is 0 or more")
     r = _optional_repo(repo)
+    if r is None:
+        all_projects = True
     if not split and r:
         split = _cfg(r).get("metrics.adopted") or None
     args = ["report", "--json"] + (["--split", split] if split else []) + (["--since", since] if since else []) + \
@@ -790,9 +822,13 @@ def metrics_report(split: str | None = None, since: str | None = None, github: b
     if res["exit"]:
         raise ToolError((res["stderr"] or res["stdout"]).strip())
     try:
-        return json.loads(res["stdout"])
+        out = json.loads(res["stdout"])
     except json.JSONDecodeError:
         raise ToolError(f"metrics report printed no JSON: {res['stdout'][:300]}")
+    if r is None and isinstance(out, dict):
+        out["scope"] = ("every project's records: no repository given (pass `repo` or set RATCHET_REPO for one "
+                        "project's)")
+    return out
 
 
 # ------------------------------------------------------------------------------------------------------ dev-only tools

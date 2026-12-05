@@ -503,6 +503,13 @@ class Tool(unittest.TestCase):
         r = m.models(repo=str(held))
         self.assertEqual(r["roles"][0]["claude"], {"model": "sonnet", "effort": "high"})  # fable held back by default
         self.assertEqual(r["roles"][0]["ask_first"]["model"], "fable")
+        # a project table from before pr-verifier existed borrows the bundled entry for it, and says so
+        r = m.models(role="pr-verifier", repo=str(rp))
+        self.assertEqual(r["roles"][0]["role"], "pr-verifier")
+        self.assertEqual(r["roles"][0]["agent_options"], {"model": "sonnet", "effort": "high"})
+        self.assertIn("bundled", " ".join(r["roles"][0]["notes"]))
+        with self.assertRaises(ToolError):
+            m.models(role="tester", repo=str(rp))
         with self.assertRaises(ToolError) as e:
             m.models(repo=str(project(self.tmp / "bad", '[models]\nfile = "missing.json"\n')))
         self.assertIn("missing.json", str(e.exception))

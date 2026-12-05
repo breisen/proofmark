@@ -313,14 +313,24 @@ def models(role: str | None = None, refresh: bool = False, size: str | None = No
     the role's ladder. A model in the project's models.ask_first is offered, never picked: ask the owner before using
     it. repo: the project whose .proofmark.toml applies (default $PROOFMARK_REPO; defaults without either).
     Each role has `model` and `effort` (the Claude pick) and `agent_options` ({"model", "effort"}): pass those into the
-    agent or workflow stage's options, never letting an agent inherit the session's model."""
+    agent or workflow stage's options, never letting an agent inherit the session's model.
+    A `role` the project's own table lacks but the bundled table has (pr-verifier, for a table from before 0.4.0)
+    comes from the bundled table, with a note saying so."""
     cfg = project_config(repo)
     path = roles_file(cfg)
     table = load_roles(path)
     held = cfg.get("models.ask_first") if cfg else None
     by_name = {r["role"]: r for r in table["roles"]}
     names = list(by_name)
-    if role is not None and role not in names:
+    borrowed = None
+    if role is not None and role not in names and path.resolve() != ROLES_FILE.resolve():
+        # A project table written before a role existed (pr-verifier came in 0.4.0) borrows the bundled entry.
+        bundled = {r["role"]: r for r in load_roles(ROLES_FILE)["roles"]}
+        if role in bundled:
+            borrowed = bundled[role]
+            table = {**table, "roles": table["roles"] + [borrowed]}
+            by_name[role] = borrowed
+    if role is not None and role not in by_name:
         raise ToolError(f"no role {role!r}; roles are {', '.join(names)}")
     if size is not None and size not in SIZES:
         raise ToolError(f"size must be one of {', '.join(SIZES)}")
@@ -348,6 +358,9 @@ def models(role: str | None = None, refresh: bool = False, size: str | None = No
             p["role"], p["what"] = r["role"], r.get("what")
         else:
             p = pick(r, claude, ag, None if risk else size, escalate, short, held)
+        if r is borrowed:
+            p["notes"] = [f"the project's table ({path.name}) has no {role} role, so this is the bundled table's "
+                          "entry; add the role to the project's table to choose its own"] + p.get("notes", [])
         roles.append(p)
     try:
         shown = str(path.relative_to(PLUGIN_ROOT))

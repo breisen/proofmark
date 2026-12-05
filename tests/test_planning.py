@@ -45,11 +45,11 @@ def tearDownModule():
 
 
 def ids(pred, n, prefix="b"):
-    """n finding ids for which pred(audit_pick(id)) holds."""
+    """n finding ids for which pred(audit_pick(id)) holds, for findings in a.py with no line and no salt."""
     out, i = [], 0
     while len(out) < n:
         x = f"{prefix}{i}"
-        if pred(p.audit_pick(x)):
+        if pred(p.audit_pick(x, "a.py")):
             out.append(x)
         i += 1
     return out
@@ -60,11 +60,64 @@ def finding(fid, file="a.py", severity="backlog", **kw):
 
 
 NO_HISTORY = {"audited": 0, "rejected": 0}
+SEASONED = {"audited": 50, "rejected": 0}  # past the warm-up, a low rate: targeted, with skipping
 
 
 class VerifyPlan(unittest.TestCase):
-    def plan(self, findings, history=NO_HISTORY, **kw):
+    def plan(self, findings, history=SEASONED, **kw):
         return p.verify_plan(findings, audit_history=history, **kw)
+
+    def test_short_ids_reused_every_round_are_each_audited_about_one_in_five(self):
+        # reviewers number findings 1..N in every round; the id alone would pick the same few labels for ever
+        short = [str(i) for i in range(1, 6)]
+        rounds = [f"feature/x#{r}" for r in range(1, 401)]
+        picks = {x: sum(p.audit_pick(x, "a.py", None, s) for s in rounds) for x in short}
+        for x, n in picks.items():
+            self.assertTrue(40 < n < 120, (x, n))  # about 80 of 400
+        audited = [self.plan([finding(x) for x in short], salt=s)["audit"] for s in rounds[:40]]
+        self.assertTrue(any(audited))
+        self.assertEqual({x for a in audited for x in a}, set(short))
+        # the same finding in the same round is picked the same way every time
+        self.assertEqual(self.plan([finding(x) for x in short], salt="r#1")["audit"],
+                         self.plan([finding(x) for x in short], salt="r#1")["audit"])
+        # file and line count too: id 1 in twenty files isn't one label picked or not
+        self.assertTrue(0 < sum(p.audit_pick("1", f"f{i}.py") for i in range(40)) < 40)
+        with self.assertRaises(ToolError):
+            self.plan([finding("1")], salt=3)
+
+    def test_no_backlog_is_skipped_until_fifty_have_been_audited(self):
+        fs = [finding(str(i)) for i in range(1, 11)] + [finding("g", severity="gating", artifact="t.py")]
+        for history in (NO_HISTORY, {"audited": 49, "rejected": 0}):
+            r = self.plan(fs, history)
+            self.assertTrue(r["warming_up"], history)
+            self.assertEqual(r["mode"], "targeted")
+            self.assertEqual(r["skipped"], [])
+            self.assertEqual(sorted(r["audit"]), sorted(str(i) for i in range(1, 11)))
+            self.assertEqual(r["auto_accepted"], ["g"])  # an artifact still accepts a gating finding
+            self.assertIn("50", r["mode_why"])
+        r = self.plan(fs, SEASONED)
+        self.assertFalse(r["warming_up"])
+        self.assertTrue(r["skipped"])
+        with mock.patch.object(t, "audit_rejection_rate", create=True, side_effect=ToolError("no log")):
+            r = p.verify_plan(fs)  # no history at all is a warm-up too
+        self.assertTrue(r["warming_up"])
+        self.assertEqual(r["skipped"], [])
+
+    def test_security_classes_count_as_security(self):
+        for cat in ("ACC", "enc", "IN", "out", "Net", "CFG", "sec", "security"):
+            r = self.plan([finding("s", severity="gating", category=cat, confidence="low", artifact="r.sh"),
+                           finding("g", severity="gating")])
+            self.assertEqual(r["batches"], [["s"], ["g"]], cat)
+            self.assertEqual(r["auto_accepted"], [], cat)
+        r = self.plan([finding("d", severity="gating", category="DATA", confidence="low", artifact="r.sh")])
+        self.assertEqual(r["auto_accepted"], ["d"])  # not a security class: the artifact rule
+
+    def test_spellings_of_one_path_are_one_file(self):
+        fs = ([finding("a1", "src/a.py", "gating")] + [finding(f"b{i}", "b.py", "gating") for i in range(7)]
+              + [finding("a2", "./src/a.py", "gating"), finding("a3", "src\\a.py", "gating")])
+        r = self.plan(fs)
+        self.assertEqual(r["batches"][0], ["a1", "a2", "a3"])
+        self.assertEqual(r["batches"][1], [f"b{i}" for i in range(7)])
 
     def test_gating_without_an_artifact_is_verified_and_with_one_is_accepted(self):
         r = self.plan([finding("g1", severity="gating"), finding("g2", severity="gating", artifact="tests/test_x.py")])
@@ -130,14 +183,18 @@ class VerifyPlan(unittest.TestCase):
 
     def test_full_mode_after_a_high_audited_rejection_rate(self):
         picked = ids(bool, 1)
-        fs = [finding("g1", severity="gating", artifact="t.py"), finding(picked[0]), finding("zz-skip")]
+        fs = [finding("g1", severity="gating", artifact="t.py"), finding(picked[0]),
+              finding(ids(lambda a: not a, 1, "zz")[0])]
         r = self.plan(fs, {"audited": 10, "rejected": 2})
         self.assertEqual(r["mode"], "full")
         self.assertEqual(r["auto_accepted"], [])
-        self.assertEqual(r["audit"], [])
+        # the audit sample is still named, so its verdicts are logged and the rate can come back down
+        self.assertEqual(r["audit"], picked)
+        self.assertEqual(r["audit_batches"], [picked])
         self.assertEqual(r["skipped"], [])
-        self.assertEqual(sorted(x for b in r["batches"] for x in b), sorted(f["id"] for f in fs))
+        self.assertEqual(sorted(x for b in r["batches"] + r["audit_batches"] for x in b), sorted(f["id"] for f in fs))
         self.assertIn("20%", r["mode_why"])
+        self.assertIn("audit", r["next"])
         for history in ({"audited": 10, "rejected": 1}, {"audited": 9, "rejected": 9}):  # 10% exactly; too few
             self.assertEqual(self.plan(fs, history)["mode"], "targeted", history)
 
@@ -149,6 +206,17 @@ class VerifyPlan(unittest.TestCase):
         helper.assert_called_once_with(None)
         self.assertEqual(r["mode"], "full")
         self.assertEqual(r["audit_history"], {"audited": 12, "rejected": 3})
+        # a helper that answers nonsense or fails any way at all means no history, never a failed plan
+        for answer in ({"audited": 10, "rejected": 15}, {"audited": -1, "rejected": 0}, {"audited": "x"}, ["no"]):
+            with mock.patch.object(t, "audit_rejection_rate", create=True, return_value=answer):
+                r = p.verify_plan(fs)
+            self.assertIsNone(r["audit_history"], answer)
+            self.assertEqual(r["mode"], "targeted", answer)
+        for err in (PermissionError("denied"), KeyError("audited"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")):
+            with mock.patch.object(t, "audit_rejection_rate", create=True, side_effect=err):
+                r = p.verify_plan(fs)
+            self.assertIsNone(r["audit_history"], err)
+            self.assertIn(type(err).__name__, r["mode_why"])
 
     def test_no_metrics_helper_means_no_history(self):
         fs = [finding("g1", severity="gating", artifact="t.py")]
@@ -254,15 +322,27 @@ class StatusDigest(unittest.TestCase):
                         {"kind": "round", "change": "other", "round": 5, "gating": 9, "other": 0, "project": name,
                          "at": "2026-12-03T00:00:00+00:00"}):
                 f.write(json.dumps(rec) + "\n")
-        jd = self.tmp / "jobs" / "20261205-120000-abcdef"
-        jd.mkdir(parents=True)
-        d.write_json(jd / "job.json", {"branch": "agy/slice", "kind": "change", "started_at": "2026-12-05T12:00:00"})
-        d.write_json(jd / "runner.pid", d.ident(os.getpid()))
+        git(self.repo, "worktree", "add", "-q", "-b", "lane/one", str(self.tmp / "wt1"))
+        elsewhere = self.tmp / "other-project"
+        elsewhere.mkdir()
+        running = {"20261205-120000-abcdef": {"branch": "agy/slice", "kind": "change",
+                                              "started_at": "2026-12-05T12:00:00"},  # names no repository: kept
+                   "20261205-120100-abcdef": {"branch": "agy/ours", "repo": str(self.tmp / "wt1")},  # a worktree
+                   "20261205-120200-abcdef": {"branch": "agy/theirs", "repo": str(elsewhere)}}  # another project
+        for job, meta in running.items():
+            jd = self.tmp / "jobs" / job
+            jd.mkdir(parents=True)
+            d.write_json(jd / "job.json", meta)
+            d.write_json(jd / "runner.pid", d.ident(os.getpid()))
         done = self.tmp / "jobs" / "20261205-110000-abcdef"
         done.mkdir()
         d.write_json(done / "job.json", {"branch": "agy/old"})
         d.write_json(done / "result.json", {"exit": 0})
-        git(self.repo, "worktree", "add", "-q", "-b", "lane/one", str(self.tmp / "wt1"))
+        cancelled = self.tmp / "jobs" / "20261205-130000-abcdef"
+        cancelled.mkdir()
+        d.write_json(cancelled / "job.json", {"branch": "agy/cancelled", "repo": str(self.repo)})
+        d.write_json(cancelled / "runner.pid", d.ident(os.getpid()))
+        d.write_json(cancelled / "cancelled.json", {"at": "now"})
         real = rc.load
         with mock.patch.object(p.rc, "load", lambda r: FakeCfg(real(r), {"verify_plan": True, "cheap_fix": False})):
             s = p.status_digest(str(self.repo))
@@ -271,7 +351,8 @@ class StatusDigest(unittest.TestCase):
         self.assertEqual(s["dirty_files"], 2)
         self.assertEqual(s["worktrees"]["count"], 2)
         self.assertIn("lane/one", s["worktrees"]["branches"])
-        self.assertEqual([j["branch"] for j in s["running_jobs"]], ["agy/slice"])
+        self.assertEqual([j["branch"] for j in s["running_jobs"]], ["agy/ours", "agy/slice"])
+        self.assertEqual(s["change"], "feature/x")
         self.assertEqual(s["last_round"]["round"], 2)
         self.assertEqual((s["last_round"]["tier"], s["last_round"]["action"]), ("standard", "stop"))
         self.assertEqual(s["experiments_on"], ["verify_plan"])
@@ -299,6 +380,69 @@ class StatusDigest(unittest.TestCase):
         self.assertEqual(s["worktrees"]["count"], 13)
         self.assertLessEqual(len(json.dumps(s)), p.DIGEST_MAX_CHARS)
         self.assertEqual(s["worktrees"]["more"], 13 - len(s["worktrees"]["branches"]))
+
+    def write_log(self, *records):
+        with open(self.tmp / "metrics.jsonl", "w", encoding="utf-8") as f:
+            for rec in records:
+                f.write(json.dumps({"kind": "round", **rec}) + "\n")
+
+    def test_rounds_logged_by_pr_number_are_found_with_change(self):
+        self.write_log({"change": "123", "round": 2, "gating": 1, "at": "2026-12-02T00:00:00+00:00"})
+        self.assertIsNone(p.status_digest(str(self.repo))["last_round"])  # by branch: nothing logged
+        s = p.status_digest(str(self.repo), change="123")
+        self.assertEqual(s["change"], "123")
+        self.assertEqual(s["last_round"]["round"], 2)
+        self.assertEqual(p.status_digest(str(self.repo), change=123)["last_round"]["round"], 2)
+        with self.assertRaises(ToolError):
+            p.status_digest(str(self.repo), change=" ")
+
+    def test_the_highest_round_wins_and_bad_round_numbers_are_left_out(self):
+        self.write_log({"change": "feature/x", "round": 3, "gating": 1, "at": "2026-12-01T00:00:00+00:00"},
+                       {"change": "feature/x", "round": 1, "gating": 7, "at": "2026-12-03T00:00:00+00:00"},
+                       {"change": "feature/x", "round": None, "gating": 9},
+                       {"change": "feature/x", "round": "4", "gating": 9})
+        s = p.status_digest(str(self.repo))
+        self.assertEqual((s["last_round"]["round"], s["last_round"]["gating"]), (3, 1))
+        self.assertIn("2 round record(s)", s["metrics_problem"])
+
+    def test_origin_branch_counts_without_an_upstream(self):
+        git(self.repo, "checkout", "-q", "-b", "feature/y")
+        git(self.repo, "push", "-q", "origin", "feature/y")  # no -u: origin/feature/y, no upstream
+        (self.repo / "c.txt").write_text("c\n", encoding="utf-8")
+        git(self.repo, "add", "c.txt")
+        git(self.repo, "commit", "-q", "-m", "c")
+        s = p.status_digest(str(self.repo))
+        self.assertEqual(s["origin"], {"against": "origin/feature/y", "ahead": 1, "behind": 0})
+
+    def test_a_detached_head_has_no_origin_or_round(self):
+        self.write_log({"change": "HEAD", "round": 1, "gating": 1})
+        git(self.repo, "checkout", "-q", "--detach")
+        s = p.status_digest(str(self.repo))
+        self.assertEqual(s["branch"], "(detached)")
+        self.assertIsNone(s["origin"])
+        self.assertIsNone(s["last_round"])
+        self.assertIsNone(s["change"])
+
+    def test_long_names_and_many_jobs_stay_under_budget(self):
+        git(self.repo, "checkout", "-q", "-b", "b" * 140)
+        (self.tmp / "metrics.jsonl").write_text("{not json\n", encoding="utf-8")
+        for i in range(6):
+            jd = self.tmp / "jobs" / f"20261205-12000{i}-abcdef"
+            jd.mkdir(parents=True)
+            d.write_json(jd / "job.json", {"branch": f"agy/{'j' * 150}-{i}", "started_at": "2026-12-05T12:00:00"})
+            d.write_json(jd / "runner.pid", d.ident(os.getpid()))
+        for i in range(4):
+            git(self.repo, "worktree", "add", "-q", "-b", f"lane/{'w' * 120}-{i}", str(self.tmp / f"w{i}"))
+        real = rc.load
+        switches = {f"switch_{'s' * 80}_{i}": True for i in range(10)}
+        with mock.patch.object(p.rc, "load", lambda r: FakeCfg(real(r), switches)):
+            s = p.status_digest(str(self.repo))
+        self.assertLessEqual(len(json.dumps(s)), p.DIGEST_MAX_CHARS)
+        self.assertNotIn("over_budget", s)
+        self.assertLessEqual(len(s["branch"]), p.DIGEST_CLIP)
+        self.assertEqual(len(s["running_jobs"]) + s.get("running_jobs_more", 0), 6)
+        self.assertEqual(len(s["experiments_on"]) + s.get("experiments_more", 0), 10)
+        self.assertIn("isn't JSON", s["metrics_problem"])
 
     def test_without_a_repository_it_is_refused(self):
         with self.assertRaises(ToolError):

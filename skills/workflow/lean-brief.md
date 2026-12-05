@@ -1,12 +1,17 @@
 # Lean brief for an agent
 
 One self-contained page per agent: no chains of briefs, and no "see the earlier brief". Fill in the angle
-brackets from the project's settings (§0 of the workflow skill), delete what doesn't apply (a line whose feature
+brackets from the project's settings ([settings.md](settings.md)), delete what doesn't apply (a line whose feature
 the project doesn't set goes), and give it to an agent working in its own git worktree (in Claude Code,
-`isolation: "worktree"`). Without subagents, work through it yourself in that worktree, one brief at a time.
+`isolation: "worktree"`), with its model and effort from the `models` tool in the agent's options
+([models.md](models.md)). Without subagents, work through it yourself in that worktree, one brief at a time.
+
+With **Experiment `role_agents`**, a role agent (`proofmark:implementer`, `proofmark:fixer`) carries the RULES and
+REPORT parts below in its own body: give it only the task, as the `brief` tool renders it
+([delegation.md](delegation.md)).
 
 Put a command from `.proofmark.toml` (`tests.run_one`, `long_check.command`) in a brief only when `project_config`
-says the file is trusted, or the owner has approved that command (§0 of the workflow skill, Trust). Otherwise say
+says the file is trusted, or the owner has approved that command ([settings.md](settings.md), Trust). Otherwise say
 in the brief that there is no approved command and the agent reports which tests it would run.
 
 ```
@@ -17,8 +22,8 @@ SHARED FILES other agents also edit: <those in shared_files this task touches, a
   Keep your changes to them small and contiguous so the combine is easy.
 START FROM: <files and functions likely involved; what's already been ruled out>
 
-RULES: load the proofmark workflow skill (proofmark:workflow in Claude Code, proofmark in
-.agents/skills) and follow §3–§4: the firm rules in <rules.file> and <rules.extra, one per line>,
+RULES: read build.md, self-check.md and verify.md in the proofmark workflow skill's folder (the
+proofmark:workflow skill in Claude Code, .agents/skills/proofmark elsewhere) and follow them: the firm rules in <rules.file> and <rules.extra, one per line>,
 prove-it for bugs (the test fails on BASE first), the self-check classes, revert proof for every fix and
 guard, and test-first for features: commit the failing test alone (test files only), then the code in later
 commits, and prove it with test_first. A pure refactor adds no test and keeps the existing ones green. If your worktree has no .agents/skills/proofmark, read it in the main checkout (the folder above

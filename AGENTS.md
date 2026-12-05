@@ -60,8 +60,9 @@ edit the user's global agent config unless they ask; `connect` writes project-le
 ## Doing the work
 
 - For work in a project that has a `.proofmark.toml`, or when asked to follow the proofmark workflow, read
-  `skills/workflow/SKILL.md` and follow it. In such a checkout the same skill is `.agents/skills/proofmark` once
-  `skills` has run. Where it names a tool, the `proofmark` MCP server provides it.
+  `skills/workflow/SKILL.md` and follow it; it names the section file beside it to read at each step. In such a
+  checkout the same skill is `.agents/skills/proofmark` once `skills` has run. Where it names a tool, the
+  `proofmark` MCP server provides it.
 - The project's settings (test commands, rules, optional features) are in its `.proofmark.toml`. The `project_config`
   tool, or `python skills/workflow/scripts/proofmark_config.py show --repo <path>`, prints them resolved, with
   whether the file is trusted.
@@ -73,11 +74,12 @@ edit the user's global agent config unless they ask; `connect` writes project-le
 ## Working on this repository
 
 - Contributor and release steps are in [CONTRIBUTING.md](CONTRIBUTING.md); the plugin is described in README.md and
-  the workflow is `skills/workflow/SKILL.md`. A project's settings are defined once, in
+  the workflow is `skills/workflow/SKILL.md`, a short core under a budget `tests/test_skill.py` checks, with a section
+  file per step beside it. A project's settings are defined once, in
   `skills/workflow/scripts/proofmark_config.py`; `templates/proofmark.toml` lists every key. A key whose value is run
   as a command also goes in `COMMAND_KEYS`.
 - Server code is `proofmark_mcp/`; tests are `.venv` python
-  `-m unittest tests/test_config.py tests/test_mcp_server.py tests/test_features.py tests/test_server_security.py tests/test_bootstrap.py tests/test_suggestion_box.py tests/test_models.py tests/test_github.py tests/test_metrics.py tests/test_delegate.py`
+  `-m unittest tests/test_config.py tests/test_mcp_server.py tests/test_features.py tests/test_server_security.py tests/test_bootstrap.py tests/test_suggestion_box.py tests/test_models.py tests/test_github.py tests/test_metrics.py tests/test_planning.py tests/test_roles.py tests/test_skill.py tests/test_delegate.py`
   from the repository root (`.venv/Scripts/python` on Windows). test_delegate.py starts real processes and takes
   about three minutes. Tests use a temporary `PROOFMARK_TRUST_FILE`; never point one at the user's store.
 - The root `.mcp.json` is the plugin's own file (it uses `${CLAUDE_PLUGIN_ROOT}`). To use your working copy, use

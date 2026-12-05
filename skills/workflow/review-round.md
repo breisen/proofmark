@@ -20,7 +20,8 @@ TASK: find defects, not style. For each finding, give:
   - pre-existing: yes or no
   Drop a finding when its actor already has the power it grants, or when no real caller reaches the path.
   Drop non-gating 50-confidence findings. Reproduce wherever you can (a test, a request, a browser step).
-CLASSES: round 1: every class in <selfcheck.classes> (the workflow skill's §3 says what each checks). Answer each
+CLASSES: round 1: every class in <selfcheck.classes> (self-check.md in the workflow skill's folder says what
+  each checks). Answer each
   as FOUND, CLEAR (what you checked, file:line) or N/A (why). DOC includes help text, settings descriptions and,
   in a project with a UI, empty states. At a closing check, also ERRORS: each message a user can see in the area
   says what happened and what to do next. Round 2 and later: only the classes the fixes touched.

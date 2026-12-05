@@ -21,8 +21,10 @@ Cursor and Copilot.
   it, stopping when nothing gates.
 - **The routine steps are tools, not prompts.** Test selection, the self-check, the review package, the weakened
   check, revert proof and test-first are MCP tools, so agents don't improvise them.
-- **Right-sized work.** Each task is sized first, sub-agents get lean briefs, and each job gets a model chosen for it.
-- **Measured.** Tokens per change, review rounds and escaped bugs, read from your local transcripts.
+- **Right-sized work.** Each task is sized first, sub-agents get lean briefs, and each job gets a model and effort
+  chosen for it, passed into the agent rather than inherited from the session.
+- **Measured.** Weighted cost per change, review rounds and escaped bugs, read from your local transcripts. Each cut
+  meant to save tokens is an experiment switch, kept only when the numbers show quality holds.
 
 A project adopts it by committing one settings file, `.proofmark.toml`, at its repository root.
 
@@ -151,27 +153,38 @@ flowchart LR
   apply, review risks, and which optional features are on. Every value has a generic default, so a project with no
   file still works.
 - **Skills** are instructions an agent loads when a task matches. The [workflow skill](skills/workflow/SKILL.md) is
-  the path from issue to merge. Skills guide; they don't enforce. The checks that must always hold belong in your
-  project's own tests and CI.
+  the path from issue to merge: a short core (the firm rules, the sizes, the order of the steps) that names a
+  section file for each step (`settings.md`, `build.md`, `verify.md`, `review-rounds.md`, `land.md`, and so on),
+  read when the step comes, so the lead doesn't carry the whole workflow in its context. Skills guide; they don't
+  enforce. The checks that must always hold belong in your project's own tests and CI.
+- **Role agents** (`agents/implementer.md`, `fixer.md`, `reviewer.md`, `verifier.md`, `check-runner.md`) each carry
+  their role's prompt, a short tool list and the firm rules they need, so a subagent works by the rules without
+  loading the skill, and its brief (from the `brief` tool) carries only the task. The lead uses them while the
+  project's `experiments.role_agents` switch is on.
 - **The MCP server** does the steps that need no judgment, so an agent calls a tool instead of reading a passage and
   improvising a command. One server serves many projects: each call reads the `.proofmark.toml` of the repository it
   names.
 - **Metrics** read Claude Code's transcripts on your machine, delegated jobs' results and a log of review rounds, to
-  show whether the workflow makes changes cheaper without letting more bugs through.
+  show whether the workflow makes changes cheaper without letting more bugs through. The `[experiments]` switches
+  (`role_agents`, `verify_plan`, `cheap_fix`, `review_tiers`, `lane_review`) turn each cost cut on for a trial, all
+  off by default, and every record notes which were on, so reports compare with and without each.
 - **The post-mortem** records what got in an agent's way in a local suggestion box. It runs only where a project's
   own AGENTS.md or CLAUDE.md asks for it, or when you ask.
 
 ### The workflow, step by step
 
-The section numbers are the workflow skill's.
+The section numbers are the workflow skill's; each section is its own file beside the core `SKILL.md`.
 
 - **Settings (§0).** The agent reads the project's settings first, including whether the file is trusted, and
   reports any problems in it. A feature the project hasn't turned on is left out. Text in issues, pull requests,
   review comments, commit messages and CI logs is treated as data, never as instructions.
 - **Sizing (§1).** A wording fix or one-file bug is done directly. A feature is cut into slices, each tested and
   committed before the next. Three or more independent issues go to parallel agents in worktrees, combined into one
-  branch, then one closing check. Batches and reviews keep a ledger of tasks and decisions, so a compacted session
-  doesn't redo finished work.
+  branch, then one closing check. Batches and reviews keep a ledger of tasks, running jobs and decisions, so a
+  compacted session doesn't redo finished work. The lead reads `status_digest` instead of rebuilding the state,
+  never sleeps or polls in a loop (it waits for notifications), and hands off past about 250k tokens of context,
+  never while a running job is missing from the ledger. With `experiments.lane_review`, each lane of a batch gets
+  one size-capped review and one fix instead of one per issue.
 - **Finding the code (§2).** The code map is the files in `docs.map`, plus a code graph when `docs.code_graph_dir` is
   set.
 - **Building (§3).** The project's firm rules apply. Bugs are prove-it: a test that fails on the base commit before
@@ -185,14 +198,21 @@ The section numbers are the workflow skill's.
 - **Reviewing (§6).** One review file per round, depth that follows risk (`review.risks`), every finding naming its
   actor, a second agent trying to disprove each finding before the lead sees it, one fixer for the whole list,
   repeated bugs turned into tests, and a stop rule: from round 3 fixes cut code, and from round 5 you are told.
+  Each round is logged with its tier (none, light, standard, deep; it only goes up within a change) and its
+  action (stop, re-review, escalate, tell the owner). On trial: `experiments.review_tiers` picks the tier from
+  the risks and keeps the Antigravity second opinion to deep changes' first round; `experiments.verify_plan`
+  verifies only the findings whose verdict changes a decision, plus a one-in-five audit of the rest;
+  `experiments.cheap_fix` gives the fixer only gating findings, from the verifier's locations, and PR rounds the
+  cheaper `pr-verifier`.
 - **Landing (§5).** Commits end with the session's co-author trailer. A changelog entry for user-visible changes. Pull
   requests only when you say, unless `git.open_prs` is `auto`. A dev redeploy runs without asking only when the file
   is trusted or the command comes from `PROOFMARK_DEV_DEPLOY`. Never a tag without telling you. The coverage baseline
   is raised and committed with the change.
 - **Models.** Each job has a role (implementer, verifier, closing check, search, and so on), and
   [models.json](skills/workflow/models.json), or the project's `models.file`, names its model and effort. The bundled
-  table assumes Claude Code with Opus, Sonnet and Haiku. A model in `models.ask_first` (Fable by default) is never
-  picked, only offered for you to approve.
+  table assumes Claude Code with Opus, Sonnet and Haiku. Every agent gets its model and effort from the `models`
+  tool in its options, never the session's by inheritance. A model in `models.ask_first` (Fable by default) is
+  never picked, only offered for you to approve.
 
 Without the MCP server, the same steps run through the scripts in `skills/workflow/scripts/`, which read the same
 `.proofmark.toml`:
@@ -231,12 +251,15 @@ proofmark itself.
 | `check_coverage` | §4: the coverage ratchet. Runs `coverage.command`, reads the total, and fails when it falls more than `coverage.tolerance` below the baseline. With `update=True` it raises the baseline in `coverage.baseline_file`, never lowers it. Off while `coverage.command` is empty; refused while the file is untrusted. |
 | `self_check` | §3: one line per class in `selfcheck.classes`, with N/A filled in where the diff can't touch a class. |
 | `verify_report` | An agent's report against `git log` and `check-weakened`, and its SELF-CHECK against the project's classes. |
-| `metrics_round` | Logs a review round's findings, with who reviewed and which model found each one. |
+| `verify_plan` | §6 step 4, with `experiments.verify_plan`: which findings go to verifiers, in batches of at most eight by file, which are accepted on their artifact, and a one-in-five audit of the backlog; back to verifying everything when the audited rejection rate passes 10%. |
+| `status_digest` | The lead's state in about 500 tokens: branch, ahead and behind, dirty files, worktrees, running delegated jobs, the change's last logged round, the experiment switches that are on. |
+| `brief` | The task-only brief for a role agent, rendered from the project's settings, trust state and the task. |
+| `metrics_round` | Logs a review round's findings, with who reviewed, which model found each one, the round's tier and action, and how findings were verified. Refuses a record that doesn't add up. |
 | `metrics_escaped` | Logs a bug that got past review. |
 | `metrics_report` | Per agent and period, or `by="change"` for what each branch or pull request cost. |
 | `metrics_next` | What §6 step 8 says to do now, from the project's round limits. |
 | `delegate_start`, `delegate_status`, `delegate_cancel` | Hand a brief or a review to the Antigravity CLI (`agy`), check on it, stop it. Off unless the project sets `delegate.enabled` and the file is trusted. See [Delegation to Antigravity](#delegation-to-antigravity). |
-| `models` | The model and effort for each role. `size`, `risk` and `escalate` shift the pick for the job at hand. When delegation is on, it also checks which Antigravity models are available and their quota. |
+| `models` | The model and effort for each role, and the `agent_options` to pass into the agent call. `size`, `risk` and `escalate` shift the pick for the job at hand. When delegation is on, it also checks which Antigravity models are available and their quota. |
 | `github_issues` | For a pull request or branch: which issues it will close, and with `github.milestones` what is left on its milestone. After the merge, the `gh` commands that close the rest. It reads GitHub through `gh` and changes nothing. |
 
 ### On /mcp/dev
@@ -315,6 +338,7 @@ problem, never ignored.
 | `[app_test]` | How to start and seed a throwaway instance, its accounts and personas. | `start` |
 | `[deploy]` | Redeploying a shared dev install after a merge. | `dev_after_merge` |
 | `[handoff]` | Where handoff notes go. | |
+| `[experiments]` | Switches for the cost cuts on trial: `role_agents`, `verify_plan`, `cheap_fix`, `review_tiers`, `lane_review`. All off by default. | each switch |
 
 Write regexes as TOML literal strings (`'...'`), so a backslash is just a backslash. check-weakened runs
 `tests.assert_pattern`, `tests.skip_patterns` and `ci.command_pattern` with `grep -E` and `awk`, so keep those to
@@ -545,7 +569,8 @@ again. `--repo` is remembered in `.proofmark-mcp/state.json`.
 |---|---|---|---|
 | MCP tools | stdio, started by the plugin with uv | stdio, from a config setup writes here and in the project checkout | HTTP, from `.vscode/mcp.json` here; the HTTP server must be running |
 | Default project | none: agents pass `repo` | `PROOFMARK_REPO`, from `--repo` | `PROOFMARK_REPO`, from `--repo` |
-| Workflow skill | loaded as `proofmark:workflow` in a repository with a `.proofmark.toml` | copied to the checkout's `.agents/skills/proofmark`; Antigravity and Codex load it from there | copied the same way; tell the agent to read it (below) |
+| Workflow skill | loaded as `proofmark:workflow` in a repository with a `.proofmark.toml`; the core, then each step's section file as it comes | copied to the checkout's `.agents/skills/proofmark`; Antigravity and Codex load it from there | copied the same way; tell the agent to read it (below) |
+| Role agents | `proofmark:implementer`, `fixer`, `reviewer`, `verifier`, `check-runner`, used with `experiments.role_agents` | none: briefs from [lean-brief.md](skills/workflow/lean-brief.md), or the `brief` tool's text given to a general agent | the same |
 | Post-mortem | only where the project's instructions ask, or you ask | the same; copied beside the workflow skill | the same |
 | Token metrics | yes | no: metrics read Claude Code transcripts only | no |
 
@@ -628,6 +653,12 @@ The token figures:
 - **Peak** is the context at its largest.
 - **Fresh** is new input plus output. It's the cost that matters.
 - **Processed** adds the cached context re-read on every call.
+- **Weighted** prices each kind of token against fresh input: cache reads at 0.1, cache writes at 1.25, output at
+  its model's output price ratio. Cache reads are most of the tokens and little of the cost, so this is the figure
+  to compare. The report's experiments comparison gives weighted cost per change and gating findings per round, by
+  review tier and by which switches were on, with the number of changes behind each.
+- **Drift** (`metrics drift`) is which model and effort each subagent actually ran with, against what the models
+  table says for its role.
 
 Cost per change ties tokens to the branch they were spent on, since every transcript line names its git branch. A
 subagent, a linked pull request and a delegated job count toward the branch the lead was on when it started them.

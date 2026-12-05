@@ -2,13 +2,18 @@
 # check-weakened BASE [HEAD]
 # Lists what a diff does that can turn a check green, or hide a failure, without fixing anything: skips and
 # suppressions added, broad excepts added, test files or CI steps removed, more assertions removed than added in
-# the test folders. Each hit needs a reason (a comment beside it, or a line in the report), or it is a blocking
-# finding. Exit 1 when there are hits, 0 when none. Local only: no network, no hooks.
+# the test folders, the coverage ratchet loosened (the baseline lowered, made unreadable or deleted; its
+# baseline_file moved; its tolerance raised; its command or pattern changed). Each hit needs a reason (a comment beside
+# it, or a line in the report), or it is a blocking finding. Exit 1 when there are hits, 0 when none. Local only: no
+# network, no hooks.
 #
 # Run it in the repository. Its settings come from the project's .proofmark.toml, read with proofmark_config.py beside
 # this script (Python 3.11+: $PROOFMARK_PYTHON, else python3, else python): tests.dirs and tests.files (the changed files
 # it names count as tests too), tests.assert_pattern, tests.skip_patterns, code.paths (empty: every path outside the
 # tests and docs.paths), code.broad_catch_pattern (empty: no broad-catch scan), ci.paths and ci.command_pattern. The
+# coverage settings are read from BASE's and HEAD's own .proofmark.toml, and the baseline file each names is checked
+# whenever BASE has it, so turning coverage off or moving the file doesn't hide a deletion. Python runs isolated (-I),
+# so a module file in the checkout (a json.py, say) is never imported. The
 # patterns are matched by awk and grep -E, so they are kept to what POSIX extended regular expressions and Python's re
 # both read; `proofmark_config.py check` refuses the rest ((?...), \d, \w, \s, and \b in the awk ones). The project's
 # .proofmark.toml is left out of the skip scan: the markers in it are settings.
@@ -23,7 +28,7 @@ done
 # The settings, as shell assignments: one Python start for all of them. Lists come one item per line.
 here=$(dirname "$(printf '%s' "$0" | tr '\\' '/')")
 cfg_prog='
-import shlex, subprocess, sys
+import json, math, shlex, subprocess, sys
 sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 sys.path.insert(0, sys.argv[1])
 import proofmark_config as rc
@@ -48,13 +53,57 @@ out("ci_paths", c.get("ci.paths"))
 out("ci_re", c.get("ci.command_pattern"))
 out("assert_re", c.get("tests.assert_pattern"))
 out("skip_re", "|".join(c.get("tests.skip_patterns")))
+def pct(rev, bf):
+    g = subprocess.run(["git", "show", rev + ":" + bf], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace")
+    if g.returncode:
+        return None, False
+    try:
+        v = json.loads(g.stdout)["percent"]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise ValueError
+        return float(v), True
+    except (ValueError, KeyError, TypeError, IndexError, OverflowError):
+        return None, True
+# The coverage settings at BASE and at HEAD, each from that commit .proofmark.toml: moving the baseline file, raising
+# the tolerance, or changing the command or the pattern loosens the ratchet as surely as lowering the number does.
+cb = rc.values_at(".", sys.argv[3])["coverage"]
+ch = rc.values_at(".", sys.argv[4])["coverage"]
+cov = []
+for bf in dict.fromkeys([cb["baseline_file"], ch["baseline_file"], c.get("coverage.baseline_file")]):
+    was, had = pct(sys.argv[3], bf)
+    now, has = pct(sys.argv[4], bf)
+    if was is None:
+        continue
+    if not has:
+        cov.append(f"{bf}: deleted (the baseline was {was}%)")
+    elif now is None:
+        cov.append(f"{bf}: no readable percent (the baseline was {was}%)")
+    elif now < was:
+        cov.append(f"{bf}: percent {was} -> {now}")
+old_bf, new_bf = cb["baseline_file"], ch["baseline_file"]
+old_tol, new_tol = cb["tolerance"], ch["tolerance"]
+old_cmd, new_cmd = cb["command"], ch["command"]
+old_pat, new_pat = cb["pattern"], ch["pattern"]
+if old_cmd or pct(sys.argv[3], old_bf)[1]:
+    if new_bf != old_bf:
+        cov.append(f"coverage.baseline_file: {old_bf} -> {new_bf}")
+    if new_tol > old_tol:
+        cov.append(f"coverage.tolerance: {old_tol} -> {new_tol} points")
+if old_cmd:
+    if new_cmd != old_cmd:
+        cov.append(f"coverage.command: {old_cmd} -> {new_cmd}" if new_cmd
+                   else f"coverage.command: {old_cmd} -> (empty: the ratchet is off)")
+    if new_pat != old_pat:
+        cov.append(f"coverage.pattern: {old_pat} -> {new_pat}")
+out("cov_hits", [" ".join(h.split()) for h in cov])  # one line each, whatever a setting holds
 for p in c.problems:
     print("echo " + shlex.quote("check-weakened: .proofmark.toml: " + p) + " >&2")
 '
 settings=
 for py in "${PROOFMARK_PYTHON:-}" python3 python; do
   [ -n "$py" ] || continue
-  if settings=$("$py" -c "$cfg_prog" "$here" "$(pwd)" "$base" "$head" 2>/dev/null); then break; fi
+  if settings=$("$py" -I -c "$cfg_prog" "$here" "$(pwd)" "$base" "$head" 2>/dev/null); then break; fi
   settings=
 done
 [ -n "$settings" ] ||
@@ -154,6 +203,10 @@ if [ -n "$tests_dirs" ] && [ -n "$assert_re" ]; then
     [ $? -eq 1 ] || bad_re
   [ "$minus" -le "$plus" ] || say "More assertions removed than added in the test folders: -$minus +$plus (a loosened or dropped check?)"
 fi
+
+[ -z "$cov_hits" ] || say "Coverage ratchet loosened (baseline lowered, moved or deleted, or its settings changed):
+$cov_hits
+"
 
 [ $hits -eq 1 ] || echo "check-weakened: nothing found in $base..$head"
 exit $hits

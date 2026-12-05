@@ -14,11 +14,19 @@ Run with `python -m proofmark_mcp` (see --help), or import build_app() into anot
 stateless: a request carries everything, so a restart loses nothing and a client needs no session. With
 `--stdio main` or `--stdio dev`, one endpoint's tools are served over stdio instead, for clients that launch the
 server themselves. bootstrap.py at the project root wires either form into an agent.
+
+Over HTTP: binding any address but loopback needs $PROOFMARK_MCP_TOKEN, and with a token set (on any address) every
+request must carry `Authorization: Bearer <token>`. DNS-rebinding protection (the Host and Origin checks) is on for
+every address; $PROOFMARK_MCP_ALLOWED_HOSTS, a comma list, adds hosts (`name` or `name:port`) and origins (with a
+scheme, `https://name`). It is never turned off.
 """
 from __future__ import annotations
 
 import argparse
+import hmac
+import ipaddress
 import os
+import sys
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
@@ -27,8 +35,10 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.middleware import Middleware
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import config as rc
 from . import delegate as d
@@ -40,6 +50,9 @@ MAIN_PATH = "/mcp"
 DEV_PATH = "/mcp/dev"
 DEFAULT_PORT = 8766  # PROOFMARK_MCP_PORT overrides it; not 8765, so it can run beside another MCP server on that one
 HOMEPAGE_FALLBACK = "https://github.com/breisen/proofmark"
+TOKEN_ENV = "PROOFMARK_MCP_TOKEN"
+ALLOWED_HOSTS_ENV = "PROOFMARK_MCP_ALLOWED_HOSTS"
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 WRITES_LOG = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
@@ -48,13 +61,17 @@ NETWORK = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHi
 # Creates a branch and worktree and runs an autonomous agent, which reaches outside this machine.
 STARTS_AGENT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
 READS_JOB = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=False, openWorldHint=False)
+# Runs the project's own command in the checkout, and with update=True writes the coverage baseline file.
+RUNS_PROJECT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 KILLS_JOB = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
 
 MAIN_INSTRUCTIONS = """Deterministic steps of the proofmark workflow (the proofmark:workflow skill). Use these
 instead of doing the step by hand. project_config first: the project's .proofmark.toml as the tools read it (its firm
 rules, test commands, which optional features are on, and any problems in the file). Then review_package (§6 step 1,
 with risk lines), check_weakened (§4, before any combine or merge), select_tests (§4, which test files a diff touches),
-revert_proof (§4, in a temporary worktree), self_check (§3, a line per self-check class the project enables),
+revert_proof (§4, a fix's test fails with the fix reverted, in a temporary worktree), test_first (§4, a feature's
+test was committed alone first and fails there, passes at head), check_coverage (§4, the coverage ratchet, when the
+project sets coverage.command), self_check (§3, a line per self-check class the project enables),
 verify_report (Reports: an agent's report against git), metrics_round / metrics_escaped / metrics_report / metrics_next
 (Measuring and §6 step 8). When the project sets delegate.enabled, delegate_start hands a lean brief to a second agent
 CLI (Antigravity's agy) in a new worktree and branch, to make a change or to review one; poll delegate_status for its
@@ -63,8 +80,8 @@ github_issues lists the issues a branch or pull request will close (set against 
 github.milestones), and after the merge gives the commands that close the rest (it reads GitHub and changes nothing).
 Every repository tool takes `repo`, the checkout or worktree to work in; without it $PROOFMARK_REPO is used. Each call
 reads that repository's .proofmark.toml; without one the defaults apply and the result says so under "config". Only
-delegate_start changes the repository (a new branch and worktree); otherwise only the metrics log and the models
-cache are written."""
+delegate_start changes the repository (a new branch and worktree), and check_coverage with update=True raises the
+committed coverage baseline; otherwise only the metrics log and the models cache are written."""
 
 DEV_INSTRUCTIONS = MAIN_INSTRUCTIONS + """
 
@@ -106,6 +123,8 @@ def _register_workflow_tools(server: MCPServer) -> None:
     server.tool(annotations=READ)(t.check_weakened)
     server.tool(annotations=READ)(t.select_tests)
     server.tool(annotations=WRITES_TMP)(t.revert_proof)
+    server.tool(annotations=WRITES_TMP)(t.test_first)
+    server.tool(annotations=RUNS_PROJECT)(t.check_coverage)
     server.tool(annotations=READ)(t.self_check)
     server.tool(annotations=READ)(t.verify_report)
     server.tool(annotations=WRITES_LOG)(t.metrics_round)
@@ -178,12 +197,98 @@ def build_dev_server() -> MCPServer:
     return server
 
 
-def build_app(host: str = "127.0.0.1", json_response: bool = True) -> Starlette:
-    """One Starlette app with the two endpoints. Stateless: no session ids, so any request can go to any process."""
-    security = None
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        # The SDK protects loopback hosts on its own; elsewhere, accept any Host (put a reverse proxy in front).
-        security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+def is_loopback(host: str) -> bool:
+    """Whether binding host listens on this machine only."""
+    h = host.strip().strip("[]")
+    if h.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def _split_list(value: str | None) -> list[str]:
+    return [x.strip() for x in (value or "").split(",") if x.strip()]
+
+
+def security_settings(host: str, extra: list[str] | None = None) -> TransportSecuritySettings:
+    """The Host and Origin checks, on for every bind address. Allowed: the loopback names and the bound address (each
+    on any port), and each of `extra`: a bare `name` or `name:port` is a Host (any port when it has none) and the
+    http and https origins of that name; an entry with a scheme (`https://name`) is an origin only. Browsers send an
+    Origin; agents don't, so a request without one passes the origin check."""
+    hosts: list[str] = []
+    origins: list[str] = []
+
+    def add_host(h: str) -> None:
+        if h.count(":") > 1 and not h.startswith("["):  # a bare IPv6 address
+            h = f"[{h}]"
+        has_port = ":" in (h.rsplit("]", 1)[-1] if h.startswith("[") else h)
+        hosts.append(h)
+        if not has_port:
+            hosts.append(f"{h}:*")
+        for scheme in ("http", "https"):
+            origins.append(f"{scheme}://{h}")
+            if not has_port:
+                origins.append(f"{scheme}://{h}:*")
+
+    for h in LOOPBACK_HOSTS:
+        hosts += [h, f"{h}:*"]
+    bound = host.strip()
+    if bound and bound not in ("0.0.0.0", "::", "[::]") and not is_loopback(bound):
+        add_host(bound)
+    for x in extra or []:
+        if "://" in x:
+            origins.append(x.rstrip("/"))
+        else:
+            add_host(x)
+    return TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=list(dict.fromkeys(hosts)),
+                                     allowed_origins=list(dict.fromkeys(origins)))
+
+
+class BearerAuth:
+    """Every HTTP request must carry `Authorization: Bearer <token>`; others get 401. Lifespan events pass."""
+
+    def __init__(self, app: ASGIApp, token: str) -> None:
+        self.app = app
+        self.token = token.encode("utf-8")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket"):
+            got = b""
+            for k, v in scope.get("headers", []):
+                if k.lower() == b"authorization":
+                    got = v
+                    break
+            scheme, _, cred = got.partition(b" ")
+            if scheme.lower() != b"bearer" or not hmac.compare_digest(cred.strip(), self.token):
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": 1008})
+                    return
+                resp = Response("Unauthorized: send Authorization: Bearer <PROOFMARK_MCP_TOKEN>", status_code=401,
+                                headers={"WWW-Authenticate": 'Bearer realm="proofmark"'})
+                await resp(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def build_app(host: str = "127.0.0.1", json_response: bool = True, token: str | None = None,
+              allowed_hosts: list[str] | None = None) -> Starlette:
+    """One Starlette app with the two endpoints. Stateless: no session ids, so any request can go to any process.
+
+    token defaults to $PROOFMARK_MCP_TOKEN and allowed_hosts to $PROOFMARK_MCP_ALLOWED_HOSTS. Raises ValueError for
+    a host other than loopback without a token: nothing would stop anyone who can reach the port from running the
+    tools."""
+    if token is None:
+        token = os.environ.get(TOKEN_ENV, "")
+    token = token.strip()
+    if allowed_hosts is None:
+        allowed_hosts = _split_list(os.environ.get(ALLOWED_HOSTS_ENV))
+    if not token and not is_loopback(host):
+        raise ValueError(f"refusing to serve on {host} without a token: anyone who reaches it could run the tools. "
+                         f"Set {TOKEN_ENV} to a long random secret (clients then send `Authorization: Bearer "
+                         f"<token>`), or bind 127.0.0.1")
+    security = security_settings(host, allowed_hosts)
     main, dev = build_main_server(), build_dev_server()
     kw = dict(stateless_http=True, json_response=json_response, transport_security=security, host=host)
     main_app = main.streamable_http_app(streamable_http_path=MAIN_PATH, **kw)
@@ -200,7 +305,8 @@ def build_app(host: str = "127.0.0.1", json_response: bool = True) -> Starlette:
             yield
 
     routes = [r for r in dev_app.routes] + [r for r in main_app.routes] + [Route("/health", health, methods=["GET"])]
-    return Starlette(routes=routes, lifespan=lifespan)
+    middleware = [Middleware(BearerAuth, token=token)] if token else []
+    return Starlette(routes=routes, lifespan=lifespan, middleware=middleware)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -220,9 +326,14 @@ def main(argv: list[str] | None = None) -> None:
         (build_dev_server() if a.stdio == "dev" else build_main_server()).run("stdio")
         return
     import uvicorn
+    try:
+        app = build_app(host=a.host)
+    except ValueError as e:
+        print(f"proofmark-mcp: {e}", file=sys.stderr, flush=True)
+        sys.exit(2)
     print(f"proofmark {version()}: http://{a.host}:{a.port}{MAIN_PATH} (agents) and "
           f"http://{a.host}:{a.port}{DEV_PATH} (development)", flush=True)
-    uvicorn.run(build_app(host=a.host), host=a.host, port=a.port, log_level=a.log_level)
+    uvicorn.run(app, host=a.host, port=a.port, log_level=a.log_level)
 
 
 if __name__ == "__main__":

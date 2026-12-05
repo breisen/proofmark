@@ -41,7 +41,9 @@ class Base(unittest.TestCase):
         self.repo = self.tmp / "widget"
         self.repo.mkdir()
         git(self.repo, "init", "-q", "-b", "main")
-        env = mock.patch.dict(os.environ, {k: "" for k in rc.ENV_OVERRIDES.values()})
+        self.store = self.tmp / "trust" / "trusted.json"
+        env = mock.patch.dict(os.environ, {**{k: "" for k in rc.ENV_OVERRIDES.values()},
+                                           rc.TRUST_FILE_ENV: str(self.store)})
         env.start()
         self.addCleanup(env.stop)
 
@@ -202,6 +204,33 @@ class Problems(Base):
     def problems(self, text):
         self.write(text)
         return rc.load(self.repo).problems
+
+    def test_github_repo_must_be_owner_name(self):
+        for bad in ("o/r/milestones?a=$(id)#", "o/r x", "owner", "o/r;id", "-o/r/../x"):
+            with self.subTest(bad=bad):
+                p = self.problems(f'[project]\ngithub_repo = "{bad}"\n')
+                self.assertEqual(len(p), 1, p)
+                self.assertIn("project.github_repo should be owner/name", p[0])
+                self.assertEqual(rc.load(self.repo).get("project.github_repo"), "")
+        self.assertEqual(self.problems('[project]\ngithub_repo = "acme-co/widget_2.js"\n'), [])
+
+    def test_project_name_is_a_plain_name(self):
+        for bad in ("..", ".", "a/b", "a\\\\b", "x\\u0007"):
+            with self.subTest(bad=bad):
+                p = self.problems(f'[project]\nname = "{bad}"\n')
+                self.assertEqual(len(p), 1, p)
+                self.assertIn("project.name should be a plain name", p[0])
+        self.assertEqual(self.problems('[project]\nname = "My widget 2.0"\n'), [])
+
+    def test_handoff_dir_stays_under_home(self):
+        outside = "C:/Windows/Temp/x" if os.name == "nt" else "/tmp/x"
+        for bad in (outside, "~/../elsewhere", "relative/dir", "~/a/../../b"):
+            with self.subTest(bad=bad):
+                p = self.problems(f'[handoff]\ndir = "{bad}"\n')
+                self.assertEqual(len(p), 1, p)
+                self.assertIn("handoff.dir should be a folder under your home directory", p[0])
+                self.assertEqual(rc.load(self.repo).get("handoff.dir"), rc.DEFAULTS["handoff"]["dir"])
+        self.assertEqual(self.problems('[handoff]\ndir = "~/notes/{project}"\n'), [])
 
     def test_unknown_key(self):
         p = self.problems('[tests]\nrun_onee = "x {files}"\n')
@@ -414,6 +443,19 @@ class Cli(Base):
         self.assertEqual(code, 1)
         self.assertIn("problem: unknown key tests.bogus", out)
 
+    def test_summary_and_show_carry_the_missing_file_notes(self):
+        self.write("")
+        notes = rc.load(self.repo).summary()["notes"]
+        self.assertIn("rules.file CONTRIBUTING.md not found; set [rules] file to where the firm rules are", notes)
+        self.assertTrue(any(n.startswith("changelog.file CHANGELOG.md not found") for n in notes), notes)
+        code, out, _ = self.run_cli("show", "--repo", str(self.repo))
+        self.assertIn("note: rules.file CONTRIBUTING.md not found", out)
+        code, out, _ = self.run_cli("show", "--repo", str(self.repo), "--json")
+        self.assertEqual(json.loads(out)["notes"], notes)
+        (self.repo / "CONTRIBUTING.md").write_text("rules\n", encoding="utf-8")
+        (self.repo / "CHANGELOG.md").write_text("log\n", encoding="utf-8")
+        self.assertEqual(rc.load(self.repo).summary()["notes"], [])
+
     def test_check_notes_missing_files_and_refuses_a_missing_folder(self):
         self.write("")
         code, out, _ = self.run_cli("check", "--repo", str(self.repo))
@@ -445,6 +487,206 @@ class Cli(Base):
         p = subprocess.run([sys.executable, str(SCRIPT), "get", "git.open_prs", "--repo", str(self.repo)],
                            capture_output=True, text=True, **NO_WINDOW)
         self.assertEqual((p.returncode, p.stdout), (0, "ask\n"), p.stderr)
+
+
+class Coverage(Base):
+    def test_off_by_default_with_the_documented_defaults(self):
+        cfg = rc.load(self.repo)
+        self.assertFalse(cfg.feature("coverage"))
+        self.assertEqual(cfg.get("coverage.baseline_file"), ".proofmark-coverage.json")
+        self.assertEqual(cfg.get("coverage.tolerance"), 0.1)
+        self.assertIn("coverage.command", rc.COMMAND_KEYS)
+
+    def test_default_pattern_reads_coverage_py_and_jest(self):
+        rx = re.compile(rc.load(self.repo).get("coverage.pattern"))
+        self.assertEqual(rx.groups, 1)
+        cases = {
+            "Name    Stmts   Miss  Cover\napp.py     10      1    90%\nTOTAL      120      6    95%\n": "95",
+            "TOTAL 120 6 40 3 94.50%\r\n": "94.50",
+            "File      | % Stmts | % Branch |\nAll files |   85.5 |    70 |\n": "85.5",
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual([m.group(1) for m in rx.finditer(text)], [want])
+        for text in ("TOTAL 3 | x\n", "TOTAL 3 4\n", "app.py 10 1 90%\n", "all files | 80 |\n"):
+            with self.subTest(text=text):
+                self.assertIsNone(rx.search(text))
+
+    def test_set_and_untrusted(self):
+        self.write('[coverage]\ncommand = "make cov"\ntolerance = 0.5\nbaseline_file = "ci/cov.json"\n'
+                   "pattern = 'cov: (\\d+)'\n")
+        cfg = rc.load(self.repo)
+        self.assertEqual(cfg.problems, [])
+        self.assertTrue(cfg.feature("coverage"))
+        self.assertEqual(cfg.get("coverage.pattern"), r"cov: (\d+)")
+        self.assertEqual(cfg.untrusted_commands, {"coverage.command": "make cov"})
+
+    def test_problems_keep_the_defaults(self):
+        cases = {
+            "pattern = 'no group'": "exactly one group",
+            "pattern = '(a)(b)'": "exactly one group",
+            "pattern = '('": "not a valid regex",
+            "tolerance = -1": "0 or more",
+            'tolerance = "a"': "should be a number",
+            'baseline_file = ""': "inside the repository",
+            'baseline_file = "../cov.json"': "inside the repository",
+            'baseline_file = "/tmp/cov.json"': "inside the repository",
+            "baseline_file = 'C:\\cov.json'": "inside the repository",
+            "command = 3": "should be a string",
+        }
+        for line, want in cases.items():
+            with self.subTest(line=line):
+                rc.clear_cache()
+                self.write(f"[coverage]\n{line}\n")
+                cfg = rc.load(self.repo)
+                self.assertEqual(len(cfg.problems), 1, cfg.problems)
+                self.assertIn(want, cfg.problems[0])
+                for k in ("pattern", "tolerance", "baseline_file", "command"):
+                    self.assertEqual(cfg.get(f"coverage.{k}"), rc.DEFAULTS["coverage"][k])
+
+
+class Trust(Base):
+    COMMANDS ='[tests]\nrun_one = "make test FILES={files}"\nrun_all = "make test"\n[app_test]\nstart = "./serve"\n'
+
+    def test_command_keys_are_in_the_schema(self):
+        for key in rc.COMMAND_KEYS:
+            self.assertIn(key, rc.SCHEMA)
+
+    def test_no_file_is_trusted(self):
+        cfg = rc.load(self.repo)
+        self.assertTrue(cfg.trusted)
+        self.assertTrue(rc.is_trusted(self.repo))
+        self.assertIsNone(rc.file_hash(self.repo))
+        self.assertEqual(cfg.untrusted_commands, {})
+        self.assertEqual(cfg.summary()["trusted"], True)
+        self.assertEqual(rc.trust(self.repo)["hash"], None)
+        self.assertFalse(self.store.exists())  # nothing recorded
+
+    def test_untrusted_file_lists_its_commands(self):
+        self.write(self.COMMANDS)
+        cfg = rc.load(self.repo)
+        self.assertFalse(cfg.trusted)
+        self.assertFalse(rc.is_trusted(self.repo))
+        self.assertEqual(cfg.untrusted_commands, {"tests.run_one": "make test FILES={files}",
+                                                  "tests.run_all": "make test", "app_test.start": "./serve"})
+        s = cfg.summary()
+        self.assertFalse(s["trusted"])
+        self.assertEqual(s["untrusted_commands"], cfg.untrusted_commands)
+        self.assertIn(" trust --repo ", s["trust_command"])
+        self.assertIn(str(self.repo), s["trust_command"])
+
+    def test_trusting_records_the_hash_and_an_edit_untrusts(self):
+        self.write(self.COMMANDS)
+        got = rc.trust(self.repo)
+        h = rc.file_hash(self.repo)
+        self.assertEqual(got["hash"], h)
+        self.assertEqual(set(got["commands"]), {"tests.run_one", "tests.run_all", "app_test.start"})
+        store = json.loads(self.store.read_text(encoding="utf-8"))
+        self.assertEqual(store["trusted"][h]["path"], str(self.repo / ".proofmark.toml"))
+        self.assertIn("approved", store["trusted"][h])
+        cfg = rc.load(self.repo)
+        self.assertTrue(cfg.trusted)
+        self.assertEqual(cfg.untrusted_commands, {})
+        self.assertNotIn("untrusted_commands", cfg.summary())
+        # An edit makes it untrusted again, even a small one.
+        p = self.write(self.COMMANDS.replace("./serve", "./serve --evil"))
+        os.utime(p, ns=(os.stat(p).st_mtime_ns + 10**9,) * 2)
+        self.assertFalse(rc.load(self.repo).trusted)
+        self.assertFalse(rc.is_trusted(self.repo))
+        self.assertEqual(rc.load(self.repo).untrusted_commands["app_test.start"], "./serve --evil")
+
+    def test_trust_refuses_content_that_changed_since_it_was_shown(self):
+        self.write(self.COMMANDS)
+        shown = rc.file_hash(self.repo)
+        self.write(self.COMMANDS + '[deploy]\ndev_command = "deploy-it"\n')
+        with self.assertRaises(ValueError):
+            rc.trust(self.repo, expected_hash=shown)
+        self.assertFalse(rc.is_trusted(self.repo))
+
+    def test_line_endings_and_bom_keep_the_hash(self):
+        self.write(self.COMMANDS)
+        rc.trust(self.repo)
+        p = self.repo / ".proofmark.toml"
+        p.write_bytes(b"\xef\xbb\xbf" + self.COMMANDS.replace("\n", "\r\n").encode("utf-8"))
+        self.assertTrue(rc.is_trusted(self.repo))
+
+    def test_a_worktree_of_a_trusted_file_is_trusted(self):
+        self.write(self.COMMANDS)
+        git(self.repo, "add", ".proofmark.toml")
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init")
+        rc.trust(self.repo)
+        wt = self.tmp / "widget-feature"
+        git(self.repo, "worktree", "add", "-q", str(wt), "-b", "feature")
+        self.assertTrue(rc.is_trusted(wt))
+        self.assertTrue(rc.load(wt).trusted)
+
+    def test_a_broken_store_trusts_nothing(self):
+        self.write(self.COMMANDS)
+        self.store.parent.mkdir(parents=True)
+        self.store.write_text("not json", encoding="utf-8")
+        self.assertFalse(rc.is_trusted(self.repo))
+        rc.trust(self.repo)  # and trusting rewrites it
+        self.assertTrue(rc.is_trusted(self.repo))
+
+    def test_cli_refuses_non_interactively_without_yes(self):
+        self.write(self.COMMANDS)
+        with mock.patch.object(sys, "stdin", io.StringIO("y\n")):  # not a terminal
+            code, out, err = self.run_cli("trust", "--repo", str(self.repo))
+        self.assertEqual(code, 2)
+        self.assertIn('tests.run_one = "make test FILES={files}"', out)  # shown before refusing
+        self.assertIn("--yes", err)
+        self.assertFalse(rc.is_trusted(self.repo))
+        p = subprocess.run([sys.executable, str(SCRIPT), "trust", "--repo", str(self.repo)], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, **NO_WINDOW)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertFalse(rc.is_trusted(self.repo))
+
+    def test_cli_trusts_with_yes_and_show_and_check_say_so(self):
+        self.write(self.COMMANDS)
+        code, out, _ = self.run_cli("check", "--repo", str(self.repo))
+        self.assertIn("trust: NOT trusted", out)
+        self.assertIn("untrusted app_test.start", out)
+        code, out, _ = self.run_cli("show", "--repo", str(self.repo))
+        self.assertIn("trust: NOT trusted", out)
+        code, out, err = self.run_cli("trust", "--repo", str(self.repo), "--yes")
+        self.assertEqual(code, 0, err)
+        self.assertIn("app_test.start", out)
+        self.assertTrue(rc.is_trusted(self.repo))
+        code, out, _ = self.run_cli("check", "--repo", str(self.repo))
+        self.assertIn("trust: trusted", out)
+        code, out, _ = self.run_cli("show", "--repo", str(self.repo), "--json")
+        self.assertTrue(json.loads(out)["trusted"])
+
+    def test_settings_trust_approves_are_shown_beside_the_commands(self):
+        self.write('[delegate]\nenabled = true\n[handoff]\ndir = "~/notes"\n')
+        cfg = rc.load(self.repo)
+        self.assertEqual(cfg.untrusted_commands, {})
+        self.assertEqual(cfg.untrusted_settings, {"delegate.enabled": True, "handoff.dir": "~/notes"})
+        s = cfg.summary()
+        self.assertEqual(s["untrusted_settings"], cfg.untrusted_settings)
+        self.assertIn("untrusted_settings", s["trust_note"])
+        with mock.patch.object(sys, "stdin", io.StringIO("")):
+            code, out, _ = self.run_cli("trust", "--repo", str(self.repo))
+        self.assertIn("It sets no commands.", out)
+        self.assertIn("Trusting it also approves these settings:", out)
+        self.assertIn("delegate.enabled = true (turns on delegating work to agy", out)
+        code, out, _ = self.run_cli("check", "--repo", str(self.repo))
+        self.assertIn('untrusted handoff.dir = "~/notes" (where agents write their handoff notes)', out)
+        rc.trust(self.repo)
+        self.assertEqual(rc.load(self.repo).untrusted_settings, {})
+        self.assertNotIn("untrusted_settings", rc.load(self.repo).summary())
+
+    def test_cli_asks_at_a_terminal(self):
+        self.write(self.COMMANDS)
+        tty = mock.patch.object(rc._mod, "_interactive", return_value=True)
+        with tty, mock.patch("builtins.input", return_value="n"):
+            code, out, _ = self.run_cli("trust", "--repo", str(self.repo))
+        self.assertEqual(code, 1)
+        self.assertFalse(rc.is_trusted(self.repo))
+        with tty, mock.patch("builtins.input", return_value="y"):
+            code, out, _ = self.run_cli("trust", "--repo", str(self.repo))
+        self.assertEqual(code, 0)
+        self.assertTrue(rc.is_trusted(self.repo))
 
 
 class Template(Base):

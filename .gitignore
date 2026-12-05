@@ -11,3 +11,4 @@ dist/
 .cursor/
 .vscode/mcp.json
 .agents/mcp_config.json
+uv.lock

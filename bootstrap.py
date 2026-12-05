@@ -9,7 +9,11 @@ it runs before anything is installed. Every step is safe to run again.
   python bootstrap.py install              create .venv and install the server into it
   python bootstrap.py start | stop | status   the HTTP server in the background (http://127.0.0.1:8766/mcp, /mcp/dev)
   python bootstrap.py verify [--dev]       connect as an agent would, over HTTP and stdio, and list the tools
-  python bootstrap.py connect NAME [--dev] write NAME's MCP config for this project, or print it
+  python bootstrap.py connect NAME [--dev] [--http]
+                                           write NAME's MCP config for this project, or print it
+  python bootstrap.py trust [--repo PATH] [--yes]
+                                           show every command your project's .proofmark.toml sets, then trust it.
+                                           Until then the tools withhold its commands. You run this, not an agent
   python bootstrap.py skills [--repo PATH] [--all-worktrees]
                                            copy the workflow and post-mortem skills into your project checkout's
                                            .agents/skills, for agents other than Claude Code. A new git worktree
@@ -17,9 +21,11 @@ it runs before anything is installed. Every step is safe to run again.
   python bootstrap.py init [--repo PATH]   start your project's .proofmark.toml from templates/proofmark.toml (never
                                            over an existing one)
 
-Clients (NAME): claude, copilot (both read .mcp.json and use the HTTP server, so it must be running), antigravity,
-codex, gemini, cursor (each gets a project config that launches the server over stdio itself; nothing needs to keep
-running). The Antigravity CLI (agy) is antigravity, though it runs Gemini; gemini is Gemini CLI, for a Gemini API key
+Clients (NAME): claude, antigravity, codex, gemini, cursor get a config that launches the server over stdio itself;
+nothing needs to keep running. The Claude Code plugin's own .mcp.json already does that (with uv), so with the plugin
+installed claude needs no connect; `connect claude` adds the same stdio server, from this .venv, in local scope, for
+Claude Code without the plugin. `connect claude --http` instead points it at the one shared HTTP server, which must be
+running. copilot always uses the HTTP server (.vscode/mcp.json). The Antigravity CLI (agy) is antigravity, though it runs Gemini; gemini is Gemini CLI, for a Gemini API key
 or Gemini Code Assist. Those configs hold this machine's paths: they are git-ignored here, and when your project
 checkout is known they are written there too, never over a file git tracks, and one bootstrap creates is listed in its
 .git/info/exclude. When git fails in the checkout (e.g. "dubious ownership"), nothing is written there.
@@ -164,10 +170,35 @@ def config_lines(repo: str | None) -> list[str]:
     if cfg is None:
         return [f"  note {CONFIG_NAME}: found, but {CONFIG_SCRIPT} couldn't load to check it"]
     missing = [f"  note {CONFIG_NAME}: {m}" for m in getattr(cfg, "missing_files", lambda: [])()]
+    trust = trust_lines(cfg, repo)
     if not cfg.problems:
-        return [f"  ok   {CONFIG_NAME}: {cfg.source} (project {cfg.get('project.name') or Path(repo).name})"] + missing
+        return ([f"  ok   {CONFIG_NAME}: {cfg.source} (project {cfg.get('project.name') or Path(repo).name})"]
+                + missing + trust)
     return ([f"  note {CONFIG_NAME}: {len(cfg.problems)} problem(s) in {cfg.source}; each bad key keeps its default"]
-            + [f"       {p}" for p in cfg.problems] + missing)
+            + [f"       {p}" for p in cfg.problems] + missing + trust)
+
+
+def trust_lines(cfg, repo: str) -> list[str]:
+    """Whether the user has trusted the file's commands. Untrusted is a note, not a failure: the tools still work,
+    they just withhold the file's commands until the user runs `trust`."""
+    try:
+        if cfg.trusted:
+            return [f"  ok   {CONFIG_NAME}: trusted"]
+        cmds = cfg.untrusted_commands
+        sets = getattr(cfg, "untrusted_settings", {})
+    except Exception:  # an older config module without the trust store
+        return []
+    how = f"`python bootstrap.py trust --repo {repo}` (you run it, not an agent)"
+    if not cmds and not sets:
+        return [f"  info {CONFIG_NAME}: not trusted yet, but it sets no commands, so nothing is withheld; once it does, "
+                f"trust it with {how}"]
+    held = [f"its {len(cmds)} command(s)"] if cmds else []
+    if sets.get("delegate.enabled"):
+        held.append("delegation")
+    what = " and ".join(held) or "nothing, but trusting it also approves the settings below"
+    out = [f"  note {CONFIG_NAME}: NOT trusted, so the tools withhold {what} until you approve the file with {how}"]
+    return (out + [f"       untrusted {k} = {v}" for k, v in cmds.items()]
+            + [f"       untrusted {k} = {v} (a setting)" for k, v in sets.items()])
 
 
 def project_name(repo: str | None) -> str | None:
@@ -366,6 +397,9 @@ def cmd_check(a=None) -> bool:
         path = shutil.which(tool)
         say(f"  {'ok  ' if path else 'FAIL'} {tool}: {path or 'not on PATH, ' + why}")
         ok = ok and bool(path)
+    uv = shutil.which("uv")
+    say(f"  info uv: {uv or 'not on PATH'} (the Claude Code plugin starts the server with uv; bootstrap doesn't need "
+        f"it. Install: https://docs.astral.sh/uv/getting-started/installation/)")
     found = [c for c, exe in CLIENT_CLIS.items() if shutil.which(exe)]
     say(f"  info agent CLIs on PATH: {', '.join(found) or 'none'} (any agent works; this only decides what `connect` can run)")
     repo = resolve_repo(getattr(a, "repo", None) if a else None)
@@ -384,6 +418,13 @@ def cmd_install(a=None) -> None:
     if not py.exists():
         say(f"  creating {VENV.name} with {sys.executable}")
         subprocess.run([sys.executable, "-m", "venv", str(VENV)], check=True)
+    elif subprocess.run([str(py), "-m", "pip", "--version"], capture_output=True).returncode:
+        # A .venv made by `uv run` (the plugin's .mcp.json) has no pip: add it rather than fail.
+        say(f"  {VENV.name} has no pip (uv makes it that way); adding it with ensurepip")
+        r = subprocess.run([str(py), "-m", "ensurepip", "--upgrade"], capture_output=True, text=True)
+        if r.returncode:
+            fail(f"{VENV} has no pip and ensurepip couldn't add it; delete {VENV} and run install again:\n"
+                 f"{r.stdout[-1000:]}{r.stderr[-1000:]}")
     say("  installing the server and its dependencies (mcp, uvicorn) into .venv")
     r = subprocess.run([str(py), "-m", "pip", "install", "-q", "--disable-pip-version-check", "-e", str(ROOT)],
                        capture_output=True, text=True)
@@ -517,7 +558,9 @@ def cmd_verify(a=None) -> bool:
 
 def stdio_entry(dev: bool, repo: str | None) -> dict:
     py = str(venv_python())
-    e: dict = {"command": py, "args": ["-m", "proofmark_mcp", "--stdio", "dev" if dev else "main"], "cwd": str(ROOT)}
+    # -P: never import from the client's working folder, even if a client ignores "cwd" and starts it in a checkout.
+    e: dict = {"command": py, "args": ["-P", "-m", "proofmark_mcp", "--stdio", "dev" if dev else "main"],
+               "cwd": str(ROOT)}
     if repo:
         e["env"] = {"PROOFMARK_REPO": repo}
     return e
@@ -582,36 +625,80 @@ def write_codex(path: Path, dev: bool, repo: str | None) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
-def connect(client: str, dev: bool, repo: str | None, root: Path = ROOT) -> list[str]:
+def plugin_stdio() -> dict:
+    """The server entry in the plugin's .mcp.json: what Claude Code runs when the plugin is installed."""
+    try:
+        return json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"][NAME]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def claude_entry(dev: bool, repo: str | None, http: bool) -> dict:
+    """A Claude Code server entry. stdio: the plugin's server (same name, transport and `--stdio` endpoint), started
+    from this .venv instead of uv, with the checkout as PROOFMARK_REPO. http: the shared server's endpoint."""
+    if http:
+        return {"type": "http", "url": f"{base_url(port())}{'/mcp/dev' if dev else '/mcp'}"}
+    e = stdio_entry(dev, repo)
+    out: dict = {"type": "stdio", "command": e["command"], "args": e["args"]}
+    if "env" in e:
+        out["env"] = e["env"]
+    return out
+
+
+def connect_claude(dev: bool, repo: str | None, root: Path, http: bool) -> list[str]:
+    """Register proofmark (and proofmark-dev) with Claude Code in local scope for the checkout (else `root`): in
+    ~/.claude.json, never in a project file. Run again, it replaces its own entries."""
+    where = Path(repo) if is_checkout(repo) else root
+    names = {NAME: claude_entry(False, repo, http)}
+    if dev:
+        names[DEV_NAME] = claude_entry(True, repo, http)
+    plugin_cmd = " ".join([plugin_stdio().get("command", "uv")] + plugin_stdio().get("args", []))
+    out = [f"claude: over {'HTTP, the one shared server' if http else 'stdio'}. The proofmark plugin's .mcp.json "
+           f"already starts the server over stdio itself (`{plugin_cmd}`; uv is its one prerequisite), so with the "
+           f"plugin installed Claude Code needs nothing more."]
+    claude = shutil.which("claude")
+    cmds = []
+    for name, e in names.items():
+        cmds.append((["claude", "mcp", "remove", "--scope", "local", name], True))
+        cmds.append((["claude", "mcp", "add-json", "--scope", "local", name, json.dumps(e)], False))
+    if claude:
+        for cmd, may_fail in cmds:
+            r = subprocess.run([claude] + cmd[1:], capture_output=True, text=True, cwd=str(where))
+            if r.returncode and not may_fail:
+                out.append(f"`{' '.join(cmd)}` failed in {where}: {(r.stderr or r.stdout).strip()[:200]}")
+                break
+        else:
+            out.append(f"added {', '.join(names)} ({'HTTP' if http else 'stdio, from ' + str(venv_python())}) for "
+                       f"{where} in local scope, for Claude Code without the plugin. With the plugin installed too, "
+                       f"its tools appear twice; keep one (`claude mcp remove --scope local {NAME}`).")
+    else:
+        out.append(f"No claude CLI on PATH. Without the plugin, run these in {where}:")
+        out += [f"  {' '.join(c[:-1])} '{c[-1]}'" for c, may_fail in cmds if not may_fail]
+    if http:
+        out.append(f"Keep the HTTP server running (`python bootstrap.py start`; run it again after a reboot).")
+    out.append("In Claude Code, run /mcp to see the server.")
+    return out
+
+
+def connect(client: str, dev: bool, repo: str | None, root: Path = ROOT, http: bool = False) -> list[str]:
     """Wire one client to the server. Returns the lines to show. `root` is where project config goes (tests use a
-    temporary folder)."""
+    temporary folder). `http` (claude only) points Claude Code at the shared HTTP server instead of stdio."""
     out: list[str] = []
     names = {NAME: stdio_entry(False, repo)}
     if dev:
         names[DEV_NAME] = stdio_entry(True, repo)
-    if client in ("claude", "copilot"):
+    if client == "claude":
+        return connect_claude(dev, repo, root, http)
+    if client == "copilot":
         p = port()
-        out.append(f"{client} reads {root / '.mcp.json'}, which points at {base_url(p)}/mcp. Keep the server running "
-                   f"(`python bootstrap.py start`; run it again after a reboot).")
-        if p != DEFAULT_PORT:
-            out.append(f"The port isn't {DEFAULT_PORT}: set PROOFMARK_MCP_PORT={p} in the environment {client} starts in, "
-                       f"or .mcp.json will look on {DEFAULT_PORT}.")
-        if client == "claude":
-            out.append("In Claude Code, approve the project's `proofmark` server when asked, or run /mcp.")
-            if dev:
-                cmd = ["claude", "mcp", "add", "--scope", "local", "--transport", "http", DEV_NAME, f"{base_url(p)}/mcp/dev"]
-                if shutil.which("claude"):
-                    r = subprocess.run(cmd, capture_output=True, text=True, cwd=str(root))
-                    out.append(f"added {DEV_NAME} for this project (local scope)" if r.returncode == 0 else
-                               f"`{' '.join(cmd)}` failed: {(r.stderr or r.stdout).strip()[:200]}")
-                else:
-                    out.append(f"for the dev endpoint, run: {' '.join(cmd)}")
-        else:
-            out.append("In VS Code, open the Chat view's MCP servers list and start `proofmark` if it is stopped.")
-            if dev:
-                merge_json(root / ".vscode" / "mcp.json", "servers",
-                           {DEV_NAME: {"type": "http", "url": f"{base_url(p)}/mcp/dev"}})
-                out.append(f"wrote {root / '.vscode' / 'mcp.json'} with {DEV_NAME}")
+        servers = {NAME: {"type": "http", "url": f"{base_url(p)}/mcp"}}
+        if dev:
+            servers[DEV_NAME] = {"type": "http", "url": f"{base_url(p)}/mcp/dev"}
+        merge_json(root / ".vscode" / "mcp.json", "servers", servers)
+        out.append(f"copilot: over HTTP, the one shared server. Wrote {root / '.vscode' / 'mcp.json'} with "
+                   f"{', '.join(servers)} at {base_url(p)}. Keep the server running (`python bootstrap.py start`; run "
+                   f"it again after a reboot).")
+        out.append("In VS Code, open the Chat view's MCP servers list and start `proofmark` if it is stopped.")
     elif client in STDIO_CLIENTS:
         rel = STDIO_CONFIG[client]
         where = [root] + ([Path(repo)] if is_checkout(repo) and Path(repo).resolve() != Path(root).resolve() else [])
@@ -662,8 +749,23 @@ def cmd_connect(a) -> None:
     need_install()
     repo = resolve_repo(a.repo)
     for client in a.clients:
-        for line in connect(client, a.dev, repo):
+        for line in connect(client, a.dev, repo, http=a.http):
             say(f"  {line}")
+
+
+def cmd_trust(a) -> None:
+    """The user's approval of the checkout's .proofmark.toml commands: proofmark_config.py trust, with this terminal
+    as its stdin so it can ask. Exits with its code (2: no terminal and no --yes)."""
+    repo = resolve_repo(a.repo)
+    if not repo:
+        fail("no project checkout: pass --repo PATH")
+    cmd = [sys.executable, str(CONFIG_SCRIPT), "trust", "--repo", repo] + (["--yes"] if a.yes else [])
+    try:
+        code = subprocess.run(cmd).returncode
+    except OSError as e:
+        fail(f"couldn't run {CONFIG_SCRIPT}: {e}")
+    if code:
+        sys.exit(code)
 
 
 def cmd_skills(a) -> None:
@@ -684,12 +786,13 @@ def cmd_skills(a) -> None:
     say(f"  {WORKTREE_NOTE}")
 
 
-def setup_clients(clients: list[str], dev: bool, repo: str | None, root: Path = ROOT) -> tuple[list[str], bool]:
+def setup_clients(clients: list[str], dev: bool, repo: str | None, root: Path = ROOT,
+                  http: bool = False) -> tuple[list[str], bool]:
     """Setup's steps 5 and 6: connect each client, then the portable skills when an agent other than Claude Code may
     use them. Returns the lines to show and whether the skills are in the checkout."""
     out = [f"5. Connecting {', '.join(clients)}"]
     for c in clients:
-        out += [f"  {line}" for line in connect(c, dev, repo, root)]
+        out += [f"  {line}" for line in connect(c, dev, repo, root, http)]
     if not any(c != "claude" for c in clients):
         return out, False
     if not repo:
@@ -716,6 +819,8 @@ def init_next_steps(repo: str) -> list[str]:
             "  Turn on the optional parts it uses (long_check, ui, app_test, ...) by setting the key each names. The "
             "changelog is on by default: set [changelog] file = \"\" if the project keeps none.",
             f"  Check it: python {CONFIG_SCRIPT} check --repo {repo}",
+            f"  Trust it yourself (not an agent): python {Path(__file__).name} trust --repo {repo}. It shows each "
+            "command and setting the file sets and asks before trusting it.",
             f"  Then commit {CONFIG_NAME}, so every worktree and every agent gets the same settings."]
 
 
@@ -757,12 +862,12 @@ def cmd_setup(a) -> None:
     skills = False
     repo = resolve_repo(a.repo)
     if clients:
-        lines, skills = setup_clients(clients, a.dev, repo)
+        lines, skills = setup_clients(clients, a.dev, repo, http=a.http)
         for line in lines:
             say(line)
     else:
-        say("5. No --client given. Claude Code and Copilot already read .mcp.json; for others run "
-            "`python bootstrap.py connect antigravity|codex|gemini|cursor`.")
+        say("5. No --client given. The Claude Code plugin starts its own server over stdio (with uv); for others run "
+            "`python bootstrap.py connect claude|copilot|antigravity|codex|gemini|cursor`.")
     say("")
     say(done_line(port(a), skills, project_name(repo)))
     line = no_config_line(repo)
@@ -794,21 +899,28 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("clients", nargs="+", choices=CLIENTS)
         return p
 
-    common(sub.add_parser("setup", help="check, install, start, verify, connect"), "option")
+    http_help = ("claude: point Claude Code at the one shared HTTP server instead of starting one over stdio "
+                 "(the other clients ignore it: copilot is always HTTP, the rest always stdio)")
+    common(sub.add_parser("setup", help="check, install, start, verify, connect"), "option").add_argument(
+        "--http", action="store_true", help=http_help)
     common(sub.add_parser("check"))
     common(sub.add_parser("install"))
     common(sub.add_parser("start"))
     common(sub.add_parser("stop"))
     common(sub.add_parser("status"))
     common(sub.add_parser("verify"))
-    common(sub.add_parser("connect"), "positional")
+    common(sub.add_parser("connect"), "positional").add_argument("--http", action="store_true", help=http_help)
+    tr = sub.add_parser("trust", help="show the commands your project's .proofmark.toml sets, then trust it "
+                                      "(you run this, not an agent)")
+    tr.add_argument("--repo", help="your project checkout")
+    tr.add_argument("--yes", action="store_true", help="trust without asking (needed when stdin isn't a terminal)")
     sk = common(sub.add_parser("skills", help="install the portable skills into your project checkout"))
     sk.add_argument("--all-worktrees", action="store_true",
                     help="install into every worktree of the checkout (`git worktree list`)")
     common(sub.add_parser("init", help="write a commented .proofmark.toml into your project checkout"))
     a = ap.parse_args(argv)
     {"setup": cmd_setup, "install": cmd_install, "start": cmd_start, "stop": cmd_stop, "status": cmd_status,
-     "connect": cmd_connect, "skills": cmd_skills, "init": cmd_init}.get(a.cmd, lambda _a: None)(a)
+     "connect": cmd_connect, "skills": cmd_skills, "init": cmd_init, "trust": cmd_trust}.get(a.cmd, lambda _a: None)(a)
     if a.cmd == "check" and not cmd_check(a):
         sys.exit(1)
     if a.cmd == "verify" and not cmd_verify(a):

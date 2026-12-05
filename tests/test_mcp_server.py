@@ -26,7 +26,8 @@ from proofmark_mcp.server import (DEFAULT_PORT, DEV_PATH, MAIN_INSTRUCTIONS, MAI
                                 build_dev_server, build_main_server, transcripts_globs)
 
 DEV_ONLY = {"fixture_repo", "run_script", "plugin_check", "metrics_log", "server_info"}
-WORKFLOW = {"project_config", "review_package", "check_weakened", "select_tests", "revert_proof", "self_check",
+WORKFLOW = {"project_config", "review_package", "check_weakened", "select_tests", "revert_proof", "test_first",
+            "check_coverage", "self_check",
             "verify_report", "metrics_round", "metrics_escaped", "metrics_report", "metrics_next",
             "delegate_start", "delegate_status", "delegate_cancel", "models", "github_issues"}
 
@@ -44,8 +45,29 @@ NEEDS: nothing
 """
 
 
-def configured(test: unittest.TestCase, scenario: str, toml: str | None) -> dict:
-    """A fresh fixture repository whose .proofmark.toml is replaced by `toml` (None: removed), deleted after the test."""
+_TRUST_DIR = None
+_OLD_TRUST_FILE = None
+
+
+def setUpModule():
+    """Every test here uses its own trust store, never the user's."""
+    global _TRUST_DIR, _OLD_TRUST_FILE
+    _TRUST_DIR = tempfile.mkdtemp(prefix="proofmark-trust-")
+    _OLD_TRUST_FILE = os.environ.get(rc.TRUST_FILE_ENV)
+    os.environ[rc.TRUST_FILE_ENV] = os.path.join(_TRUST_DIR, "trusted.json")
+
+
+def tearDownModule():
+    if _OLD_TRUST_FILE is None:
+        os.environ.pop(rc.TRUST_FILE_ENV, None)
+    else:
+        os.environ[rc.TRUST_FILE_ENV] = _OLD_TRUST_FILE
+    shutil.rmtree(_TRUST_DIR, ignore_errors=True)
+
+
+def configured(test: unittest.TestCase, scenario: str, toml: str | None, trusted: bool = True) -> dict:
+    """A fresh fixture repository whose .proofmark.toml is replaced by `toml` (None: removed), deleted after the test.
+    The file is trusted unless `trusted` is False."""
     f = t.fixture_repo(scenario)
     test.addCleanup(shutil.rmtree, f["path"], True)
     p = Path(f["path"]) / ".proofmark.toml"
@@ -53,6 +75,8 @@ def configured(test: unittest.TestCase, scenario: str, toml: str | None) -> dict
         p.unlink()
     else:
         p.write_text(toml, encoding="utf-8", newline="\n")
+        if trusted:
+            rc.trust(f["path"])
     return f
 
 
@@ -68,6 +92,7 @@ class Fixtures(unittest.TestCase):
     def setUpClass(cls):
         for scenario in ("fix", "weakened", "unproved", "clean"):
             cls.fx[scenario] = t.fixture_repo(scenario)
+            rc.trust(cls.fx[scenario]["path"])
         cls.logdir = tempfile.mkdtemp(prefix="metrics-log-")
         os.environ["PROOFMARK_METRICS_LOG"] = os.path.join(cls.logdir, "log.jsonl")
 
@@ -431,6 +456,7 @@ class ToolTests(Fixtures):
             "check_weakened": lambda base, head: t.check_weakened(base, head, repo=f["path"]),
             "select_tests": lambda base, head: t.select_tests(base, head, repo=f["path"]),
             "revert_proof": lambda base, head: t.revert_proof(base, head, "true", repo=f["path"]),
+            "test_first": lambda base, head: t.test_first(base, head, "true", repo=f["path"]),
             "self_check": lambda base, head: t.self_check(base, head, repo=f["path"]),
             "verify_report": lambda base, head: t.verify_report(base, GOOD_REPORT.format(head=head), repo=f["path"]),
         }
@@ -472,6 +498,69 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(any("tests.run_on" in p for p in r["config_problems"]), r)
         self.assertEqual(r["tests"], ["tests/test_app.py"])  # the bad key is reported; the rest still works
 
+    def test_an_untrusted_file_withholds_its_commands(self):
+        toml = ('[tests]\nrun_one = "python {files}"\n[long_check]\ncommand = "long-check"\n'
+                "paths = '^src/'\n")
+        f = configured(self, "fix", toml, trusted=False)
+        args = {"base": f["base"], "head": f["head"], "repo": f["path"]}
+        s = t.project_config(f["path"])
+        self.assertFalse(s["trusted"])
+        self.assertEqual(s["untrusted_commands"], {"tests.run_one": "python {files}",
+                                                   "long_check.command": "long-check"})
+        self.assertIn(" trust --repo ", s["trust_command"])
+        r = t.select_tests(**args)
+        self.assertEqual(r["tests"], ["tests/test_app.py"])  # still listed
+        self.assertFalse(r["trusted"])
+        self.assertIsNone(r["command"])
+        self.assertEqual(r["commands"], [])
+        self.assertIn(s["trust_command"], r["trust"])
+        self.assertNotIn("long-check", json.dumps(r))  # long_check.command isn't handed out either
+        # Trusting the file gives the commands; editing it takes them away again.
+        rc.trust(f["path"])
+        s = t.project_config(f["path"])
+        self.assertTrue(s["trusted"])
+        self.assertNotIn("untrusted_commands", s)
+        r = t.select_tests(**args)
+        self.assertEqual(r["command"], "python tests/test_app.py")
+        self.assertNotIn("trust", r)
+        p = Path(f["path"]) / ".proofmark.toml"
+        p.write_text(toml.replace("long-check", "long-check --all"), encoding="utf-8", newline="\n")
+        os.utime(p, ns=(time.time_ns() + 10**9,) * 2)
+        self.assertIsNone(t.select_tests(**args)["command"])
+        self.assertFalse(t.project_config(f["path"])["trusted"])
+        # With no file at all there is nothing to trust: the defaults are proofmark's own.
+        none = configured(self, "fix", None)
+        self.assertTrue(t.project_config(none["path"])["trusted"])
+        self.assertEqual(t.select_tests(none["base"], none["head"], repo=none["path"])["command"],
+                         "python -m pytest tests/test_app.py")
+
+    def test_review_package_out_is_kept_to_review_files_in_temp(self):
+        f = configured(self, "fix", "")
+        args = {"base": f["base"], "head": f["head"], "repo": f["path"]}
+        inside_repo = Path(f["path"]) / "review-x.md"
+        tmpdir = Path(tempfile.mkdtemp(prefix="review-out-"))
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        other = tmpdir / "notes.md"
+        other.write_text("keep me\n", encoding="utf-8")
+        for bad, why in ((str(inside_repo), "outside the repository"),
+                         (str(tmpdir / "review-x.txt"), ".md file"),
+                         (str(other), "isn't an earlier review file"),
+                         (str(tmpdir), ".md file"),
+                         (str(tmpdir / ".." / ".." / "escape-review.md"), "under the system temp folder")):
+            with self.subTest(out=bad):
+                with self.assertRaises(t.ToolError) as e:
+                    t.review_package(out=bad, **args)
+                self.assertIn(why, str(e.exception))
+        self.assertEqual(other.read_text(encoding="utf-8"), "keep me\n")
+        self.assertFalse(inside_repo.exists())
+        with self.assertRaises(t.ToolError):
+            t.run_script("review-package", [f["base"], f["head"], str(other)], f["path"])
+        # A new review file in temp, and then the same one again, are fine.
+        ok = tmpdir / "review-mine.md"
+        for _ in range(2):
+            r = t.review_package(out=str(ok), **args)
+            self.assertTrue(ok.is_file(), r)
+
     def test_path_lists_read_as_git_reads_them(self):
         self.assertTrue(t._in_paths("app/x.py", ["app"]))
         self.assertTrue(t._in_paths("app/x.py", ["app/"]))
@@ -510,7 +599,9 @@ class ConfigTests(unittest.TestCase):
         f = configured(self, "fix", None)
         s = t.project_config(f["path"])
         self.assertIsNone(s["source"])
-        self.assertEqual(s["notes"], [rc.NO_FILE_NOTE])
+        self.assertEqual(s["notes"][0], rc.NO_FILE_NOTE)
+        # The files the default settings name, which this checkout lacks, are noted too (as `check` notes them).
+        self.assertTrue(any(n.startswith("rules.file CONTRIBUTING.md not found") for n in s["notes"]), s["notes"])
         args = {k: f[k] for k in ("base", "head")}
         for name, r in (("select_tests", t.select_tests(**args, repo=f["path"])),
                         ("self_check", t.self_check(**args, repo=f["path"])),
@@ -604,6 +695,8 @@ parallel = 2
         p = Path(b["path"]) / ".proofmark.toml"
         p.write_text('[tests]\nrun_one = "gamma {files}"\n', encoding="utf-8")
         os.utime(p, ns=(time.time_ns() + 10**9,) * 2)
+        self.assertIsNone(t.select_tests(b["base"], b["head"], repo=b["path"])["command"])  # the edit isn't trusted
+        rc.trust(b["path"])
         self.assertEqual(t.select_tests(b["base"], b["head"], repo=b["path"])["command"], "gamma tests/test_app.py")
 
     def test_server_text_is_generic(self):
@@ -704,11 +797,16 @@ class RefGuard(unittest.TestCase):
                  "_removed_lines", "run_script", "run", "call", "check_call", "Popen", "check_output"}
     # delegate_start's branch is a new branch name: _check_branch refuses "-..." and anything check-ref-format won't.
     CHECKED_ELSEWHERE = {("delegate_start", "branch"): "_check_branch"}
+    # Tools that take refs: each must resolve every ref parameter with its guard (revert_proof and test_first then pass
+    # only the resolved sha to git, which the call walk can't see). A tool missing here, or renamed, fails the test.
+    EXPECTED = {"review_package", "check_weakened", "select_tests", "revert_proof", "test_first", "self_check",
+                "delegate_start"}
 
     def test_refs_are_resolved_before_git_sees_them(self):
         import proofmark_mcp
         src = Path(proofmark_mcp.__file__).parent
         seen = 0
+        resolved = set()
         for py in sorted(src.glob("*.py")):
             tree = ast.parse(py.read_text(encoding="utf-8"))
             funcs = (ast.FunctionDef, ast.AsyncFunctionDef)  # nested ones too: server.py defines tools inside build_*
@@ -717,6 +815,10 @@ class RefGuard(unittest.TestCase):
                 for param in params:
                     guard = self.CHECKED_ELSEWHERE.get((fn.name, param), "_commit")
                     guarded = self._guard_lines(fn, param, guard)
+                    if fn.name in self.EXPECTED:
+                        with self.subTest(file=py.name, function=fn.name, param=param):
+                            self.assertTrue(guarded, f"{py.name}: {fn.name} never passes {param} to {guard}()")
+                        resolved.add(fn.name)
                     for call in ast.walk(fn):
                         if not (isinstance(call, ast.Call) and self._name(call.func) in self.GIT_CALLS):
                             continue
@@ -728,6 +830,7 @@ class RefGuard(unittest.TestCase):
                             self.assertTrue(guarded and min(guarded) < call.lineno,
                                             f"{py.name}:{call.lineno} passes {param} to git before {guard}() checks it")
         self.assertGreater(seen, 3)  # the walk found the calls it is meant to check
+        self.assertEqual(self.EXPECTED, resolved, "a tool that takes a ref wasn't found by the walk")
 
     @staticmethod
     def _name(func):
@@ -783,6 +886,9 @@ class ServerTests(Fixtures):
             self.assertTrue(tools["delegate_status"].annotations.read_only_hint)
             self.assertTrue(tools["delegate_cancel"].annotations.destructive_hint)
             self.assertIn("base", tools["revert_proof"].input_schema["required"])
+            self.assertEqual(set(tools["test_first"].input_schema["required"]), {"base", "head", "test_command"})
+            self.assertFalse(tools["check_coverage"].annotations.read_only_hint)
+            self.assertNotIn("required", {k for k, v in tools["check_coverage"].input_schema.items() if v})
             self.assertTrue(all(x.description for x in tools.values()), [n for n, x in tools.items() if not x.description])
         run(go())
 

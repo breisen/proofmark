@@ -22,11 +22,33 @@ from proofmark_mcp import delegate as d  # noqa: E402
 from proofmark_mcp import models as m  # noqa: E402
 
 
-def project(path, toml):
-    """A git repository at path whose .proofmark.toml says toml."""
+_TRUST_DIR = None
+_OLD_TRUST_FILE = None
+
+
+def setUpModule():
+    """Every test here uses its own trust store, never the user's."""
+    global _TRUST_DIR, _OLD_TRUST_FILE
+    _TRUST_DIR = tempfile.mkdtemp(prefix="proofmark-trust-")
+    _OLD_TRUST_FILE = os.environ.get(rc.TRUST_FILE_ENV)
+    os.environ[rc.TRUST_FILE_ENV] = os.path.join(_TRUST_DIR, "trusted.json")
+
+
+def tearDownModule():
+    if _OLD_TRUST_FILE is None:
+        os.environ.pop(rc.TRUST_FILE_ENV, None)
+    else:
+        os.environ[rc.TRUST_FILE_ENV] = _OLD_TRUST_FILE
+    shutil.rmtree(_TRUST_DIR, ignore_errors=True)
+
+
+def project(path, toml, trusted=True):
+    """A git repository at path whose .proofmark.toml says toml, trusted by the user unless trusted is false."""
     path.mkdir(parents=True)
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=path, check=True, capture_output=True)
     (path / ".proofmark.toml").write_text(toml, encoding="utf-8", newline="\n")
+    if trusted:
+        rc.trust(path)
     rc.clear_cache()
     return path
 
@@ -413,6 +435,26 @@ class Tool(unittest.TestCase):
             self.assertIsNone(r["roles"][0]["antigravity"])
             self.assertEqual(r["ask_first"], ["fable"])
         self.assertEqual(self.asked(), [])
+
+    def test_an_untrusted_file_turns_antigravity_off(self):
+        """delegate.enabled from a file the user hasn't trusted is ignored: agy isn't asked, and it says how to trust."""
+        # Not the setUp project's text: trust is by content, so that one is trusted already.
+        mine = project(self.tmp / "mine", '[project]\nname = "mine"\n[delegate]\nenabled = true\n', trusted=False)
+        r = m.models(role="second-opinion", repo=str(mine))
+        self.assertFalse(r["antigravity"]["available"])
+        self.assertIn("isn't trusted", r["antigravity"]["reason"])
+        self.assertIn("trust --repo", r["antigravity"]["reason"])
+        self.assertIsNone(r["roles"][0]["antigravity"])
+        self.assertEqual(self.asked(), [])
+        rc.trust(mine)
+        r = m.models(role="second-opinion", repo=str(mine))
+        self.assertTrue(r["antigravity"]["available"])
+        self.assertEqual(self.asked(), ["models", "usage"])
+        (mine / ".proofmark.toml").write_text("[delegate]\nenabled = true\ntimeout_minutes = 5\n", encoding="utf-8")
+        rc.clear_cache()
+        r = m.models(role="second-opinion", repo=str(mine), refresh=True)  # edited: untrusted again
+        self.assertFalse(r["antigravity"]["available"])
+        self.assertEqual(len(self.asked()), 2)
 
     def test_the_project_sets_ask_first_and_the_role_table(self):
         free = project(self.tmp / "free", '[models]\nask_first = []\n[delegate]\nenabled = true\n')

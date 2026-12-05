@@ -12,7 +12,8 @@ only offered: the owner approves it each time. A role's own `ask_first` model th
 the top step of its ladder instead. With $PROOFMARK_CLAUDE_SHORT set, roles marked `short` prefer Antigravity.
 
 The settings come from the project's .proofmark.toml (the call's `repo`, else $PROOFMARK_REPO; defaults without either).
-Antigravity is asked only when the project sets `delegate.enabled`.
+Antigravity is asked only when the project sets `delegate.enabled` and the user has trusted its .proofmark.toml, the
+same two conditions delegate_start needs.
 """
 from __future__ import annotations
 
@@ -300,7 +301,8 @@ def models(role: str | None = None, refresh: bool = False, size: str | None = No
            escalate: int = 0, repo: str | None = None) -> dict[str, Any]:
     """Which model to use for a job in the workflow. For each role in the table (models.json, or the project's
     `models.file`), or only `role`: the Claude Code model and effort to give an agent or workflow stage, and, when the
-    project sets delegate.enabled, the Antigravity model to pass to delegate_start when the role's antigravity_when says
+    project sets delegate.enabled and its .proofmark.toml is trusted, the Antigravity model to pass to delegate_start
+    when the role's antigravity_when says
     to use it, chosen from what `agy models` lists now and skipping any usage group under 20% left. Antigravity is
     checked at most every ten minutes unless refresh is true, and not while a delegated job runs.
     size: "small" (a Small task in §1's table, with no risk line) or "normal". risk: true when review_package lists a
@@ -321,8 +323,12 @@ def models(role: str | None = None, refresh: bool = False, size: str | None = No
     if not isinstance(escalate, int) or isinstance(escalate, bool) or escalate < 0:
         raise ToolError("escalate must be a whole number, 0 or more")
     claude = claude_models()
-    if cfg is not None and cfg.get("delegate.enabled"):
+    if cfg is not None and cfg.get("delegate.enabled") and cfg.trusted:
         ag = query_antigravity(refresh)
+    elif cfg is not None and cfg.get("delegate.enabled"):
+        ag = {"available": False, "models": [], "usage": [], "cached": False,
+              "reason": "the project sets delegate.enabled, but its .proofmark.toml isn't trusted, so nothing is "
+                        f"delegated to Antigravity until the user runs `{cfg.trust_command}`"}
     else:
         ag = {"available": False, "models": [], "usage": [], "cached": False,
               "reason": "the project doesn't set delegate.enabled, so nothing is delegated to Antigravity"}

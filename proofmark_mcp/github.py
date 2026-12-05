@@ -17,6 +17,7 @@ from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from . import config as rc
 from .tools import _cfg, _commit, _noted, git, resolve_repo
 
 # An issue reference: a full issue URL, owner/name#N, or #N; not part of a word, an HTML entity (&#7;) or a path.
@@ -118,6 +119,9 @@ def github_issues(pr: int | None = None, branch: str | None = None, base: str | 
     cfg = _cfg(r)
     use_ms = bool(cfg.get("github.milestones")) or milestone is not None
     slug = cfg.get("project.github_repo") or gh_json(r, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
+    if not isinstance(slug, str) or not rc.GITHUB_SLUG.match(slug):
+        # It goes into URLs and into the commands this tool suggests, so only owner/name passes.
+        raise ToolError(f"the GitHub repository {slug!r} isn't owner/name; fix project.github_repo")
     out: dict[str, Any] = {"repo": slug}
     if not use_ms:
         out["milestones"] = "off: the project doesn't set github.milestones, and no milestone was given"
@@ -187,16 +191,17 @@ def github_issues(pr: int | None = None, branch: str | None = None, base: str | 
     cmds: list[str] = []
     q = shlex.quote
     if use_ms and pr is not None and not pr_ms and ms:
-        cmds.append(f"gh pr edit {pr} --repo {slug} --milestone {q(ms)}")
+        cmds.append(f"gh pr edit {pr} --repo {q(slug)} --milestone {q(ms)}")
     for i in out["not_on_milestone"]:
-        cmds.append(f"gh issue edit {i['number']} --repo {slug} --milestone {q(ms)}")
+        cmds.append(f"gh issue edit {i['number']} --repo {q(slug)} --milestone {q(ms)}")
     if merged:
         still = [known[n] for n in sorted(will) if known[n]["state"] == "open"]
         out["still_open"] = still
         for i in still:
-            cmds.append(f"gh issue close {i['number']} --repo {slug} --comment {q(f'Done in #{pr}.')}")
+            cmds.append(f"gh issue close {i['number']} --repo {q(slug)} --comment {q(f'Done in #{pr}.')}")
         if ms_info and not out["will_not_close"] and ms_info.get("state") == "open":
-            out["close_milestone"] = f"gh api -X PATCH repos/{slug}/milestones/{ms_info['number']} -f state=closed"
+            ms_api = f"repos/{slug}/milestones/{ms_info['number']}"
+            out["close_milestone"] = f"gh api -X PATCH {q(ms_api)} -f state=closed"
         out["next"] = "Merged. still_open lists issues it named that GitHub didn't close: check each was really done, " \
                       "then close it."
         if ms:

@@ -1,23 +1,47 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]  # 77: PEP 639 license expressions
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "proofmark-mcp"
-version = "0.2.0"
-description = "The proofmark workflow's deterministic steps as an MCP server (streamable HTTP, /mcp and /mcp/dev), for any project with a .proofmark.toml."
+version = "0.3.0"
+description = "A workflow for coding agents where every change proves itself before it lands: tests that bite, no quiet weakening, review rounds that converge, and the routine steps as deterministic MCP tools."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "breisen" }]
 requires-python = ">=3.11"
+keywords = ["mcp", "coding-agents", "workflow", "testing", "revert-proof", "test-first", "code-review", "claude-code"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Software Development :: Testing",
+]
+# Every package the code imports directly, each with an upper bound.
 dependencies = [
   "mcp>=2.3,<3",
-  "uvicorn>=0.30",
+  "starlette>=0.40,<2",
+  "uvicorn>=0.31.1,<1",
 ]
 
 [project.urls]
 Homepage = "https://github.com/breisen/proofmark"
 Repository = "https://github.com/breisen/proofmark"
+Issues = "https://github.com/breisen/proofmark/issues"
 
 [project.scripts]
 proofmark-mcp = "proofmark_mcp.server:main"
 
 [tool.setuptools]
+# The server reads skills/, templates/ and the manifests from the folder above the package (tools.PLUGIN_ROOT), so it
+# runs from a checkout or an editable install (`pip install -e`, `uv run --project`), not from a built wheel.
 packages = ["proofmark_mcp"]

@@ -188,6 +188,21 @@ class Tool(unittest.TestCase):
         subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "main"], cwd=self.repo, check=True)
         self.assertEqual(g.github_issues(branch="work", repo=self.repo)["base"], "origin/main")
 
+    def test_a_repository_that_isnt_owner_name_never_reaches_a_command(self):
+        hostile = "owner/app/milestones?a=$(id)#"
+        # From the config: a problem, and the key keeps its default (here gh says owner/app).
+        self.toml.write_text(f'[github]\nmilestones = true\n[project]\ngithub_repo = "{hostile}"\n', encoding="utf-8")
+        r = g.github_issues(branch="work", base="main", milestone="Price labels", repo=self.repo)
+        self.assertEqual(r["repo"], "owner/app")
+        self.assertTrue(any("project.github_repo should be owner/name" in p for p in r["config_problems"]), r)
+        self.assertFalse(any("$(" in c for c in r["commands"]))
+        # From gh itself: refused.
+        self.toml.write_text("[github]\nmilestones = true\n", encoding="utf-8")
+        with mock.patch.object(g, "gh_json", return_value={"nameWithOwner": hostile}):
+            with self.assertRaises(ToolError) as e:
+                g.github_issues(branch="work", base="main", milestone="Price labels", repo=self.repo)
+        self.assertIn("isn't owner/name", str(e.exception))
+
     def test_it_only_reads(self):
         g.github_issues(pr=6, repo=self.repo)
         for line in self.calls.read_text(encoding="utf-8").splitlines():

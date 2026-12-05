@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "proofmark": {
-      "type": "http",
-      "url": "http://127.0.0.1:${PROOFMARK_MCP_PORT:-8766}/mcp"
+      "command": "uv",
+      "args": ["run", "--project", "${CLAUDE_PLUGIN_ROOT}", "proofmark-mcp", "--stdio", "main"]
     }
   }
 }

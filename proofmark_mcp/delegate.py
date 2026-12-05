@@ -1,8 +1,15 @@
 """Hand a lean brief to the Antigravity CLI (`agy`, Gemini) working in its own git worktree, and check what comes back.
 
 Delegation is optional and off by default: a project turns it on with `[delegate] enabled = true` in its .proofmark.toml,
-read from the job's repository on each call. The tools stay registered either way (one server serves many projects);
-delegate_start refuses for a project that hasn't turned it on.
+read from the job's repository on each call, and the user must have trusted that file (`proofmark_config.py trust`),
+since a repository's author could otherwise start an agent on anyone's machine who opens it. The tools stay
+registered either way (one server serves many projects); delegate_start refuses for a project that hasn't turned it
+on or whose file isn't trusted.
+
+agy gets --dangerously-skip-permissions only when the user sets PROOFMARK_AGY_SKIP_PERMISSIONS=1 on their machine
+(never a repository key). Otherwise agy keeps its own permission prompts; headless, with nobody to answer, it may
+stall on one until the job's timeout, and delegate_start and delegate_status say so. read_paths must resolve inside
+the repository, one of its worktrees, the jobs folder or the system temp folder.
 
 A delegated task can run for an hour, longer than a tool call should block, so it is start and poll: delegate_start
 launches a detached runner (delegate_runner.py) that outlives this server, delegate_status reads the job's files, and
@@ -32,6 +39,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Iterator
@@ -52,6 +60,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MCP_CONFIG = ".agents/mcp_config.json"
 AGENTS_IGNORE = ".agents/.gitignore"
 MAX_RESPONSE = 8000
+SKIP_PERMISSIONS_ENV = "PROOFMARK_AGY_SKIP_PERMISSIONS"
 MAX_PROMPT = 30000  # Windows caps a command line at 32767 characters, and the prompt goes on it
 LIST_LIMIT = 10
 # Where the report starts in agy's reply: the last line opening with REPORT or STATUS:.
@@ -73,6 +82,56 @@ def worktrees_root(repo: Path) -> Path:
 def worktree_dir(repo: Path, branch: str) -> Path:
     """The branch's worktree folder. '/' becomes '~', which a branch name can't hold, so two branches never share one."""
     return worktrees_root(repo) / branch.replace("/", "~")
+
+
+def skip_permissions() -> bool:
+    """Whether the user lets agy act without asking: $PROOFMARK_AGY_SKIP_PERMISSIONS is exactly 1."""
+    return os.environ.get(SKIP_PERMISSIONS_ENV, "").strip() == "1"
+
+
+PROMPTS_NOTE = (f"agy keeps its own permission prompts ({SKIP_PERMISSIONS_ENV} isn't 1): headless, with nobody to "
+                "answer, it may stall on its first prompt until the timeout, or be refused the action. To let it act "
+                f"without asking, the user sets {SKIP_PERMISSIONS_ENV}=1 where this server runs")
+
+
+def _norm(p: Path | str) -> str:
+    return os.path.normcase(os.path.realpath(p))
+
+
+def _inside(p: str, root: str) -> bool:
+    try:
+        return os.path.commonpath([p, root]) == root
+    except ValueError:  # another drive
+        return False
+
+
+def read_roots(repo: Path) -> list[str]:
+    """Where read_paths may point: the repository, its worktrees, the jobs folder and the system temp folder."""
+    roots = [repo, jobs_dir(), Path(tempfile.gettempdir())]
+    r = subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    if r.returncode == 0:
+        roots += [Path(line[len("worktree "):]) for line in r.stdout.splitlines() if line.startswith("worktree ")]
+    return list(dict.fromkeys(_norm(x) for x in roots))
+
+
+def check_read_paths(repo: Path, read_paths: list[str] | None) -> list[str]:
+    """The folders to add to agy's workspace: each read path's own folder (a file's parent), resolved through any
+    links. Refuses a path that doesn't exist or resolves outside read_roots."""
+    roots = read_roots(repo) if read_paths else []
+    dirs = []
+    for rp in read_paths or []:
+        p = Path(os.path.expanduser(rp))
+        if not p.exists():
+            raise ToolError(f"read_paths: {rp} doesn't exist")
+        real = _norm(p)
+        if not any(_inside(real, root) for root in roots):
+            raise ToolError(f"read_paths: {rp} is outside the repository, its worktrees, the jobs folder "
+                            f"({jobs_dir()}) and the temp folder ({tempfile.gettempdir()}); put what agy should read "
+                            "in one of them, such as a review package in the temp folder")
+        rp_path = Path(os.path.realpath(p))
+        dirs.append(str(rp_path if rp_path.is_dir() else rp_path.parent))
+    return dirs
 
 
 def find_agy() -> list[str]:
@@ -415,7 +474,7 @@ def _prepare_worktree(wt: Path) -> list[str]:
     path = wt / MCP_CONFIG
     data = read_json(path) or {}
     servers = data.setdefault("mcpServers", {})
-    servers["proofmark"] = {"command": sys.executable, "args": ["-m", "proofmark_mcp", "--stdio", "main"],
+    servers["proofmark"] = {"command": sys.executable, "args": ["-P", "-m", "proofmark_mcp", "--stdio", "main"],
                                     "cwd": str(PLUGIN_ROOT), "env": {"PROOFMARK_REPO": str(wt)}}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -470,13 +529,16 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
     """Start agy (Antigravity CLI) on a brief in a new git worktree on a new branch from base, and return at once;
     poll delegate_status for the result. kind "change" (a lean brief: agy commits its work and ends with a REPORT) or
     "review" (a review-round prompt: base is the commit under review, agy changes nothing and ends with its findings;
-    use it for the second-opinion role). The worktree gets the proofmark skills and MCP tools. agy runs
-    headless with --dangerously-skip-permissions, so it acts without asking. One job at a time per machine: refuses
+    use it for the second-opinion role). The worktree gets the proofmark skills and MCP tools. agy runs headless;
+    it gets --dangerously-skip-permissions (acts without asking) only when the user has set
+    PROOFMARK_AGY_SKIP_PERMISSIONS=1, otherwise it keeps its prompts and may stall on one (the result's `permissions`
+    says which). One job at a time per machine: refuses
     while another runs. branch must be a new short branch name that no tag or other ref uses. model is an agy model
     id (the models tool picks one for a role); effort is low, medium, high, xhigh or max. read_paths are files or
-    folders outside the worktree agy may read, such as a review package (their folders are added to its workspace).
+    folders outside the worktree agy may read, such as a review package (their folders are added to its workspace);
+    each must be inside the repository, one of its worktrees, the jobs folder or the system temp folder.
     The job is killed after timeout_minutes (default: the project's delegate.timeout_minutes). Refuses unless the
-    project's .proofmark.toml sets delegate.enabled."""
+    project's .proofmark.toml sets delegate.enabled and the user has trusted that file."""
     if not brief.strip():
         raise ToolError("brief is empty")
     if kind not in KINDS:
@@ -485,18 +547,17 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
         raise ToolError(f"effort must be one of {', '.join(EFFORTS)}")
     if model is not None and not re.fullmatch(r"[\w.:/-]+", model):
         raise ToolError(f"not a model id: {model!r}")
-    extra_dirs = []
-    for rp in read_paths or []:
-        p = Path(os.path.expanduser(rp))
-        if not p.exists():
-            raise ToolError(f"read_paths: {rp} doesn't exist")
-        extra_dirs.append(str((p if p.is_dir() else p.parent).resolve()))
     r = resolve_repo(repo)
     cfg = rc.load(r)
     if not cfg.get("delegate.enabled"):
         raise ToolError(f"delegation is off for {cfg.get('project.name')}: its .proofmark.toml doesn't set "
                         "`[delegate] enabled = true`. Do the job with a Claude Code agent instead, or ask the owner to "
                         "turn delegation on")
+    if not cfg.trusted:
+        raise ToolError(f"delegation is off for {cfg.get('project.name')} until the user trusts its .proofmark.toml "
+                        f"(it changed, or was never approved): they run `{cfg.trust_command}` themselves after reading "
+                        "it. Don't run that for them. Do the job with a Claude Code agent meanwhile")
+    extra_dirs = check_read_paths(r, read_paths)
     if timeout_minutes is None:
         timeout_minutes = cfg.get("delegate.timeout_minutes")
     if (isinstance(timeout_minutes, bool) or not isinstance(timeout_minutes, (int, float))
@@ -524,8 +585,11 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
             warnings.append(f"{model} wasn't in `agy models` at the last check (the models tool); agy exits at once "
                             "on a model it doesn't know")
     timeout = int(timeout_minutes * 60)
-    argv = agy + ["-p", prompt, "--output-format", "json", "--dangerously-skip-permissions",
-                  "--print-timeout", f"{timeout}s"]
+    skip = skip_permissions()
+    if not skip:
+        warnings.append(PROMPTS_NOTE)
+    argv = agy + ["-p", prompt, "--output-format", "json"] + (["--dangerously-skip-permissions"] if skip else []) + [
+        "--print-timeout", f"{timeout}s"]
     if model:
         argv += ["--model", model]
     if effort:
@@ -548,7 +612,7 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
         write_json(d / "job.json", {
             "job": job, "kind": kind, "repo": str(r), "base": b, "branch": branch, "worktree": str(wt), "model": model,
             "effort": effort, "read_paths": extra_dirs, "timeout_seconds": timeout, "started_at": now(),
-            "started": time.time(),
+            "started": time.time(), "skip_permissions": skip,
             "brief": brief, "argv": argv, "server_pid": os.getpid()})
         runner = _launch_runner(d)
     except BaseException as e:
@@ -564,6 +628,7 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
         raise ToolError(f"couldn't start the job: {type(e).__name__}: {e}") from e
     return {"job": job, "kind": kind, "branch": branch, "worktree": str(wt), "base": b, "pid": runner["pid"], "dir": str(d),
             "timeout_minutes": timeout_minutes, "warnings": warnings,
+            "permissions": "skipped (PROOFMARK_AGY_SKIP_PERMISSIONS=1)" if skip else "agy's own prompts",
             "next": f"poll delegate_status(job={job!r}) every few minutes; delegate_cancel stops it"}
 
 
@@ -755,6 +820,9 @@ def delegate_status(job: str | None = None) -> dict[str, Any]:
         out["stderr"] = _tail_file(d / "stderr.txt")
         if not agy:
             out["stdout"] = _tail_file(d / "stdout.txt")
+    if meta.get("skip_permissions") is False and state in ("timed_out", "failed"):
+        out["permissions_note"] = (f"{PROMPTS_NOTE}. A job that {state.replace('_', ' ')} without a report may have "
+                                   "been waiting on one")
     if state == "done" and isinstance(response, str):  # a failed agy's reply is its error, not a report
         out["verification"] = _verify(meta, response, wt, out["uncommitted"])
     out["remove"] = _remove_cmd(meta)

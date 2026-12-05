@@ -1,6 +1,6 @@
 ---
 name: post-mortem
-description: After finishing a task, record what got in your way (pain points, friction, and what the owner could change to make the work easier) in the suggestion box, a database the owner reviews after a run of work. Also use when the owner asks to check, review or work through the suggestion box. Run it once per completed task, after the work is verified and before your final message.
+description: Proofmark's post-mortem. After finishing a task, record what got in your way (pain points, friction, and what the owner could change to make the work easier) in the suggestion box, a database the owner reviews after a run of work. Use only when the project's own instructions (its AGENTS.md or CLAUDE.md) ask for a post-mortem, or when the user asks for one or asks to check, review or work through the suggestion box. Then run it once per completed task, after the work is verified and before your final message.
 ---
 
 # Post-mortem and the suggestion box
@@ -9,6 +9,9 @@ The owner can't see what slowed you down unless you say so, and a final message 
 once and lost. The suggestion box keeps it. After a run of work, the owner reads the box with you and fixes the
 causes. Your entries are the only input, so make them specific enough to act on months later, by someone who never
 saw the session.
+
+It runs only where it was asked for: the project's AGENTS.md or CLAUDE.md asks for a post-mortem after each task, or
+the owner asks. Without either, skip it and say nothing about it. "The owner" is the person who directs your work.
 
 The script is `scripts/suggestion-box` inside this skill's folder, wherever the skill is installed: in the
 proofmark plugin, or in `.agents/skills/proofmark-post-mortem/` of a checkout. Run it as
@@ -81,7 +84,7 @@ When the owner asks to check, review or go through the suggestion box:
    won't fix, or a duplicate. Don't fix anything before they decide.
 4. Record each decision: `suggestion-box resolve <id> --status fixed|accepted|wontfix|duplicate --note "<what was
    done, with a commit or file>"`; for a duplicate, add `--dup-of <id>` so its sightings move over.
-5. A fix that changes the proofmark plugin follows its README → Changing it. A fixed entry that is seen
-   again reopens on its own, so a fix that didn't hold shows up.
+5. A fix that changes the proofmark plugin follows its CONTRIBUTING.md → Before a pull request (and Releases
+   for the version bump). A fixed entry that is seen again reopens on its own, so a fix that didn't hold shows up.
 
 `suggestion-box export --format md` gives a table to paste into an issue or a status comment.

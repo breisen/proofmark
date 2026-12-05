@@ -1,9 +1,12 @@
 ---
 name: mcp-test
-description: Test an MCP server we develop with three testers in order, each handing its report to the next: mcp-blackbox-tester (the server as a client sees it), mcp-whitebox-tester (the source, and each black-box finding settled), mcp-ux-tester (noise, ease of use and viability for the agent that will use it, and the final verdict). Use when an MCP server or endpoint is new or changed and before it is pushed or registered for other sessions. Not for MCP servers we only consume.
+description: Maintainer-only, for proofmark's own MCP server. Tests it with three testers in order, each handing its report to the next: mcp-blackbox-tester (the server as a client sees it), mcp-whitebox-tester (the source, and each black-box finding settled), mcp-ux-tester (noise, ease of use and viability for the agent that will use it, and the final verdict). Use only when working in the proofmark repository itself, when a tool or endpoint is new or changed, before it is pushed. Not for a project that uses proofmark, and not for MCP servers you only use.
 ---
 
 # Testing an MCP server
+
+For maintainers of proofmark, in the proofmark repository. It ships with the plugin but has no use in a project
+that only uses proofmark.
 
 Three agents, in this order, one at a time. Each returns a report; you paste it, whole, into the next brief. Nobody
 fixes anything until the third report is in: a tester who edits the code is no longer testing it.
@@ -17,6 +20,10 @@ Collect, so each brief is one self-contained page:
 - **Source and tests**: the folders the white-box tester may read, and the test command.
 - **What it serves**: the skill or workflow whose steps the tools do, so the UX tester can walk real tasks.
 - **Fixtures**: throwaway repositories or data the testers may point tools at. Never a real checkout or real records.
+  A new fixture's `.proofmark.toml` is untrusted, so `select_tests` gives it no command. To test the trusted path,
+  start the server with `PROOFMARK_TRUST_FILE` set to a store in the scratchpad and trust the fixture in that store
+  (`proofmark_config.py trust --repo <fixture> --yes` with the same variable set). Never the owner's own store.
+  Test the untrusted path too.
 - **Report folder**: a folder in the session's scratchpad where each report is saved as it arrives.
 
 ## Run

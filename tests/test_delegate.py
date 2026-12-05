@@ -150,6 +150,26 @@ def kill_process_tree(pid):
             pass
 
 
+_TRUST_DIR = None
+_OLD_TRUST_FILE = None
+
+
+def setUpModule():
+    """Every test here uses its own trust store, never the user's."""
+    global _TRUST_DIR, _OLD_TRUST_FILE
+    _TRUST_DIR = tempfile.mkdtemp(prefix="proofmark-trust-")
+    _OLD_TRUST_FILE = os.environ.get(rc.TRUST_FILE_ENV)
+    os.environ[rc.TRUST_FILE_ENV] = os.path.join(_TRUST_DIR, "trusted.json")
+
+
+def tearDownModule():
+    if _OLD_TRUST_FILE is None:
+        os.environ.pop(rc.TRUST_FILE_ENV, None)
+    else:
+        os.environ[rc.TRUST_FILE_ENV] = _OLD_TRUST_FILE
+    shutil.rmtree(_TRUST_DIR, ignore_errors=True)
+
+
 class Delegate(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -162,6 +182,8 @@ class Delegate(unittest.TestCase):
         for args in (["add", ".proofmark.toml"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit",
                                                 "-q", "-m", "turn delegation on"]):
             subprocess.run(["git", *args], cwd=cls.repo, check=True, capture_output=True)
+        rc.trust(cls.repo)  # what the user does once they've read it
+        rc.clear_cache()
 
     @classmethod
     def tearDownClass(cls):
@@ -174,7 +196,8 @@ class Delegate(unittest.TestCase):
         fake.write_text(FAKE_AGY, encoding="utf-8", newline="\n")
         self.argv_file = self.tmp / "argv.json"
         env = {"PROOFMARK_DELEGATE_DIR": str(self.tmp / "jobs"), "PROOFMARK_DELEGATE_WORKTREES": str(self.tmp / "wt"),
-               "PROOFMARK_AGY_CLI": str(fake), "FAKE_AGY_MODE": "ok", "FAKE_AGY_ARGV": str(self.argv_file)}
+               "PROOFMARK_AGY_CLI": str(fake), "FAKE_AGY_MODE": "ok", "FAKE_AGY_ARGV": str(self.argv_file),
+               d.SKIP_PERMISSIONS_ENV: "1"}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(rmtree, self.tmp)  # runs last
@@ -238,7 +261,7 @@ class Delegate(unittest.TestCase):
         cfg = json.loads((wt / ".agents" / "mcp_config.json").read_text(encoding="utf-8"))
         e = cfg["mcpServers"]["proofmark"]
         self.assertEqual(e["env"], {"PROOFMARK_REPO": str(wt)})
-        self.assertEqual(e["args"], ["-m", "proofmark_mcp", "--stdio", "main"])
+        self.assertEqual(e["args"], ["-P", "-m", "proofmark_mcp", "--stdio", "main"])
         self.assertTrue((wt / ".agents" / "skills" / "proofmark" / "SKILL.md").is_file())
 
         s = self.wait(r["job"])
@@ -342,6 +365,36 @@ class Delegate(unittest.TestCase):
         self.assertEqual(argv[argv.index("--add-dir") + 1], str(pkg.parent.resolve()))
         with self.assertRaises(t.ToolError):
             self.start("review/nopkg", brief=self.REVIEW, kind="review", read_paths=[str(self.tmp / "missing.md")])
+
+    def test_read_paths_must_stay_in_the_repo_its_worktrees_the_jobs_folder_or_temp(self):
+        os.environ["FAKE_AGY_MODE"] = "review"
+        outside = ROOT / "README.md"  # this checkout: not the job's repository, and not under temp
+        self.assertFalse(str(outside.resolve()).lower().startswith(str(Path(tempfile.gettempdir()).resolve()).lower()))
+        for bad in (outside, ROOT, Path.home(), self.tmp / ".." / ".." / ".." / ".." / ".." / ".." / ".."):
+            if not bad.exists():
+                continue
+            with self.assertRaises(t.ToolError, msg=str(bad)) as cm:
+                self.start("review/outside", brief=self.REVIEW, kind="review", read_paths=[str(bad)])
+            self.assertIn("outside the repository", str(cm.exception))
+            self.assertEqual(t.git(self.repo, "branch", "--list", "review/outside"), "")
+            self.assertFalse(self.lock().exists())
+        link = self.tmp / "sneaky-link"
+        try:
+            os.symlink(ROOT, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pass  # no symlinks without privilege on Windows
+        else:
+            with self.assertRaises(t.ToolError):  # a link in temp that leads out is judged by where it leads
+                self.start("review/link", brief=self.REVIEW, kind="review", read_paths=[str(link / "README.md")])
+        d.jobs_dir().mkdir(parents=True, exist_ok=True)
+        in_jobs = d.jobs_dir() / "notes.md"
+        in_jobs.write_text("x\n", encoding="utf-8")
+        r = self.start("review/inside", brief=self.REVIEW, kind="review",
+                       read_paths=[str(self.repo / "src"), str(in_jobs)])
+        self.wait(r["job"])
+        argv = json.loads(self.argv_file.read_text(encoding="utf-8"))["argv"]
+        added = [Path(argv[i + 1]) for i, a in enumerate(argv) if a == "--add-dir"]
+        self.assertEqual(added, [(self.repo / "src").resolve(), d.jobs_dir().resolve()])
 
     def test_a_review_brief_without_its_lines_and_a_bad_kind(self):
         os.environ["FAKE_AGY_MODE"] = "review"
@@ -671,6 +724,48 @@ class Delegate(unittest.TestCase):
         with self.assertRaises(t.ToolError) as cm:  # on again: a bad timeout is still refused
             self.start("delegate/off", timeout_minutes=0)
         self.assertIn("timeout_minutes", str(cm.exception))
+
+    def test_untrusted_file_refuses(self):
+        toml = self.repo / ".proofmark.toml"
+        on = toml.read_text(encoding="utf-8")
+        self.addCleanup(rc.clear_cache)
+        self.addCleanup(toml.write_text, on, encoding="utf-8", newline="\n")
+        toml.write_text(on + "\n# edited after it was trusted\n", encoding="utf-8", newline="\n")
+        rc.clear_cache()
+        with self.assertRaises(t.ToolError) as cm:
+            self.start("delegate/untrusted")
+        self.assertIn("until the user trusts its .proofmark.toml", str(cm.exception))
+        self.assertIn("trust --repo", str(cm.exception))
+        self.assertEqual(t.git(self.repo, "branch", "--list", "delegate/untrusted"), "")
+        self.assertFalse(self.lock().exists())
+        self.assertFalse(self.argv_file.exists())  # agy never ran
+        toml.write_text(on, encoding="utf-8", newline="\n")  # the trusted content again: trusted again
+        rc.clear_cache()
+        self.assertTrue(rc.load(self.repo).trusted)
+
+    def test_permissions_are_skipped_only_when_the_user_says_so(self):
+        for value in ("", "0", "true", "yes", " 2"):
+            os.environ[d.SKIP_PERMISSIONS_ENV] = value
+            self.assertFalse(d.skip_permissions(), value)
+        os.environ[d.SKIP_PERMISSIONS_ENV] = "1"
+        self.assertTrue(d.skip_permissions())
+        del os.environ[d.SKIP_PERMISSIONS_ENV]
+        os.environ["FAKE_AGY_MODE"] = "fail"
+        r = self.start("delegate/prompts")
+        self.assertEqual(r["permissions"], "agy's own prompts")
+        self.assertTrue(any(d.SKIP_PERMISSIONS_ENV in w and "stall" in w for w in r["warnings"]), r["warnings"])
+        s = self.wait(r["job"])
+        argv = json.loads(self.argv_file.read_text(encoding="utf-8"))["argv"]
+        self.assertNotIn("--dangerously-skip-permissions", argv)
+        self.assertEqual(s["state"], "failed")
+        self.assertIn("may have been waiting on one", s["permissions_note"])
+        os.environ[d.SKIP_PERMISSIONS_ENV] = "1"
+        os.environ["FAKE_AGY_MODE"] = "ok"
+        r = self.start("delegate/noprompts")
+        self.assertEqual(r["permissions"], "skipped (PROOFMARK_AGY_SKIP_PERMISSIONS=1)")
+        s = self.wait(r["job"])
+        self.assertNotIn("permissions_note", s)
+        self.assertIn("--dangerously-skip-permissions", json.loads(self.argv_file.read_text(encoding="utf-8"))["argv"])
 
     def test_a_brief_without_task_or_report_is_warned_about(self):
         os.environ["FAKE_AGY_MODE"] = "fail"

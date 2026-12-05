@@ -50,7 +50,17 @@ FILENAME = _mod.FILENAME
 NO_FILE_NOTE = _mod.NO_FILE_NOTE
 MAX_TIMEOUT_MINUTES = _mod.MAX_TIMEOUT_MINUTES
 transcript_globs = _mod.transcript_globs
+COMMAND_KEYS = _mod.COMMAND_KEYS
+TRUST_FILE_ENV = _mod.TRUST_FILE_ENV
+file_hash = _mod.file_hash
+is_trusted = _mod.is_trusted
+trust = _mod.trust
+trust_file = _mod.trust_file
+TRUST_SETTING_KEYS = _mod.TRUST_SETTING_KEYS
+GITHUB_SLUG = _mod.GITHUB_SLUG
+values_at = _mod.values_at
 
 __all__ = ["load", "find_root", "clear_cache", "validate", "Config", "DEFAULTS", "SCHEMA", "RECORDS", "CLASS_IDS",
            "DEFAULT_CLASSES", "UI_CLASSES", "FEATURES", "ENV_OVERRIDES", "FILENAME", "NO_FILE_NOTE",
-           "MAX_TIMEOUT_MINUTES", "transcript_globs"]
+           "MAX_TIMEOUT_MINUTES", "transcript_globs", "COMMAND_KEYS", "TRUST_FILE_ENV", "file_hash", "is_trusted",
+           "trust", "trust_file", "TRUST_SETTING_KEYS", "GITHUB_SLUG", "values_at"]

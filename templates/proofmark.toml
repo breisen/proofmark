@@ -12,6 +12,11 @@
 # with grep -E and awk (tests.assert_pattern, tests.skip_patterns, code.broad_catch_pattern, ci.command_pattern) keep
 # to POSIX extended regexes: no (?...), \d, \w or \s, and no \b except in assert_pattern. `check` says when one doesn't.
 #
+# Trust: the commands this file sets (tests.run_one, tests.run_all, long_check.command, long_check.list_parts,
+# coverage.command, app_test.start, app_test.seed, deploy.dev_command, ui.a11y_check, design.token_test) don't run
+# without asking until you trust the file: `proofmark_config.py trust` shows each one and records the file's hash.
+# Any edit makes it untrusted again; every clone and worktree of the same content stays trusted.
+#
 # Path lists (docs.paths, code.paths, tests.dirs) read as git reads a path: an entry without * ? or [ is that file or
 # folder ("app" and "app/" both cover app/x.py); any other entry is a glob.
 
@@ -19,12 +24,13 @@
 #shared_files = []
 
 #[project]
-# Shown in reports, metrics records and suggestion-box entries. Empty: the main worktree's folder name.
+# Shown in reports, metrics records and suggestion-box entries (no / or \ in it). Empty: the main worktree's folder
+# name.
 #name = ""
 # One line of context for reviewers: what the project is and whose data it holds.
 #description = ""
-# owner/name on GitHub. Empty: read from the origin remote's URL when origin is on github.com; any other origin
-# (GitLab, GitHub Enterprise, a local path) leaves it unknown, so GitHub isn't asked.
+# owner/name on GitHub (letters, digits, -, _ and . only). Empty: read from the origin remote's URL when origin is
+# on github.com; any other origin (GitLab, GitHub Enterprise, a local path) leaves it unknown, so GitHub isn't asked.
 #github_repo = ""
 # The branch changes merge into. Empty: origin's HEAD, else main.
 #default_branch = ""
@@ -92,6 +98,19 @@
 #paths = ""
 # How metrics recognises a full run in transcripts. Empty: the command's first two words.
 #run_pattern = ""
+
+#[coverage]
+# A coverage ratchet: check_coverage runs the command, reads the total percentage and fails when it falls below the
+# committed baseline by more than the tolerance; check-weakened flags a diff that lowers or deletes the baseline. Off
+# while command is "", e.g. "python -m pytest --cov=src --cov-report=term" or "npx jest --coverage".
+#command = ""
+# A regex with one group that captures the total percentage in the command's output. The default reads coverage.py's
+# "TOTAL ... 95%" line and Jest/istanbul's "All files |  85.5 | ..." line.
+#pattern = '(?m)^(?:TOTAL\s(?:.*\s)?(?=[\d.]+%\s*$)|All files\s*\|\s*(?=[\d.]+\s*\|))(\d+(?:\.\d+)?)'
+# Where the baseline is kept, relative to the repository root. Commit it.
+#baseline_file = ".proofmark-coverage.json"
+# How far, in percentage points, coverage may fall below the baseline before the check fails.
+#tolerance = 0.1
 
 #[ui]
 # Paths that make up the user interface (a regex). Off while "": no A11Y or DESIGN class, no design review.
@@ -250,5 +269,5 @@
 #dev_url = ""
 
 #[handoff]
-# Where a lead writes its handoff notes. {project} becomes project.name.
+# Where a lead writes its handoff notes: a folder under your home folder. {project} becomes project.name.
 #dir = "~/.proofmark/handoff/{project}"

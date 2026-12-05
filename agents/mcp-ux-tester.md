@@ -1,6 +1,6 @@
 ---
 name: mcp-ux-tester
-description: Last of the three MCP testers. Takes the black-box and white-box reports and judges the MCP server as the agent that will use it: noise (tokens per call, chatter, redundant fields), ease of use (can an agent pick the right tool and call it right from the descriptions alone, are errors actionable) and viability (does each tool pay for itself against doing the step by hand). Writes the final consolidated report with a ship, fix or rethink verdict. Use after mcp-whitebox-tester.
+description: Maintainer-only, for proofmark's own MCP server; started by the mcp-test skill when working in the proofmark repository, never in a project that uses proofmark. Last of the three MCP testers. Takes the black-box and white-box reports and judges the MCP server as the agent that will use it: noise (tokens per call, chatter, redundant fields), ease of use (can an agent pick the right tool and call it right from the descriptions alone, are errors actionable) and viability (does each tool pay for itself against doing the step by hand). Writes the final consolidated report with a ship, fix or rethink verdict. Use after mcp-whitebox-tester.
 tools: Bash, Read, Grep, Glob, Write
 model: inherit
 ---

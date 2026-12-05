@@ -7,12 +7,16 @@ modification time), because one server serves many projects. Without the file th
 result says so under "config". Every function returns a JSON-friendly dict and raises ToolError for a wrong input, so
 the client sees the reason rather than a traceback.
 
-Nothing here writes to the repository: revert_proof works in a temporary worktree, and the metrics tools write only
-the metrics log.
+Nothing here writes to the repository's files, except check_coverage with update=True, which raises the committed
+coverage baseline (coverage.baseline_file) and nothing else; check_coverage runs the project's coverage command in the
+checkout, so whatever that command writes (a .coverage file, a coverage/ folder) is the project's own doing.
+revert_proof and test_first work in temporary worktrees, and the metrics tools write only the metrics log.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
+import math
 import os
 import re
 import shlex
@@ -70,7 +74,7 @@ PROPERTY_TEST = re.compile(r"hypothesis|@given|for .* in .*(cases|samples|inputs
 
 # The lines check-weakened prints above each group of hits.
 HEADERS = re.compile(r"^(Skips or suppressions added|CI commands whose failure is ignored|Broad excepts added|Test files deleted|"
-                     r"CI lines removed|check-weakened: nothing found)")
+                     r"CI lines removed|Coverage ratchet loosened|check-weakened: nothing found)")
 MAX_OUTPUT = 4000
 
 
@@ -225,6 +229,8 @@ def run_script(name: str, args: list[str] | None = None, repo: str | None = None
     cmd = [sys.executable, str(script), *args] if name == "metrics" else [_sh(), str(script), *args]
     if name != "metrics":
         cwd = resolve_repo(repo)
+        if name == "review-package" and len(args) >= 3:
+            _check_review_out(args[2], cwd)  # the same rule as review_package's out
     else:
         cwd = _optional_repo(repo)
         if cwd is None:
@@ -247,7 +253,11 @@ def project_config(repo: str | None = None) -> dict[str, Any]:
     defaults apply) merged over the defaults, the values worked out from git (derived), the PROOFMARK_* environment
     variables that override a key, and the problems found in the file (unknown keys, wrong types; each bad key keeps
     its default). Read it before building, to know the project's firm rules (rules.file, rules.extra), test commands
-    and which optional features are on."""
+    and which optional features are on. `notes` include files a setting names that are missing (rules.file,
+    changelog.file): tell the user. `trusted` says whether the user approved this exact file; when false,
+    `untrusted_commands` lists every command it sets (show them to the user and run one only with their OK),
+    `untrusted_settings` what trusting it approves besides (delegate.enabled, handoff.dir, models.file,
+    coverage.baseline_file), and `trust_command` is what the user runs to trust it."""
     r = resolve_repo(repo)
     return _cfg(r).summary()
 
@@ -287,11 +297,41 @@ def _removed_lines(repo: Path, base: str, head: str) -> dict[str, list[str]]:
     return out
 
 
+REVIEW_FILE = re.compile(r"^review-.*\.md$", re.I)
+
+
+def _under(p: Path, folder: str | Path) -> bool:
+    d = os.path.normcase(os.path.realpath(folder))
+    try:
+        return os.path.commonpath([os.path.normcase(str(p)), d]) == d
+    except ValueError:  # another drive
+        return False
+
+
+def _check_review_out(out: str, repo: Path) -> Path:
+    """Where review_package may write, resolved (a relative `out` is read from the repository, as the script reads
+    it): a .md file under the system temp folder, outside the repository, that doesn't exist yet or is an earlier
+    review file (review-*.md). Anything else would let a caller overwrite any file the server can write."""
+    raw = os.path.join(str(repo), os.path.expanduser(out))
+    p = Path(os.path.realpath(raw))
+    if not _under(p, tempfile.gettempdir()):
+        raise ToolError(f"out must be under the system temp folder ({tempfile.gettempdir()}): {out}")
+    if _under(p, repo):
+        raise ToolError(f"out must be outside the repository: {out}")
+    if p.suffix.lower() != ".md":
+        raise ToolError(f"out must be a .md file: {out}")
+    if os.path.lexists(raw) or p.exists():
+        if not p.is_file() or not REVIEW_FILE.match(p.name):
+            raise ToolError(f"out exists and isn't an earlier review file (review-*.md); not overwriting it: {out}")
+    return p
+
+
 def review_package(base: str, head: str, out: str | None = None, repo: str | None = None) -> dict[str, Any]:
     """Write the review file for base..head (the commits, files and diff with 12 lines of context) and return its path,
     plus the risk lines reviewers scale their depth by: risky paths touched (the project's review.risks), and every
     deleted guard line (review.guard_pattern) with the commits that added it (`git log -S`). Refuses an unknown commit,
-    a head not built on the base, or an empty range."""
+    a head not built on the base, or an empty range. `out` must be a .md file under the system temp folder and outside
+    the repository, new or an earlier review-*.md (default: review-<base>-<head>.md there)."""
     r = resolve_repo(repo)
     b, h = _commit(r, base), _commit(r, head)
     cfg = _cfg(r)
@@ -299,6 +339,7 @@ def review_package(base: str, head: str, out: str | None = None, repo: str | Non
     if not out:
         # The script's own default is $TMPDIR, which under an MSYS shell is a path only that shell can open.
         out = str(Path(tempfile.gettempdir()) / f"review-{b[:7]}-{h[:7]}.md")
+    out = str(_check_review_out(out, r))
     res = run_script("review-package", [base, head, Path(out).as_posix()], str(r))
     if res["exit"]:
         raise ToolError((res["stderr"] or res["stdout"]).strip() or f"review-package exited {res['exit']}")
@@ -332,7 +373,10 @@ def review_package(base: str, head: str, out: str | None = None, repo: str | Non
 def check_weakened(base: str, head: str = "HEAD", repo: str | None = None) -> dict[str, Any]:
     """Run check-weakened on base..head: skips and suppressions added (tests.skip_patterns), `|| true` in CI (ci.paths),
     broad catches in source code (code.broad_catch_pattern in code.paths), deleted test files and more assertions
-    removed than added (tests.assert_pattern) in the tests (tests.dirs, and files tests.files names), removed CI lines.
+    removed than added (tests.assert_pattern) in the tests (tests.dirs, and files tests.files names), removed CI lines,
+    and the coverage ratchet loosened: the baseline (coverage.baseline_file) lowered, made unreadable or deleted when
+    base had one, or base's coverage settings changed (baseline_file moved, tolerance raised, command or pattern
+    changed; each side's settings come from that commit's .proofmark.toml).
     The project's .proofmark.toml is never scanned for skips: its skip patterns are settings. A hit whose line carries
     `weakened: <reason>` is excused; every other hit is a blocking finding until the report gives its reason."""
     r = resolve_repo(repo)
@@ -340,8 +384,15 @@ def check_weakened(base: str, head: str = "HEAD", repo: str | None = None) -> di
     res = run_script("check-weakened", [base, head], str(r))
     if res["exit"] not in (0, 1):
         raise ToolError((res["stderr"] or res["stdout"]).strip() or f"check-weakened exited {res['exit']}")
-    hits = [ln for ln in res["stdout"].splitlines() if ln.strip() and not HEADERS.match(ln)]
-    excused = [h for h in hits if re.search(r"weakened:\s*\S", h)]
+    hits, excused, section = [], [], ""
+    for ln in res["stdout"].splitlines():
+        if HEADERS.match(ln):
+            section = ln
+        elif ln.strip():
+            hits.append(ln)
+            # A coverage hit quotes a setting or a number, never a comment: its reason goes in the report.
+            if re.search(r"weakened:\s*\S", ln) and not section.startswith("Coverage ratchet loosened"):
+                excused.append(ln)
     unexcused = [h for h in hits if h not in excused]
     return _noted({
         "exit": res["exit"], "clean": res["exit"] == 0, "unexcused": unexcused, "excused": excused,
@@ -355,7 +406,9 @@ def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any
     runs itself; tests.map turns a source path into test files (by default src/x.py or x.py gives tests/**/test_x*.py);
     tests.rules name tests for matching paths, and tests.line_rules for matching paths with a matching added line. Only
     files that exist at head are listed. `command` runs them all with tests.run_one. Paths that long_check.paths
-    covers get a `long_check` note instead of counting as unmapped. CI judges the full suite."""
+    covers get a `long_check` note instead of counting as unmapped. CI judges the full suite. When the project's
+    .proofmark.toml is not trusted, the tests are still listed but `command` is None and `commands` empty, and `trust`
+    says why and how the user trusts it."""
     r = resolve_repo(repo)
     _commit(r, base), _commit(r, head)
     cfg = _cfg(r)
@@ -400,13 +453,23 @@ def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any
             unmapped.append(p)
     tests = sorted(reasons)
     run_one = cfg.get("tests.run_one")
+    trusted = cfg.trusted
     out: dict[str, Any] = {
-        "tests": tests, "reasons": reasons, "unmapped": unmapped, "changed": changed,
-        "command": run_one.replace("{files}", " ".join(shlex.quote(t) for t in tests)) if tests else None,
-        "commands": [run_one.replace("{files}", shlex.quote(t)) for t in tests],
+        "tests": tests, "reasons": reasons, "unmapped": unmapped, "changed": changed, "trusted": trusted,
+        "command": run_one.replace("{files}", " ".join(shlex.quote(t) for t in tests)) if tests and trusted else None,
+        "commands": [run_one.replace("{files}", shlex.quote(t)) for t in tests] if trusted else [],
     }
+    if not trusted:
+        out["trust"] = (f"no command: this {rc.FILENAME} is not trusted (new, or changed since it was trusted), so its "
+                        "test command isn't given. Show the user tests.run_one (project_config's untrusted_commands) "
+                        "and run it only with their OK. To trust the file, the user reviews it and runs: "
+                        f"{cfg.trust_command}")
     long_hits = [p for p in changed if long_rx and long_rx.search(p)]
-    if long_hits:
+    if long_hits and not trusted:
+        out["long_check"] = (f"{len(long_hits)} changed path(s) match long_check.paths; long_check.command comes from "
+                             f"an untrusted {rc.FILENAME}, so it runs only with the user's OK (see `trust`).")
+        out["long_check_paths"] = long_hits
+    elif long_hits:
         command, parts = cfg.get("long_check.command"), cfg.get("long_check.list_parts")
         if parts:
             out["long_check"] = (
@@ -453,11 +516,12 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
     try:
         git(r, "worktree", "add", "--detach", str(wt), h)
         in_base = set(git(r, "ls-tree", "-r", "--name-only", b).splitlines())
-        for p in code:
-            if p in in_base:
-                git(wt, "checkout", b, "--", p)
-            else:
-                (wt / p).unlink(missing_ok=True)
+        # Files the fix added go first, while head's tree is still in place: once a base path is checked out, a
+        # symlink it restores could lead an unlink out of the worktree. Each removal is checked to stay inside it.
+        for p in [p for p in code if p not in in_base]:
+            _unlink_inside(wt, p)
+        for p in [p for p in code if p in in_base]:
+            git(wt, "checkout", b, "--", p)
         reverted = run()
         git(wt, "reset", "--hard", h)
         git(wt, "clean", "-fdq")
@@ -490,6 +554,217 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
            f"REVERT PROOF: not shown ({'; '.join(problems)})"
     return _noted({"proved": proved, "line": line, "reverted": reverted, "restored": restored, "reverted_files": code,
                    "test_files_kept": tests, "problems": problems, "caveats": caveats}, cfg)
+
+
+def _inside(path: str | os.PathLike, root: str | os.PathLike) -> bool:
+    """Is `path`, with every symlink resolved, `root` or inside it."""
+    return _under(Path(os.path.realpath(path)), root)
+
+
+def _unlink_inside(wt: Path, rel: str) -> None:
+    """Remove the file at wt/rel, unless a symlink on the way leads outside wt (then nothing is touched)."""
+    target = wt / rel
+    if not _inside(target.parent, wt):
+        raise ToolError(f"{rel}: its folder leads outside the temporary worktree (a symlink?); nothing was removed")
+    if target.is_symlink() or target.is_file():
+        target.unlink()
+
+
+def _run_in(cwd: Path, command: str, timeout: int, keep: int = 1500) -> dict[str, Any]:
+    """Run a shell command in cwd: its exit code (None when it timed out) and the tail of its output."""
+    try:
+        p = subprocess.run([_sh(), "-c", command], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"exit": None, "output": f"didn't finish in {timeout}s"}
+    return {"exit": p.returncode, "output": _tail((p.stdout + p.stderr).strip(), keep)}
+
+
+def test_first(base: str, head: str, test_command: str, repo: str | None = None, timeout: int = 600) -> dict[str, Any]:
+    """Prove a feature's test came first and bites, without touching the working tree. base is the feature's branch
+    point (`git merge-base <default branch> HEAD`) and head its tip, so the range holds the feature's commits only. In
+    base..head (first-parent history, merge commits skipped: a merge of main brings main's files, not the feature's),
+    the first commit that changes a non-test file is the code; the commit before it must change test files only
+    (tests.dirs or tests.files). In a temporary worktree the test command must fail at that tests-only commit (red) and
+    pass at head (green), and the test files it changed must reach head unchanged or only added to (no line removed,
+    not deleted), so the test that went red is the one that goes green. Returns the TEST FIRST line for the report, or
+    `proved` false with `problems` naming what is missing: no tests-only commit before the code, the test passed
+    before the code, the test changed after the code, or it fails at head. test_command is yours to give, as for
+    revert_proof."""
+    r = resolve_repo(repo)
+    b, h = _commit(r, base), _commit(r, head)
+    if not test_command.strip():
+        raise ToolError("test_command is empty")
+    if subprocess.run(["git", "merge-base", "--is-ancestor", b, h], cwd=r, capture_output=True).returncode:
+        raise ToolError(f"{base} is not an ancestor of {head}")
+    cfg = _cfg(r)
+    listed = [ln.split() for ln in git(r, "rev-list", "--reverse", "--first-parent", "--parents",
+                                        f"{b}..{h}").splitlines() if ln.strip()]
+    if not listed:
+        raise ToolError(f"no commits in {base}..{head}")
+    commits = [c[0] for c in listed if len(c) <= 2]  # merges are skipped
+    merges = [c[0] for c in listed if len(c) > 2]
+    if not commits:
+        raise ToolError(f"{base}..{head} holds only merge commits, so there is no code for a test to come before")
+
+    def files(c: str) -> list[str]:
+        return [p for p in git(r, "diff", "--name-only", "--no-renames", f"{c}^1", c).splitlines() if p]
+
+    code_at = next((i for i, c in enumerate(commits) if any(not _is_test(cfg, p) for p in files(c))), None)
+    if code_at is None:
+        raise ToolError(f"no commit in {base}..{head} changes a non-test file, so there is no code for a test to come "
+                        "before")
+    code_c = commits[code_at]
+    short = lambda c: c[:9]  # noqa: E731
+    non_test = [p for p in files(code_c) if not _is_test(cfg, p)]
+    out: dict[str, Any] = {"proved": False, "code_commit": code_c, "code_files": non_test, "tests_commit": None,
+                           "test_files": [], "red": None, "green": None, "problems": []}
+    if merges:
+        out["merges_skipped"] = merges
+    # Every non-merge commit before the code changes test files only (or nothing), so the one before it is
+    # tests-only unless there is none (the code comes straight after base) or it is an empty commit.
+    tests_c = commits[code_at - 1] if code_at > 0 else None
+    tests_files = files(tests_c) if tests_c else []
+    if not tests_files:
+        shown = ", ".join(non_test[:4]) + (" …" if len(non_test) > 4 else "")
+        why = ("it comes straight after base" if not tests_c else f"its parent {short(tests_c)} changes no file")
+        out["problems"].append(f"no tests-only commit before the code ({short(code_c)}, the first commit that changes "
+                               f"a non-test file: {shown}): {why}. Commit the failing test on its own first, then the "
+                               "code")
+        out["line"] = f"TEST FIRST: not shown ({'; '.join(out['problems'])})"
+        return _noted(out, cfg)
+    out["tests_commit"], out["test_files"] = tests_c, tests_files
+
+    tmp = Path(tempfile.mkdtemp(prefix="test-first-"))
+    wt = tmp / "wt"
+    try:
+        git(r, "worktree", "add", "--detach", str(wt), tests_c)
+        red = _run_in(wt, test_command, timeout)
+        git(wt, "reset", "-q", "--hard", h)
+        git(wt, "clean", "-fdq")
+        green = _run_in(wt, test_command, timeout)
+    finally:
+        subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=r, capture_output=True)
+        subprocess.run(["git", "worktree", "prune"], cwd=r, capture_output=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+    out["red"], out["green"] = red, green
+    # The test that went red must be the one that goes green: a tests-only file later cut down, replaced or deleted
+    # would let head pass a weaker test.
+    changed_after = []
+    for line in git(r, "diff", "--numstat", "--no-renames", tests_c, h, "--", *tests_files).splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) == 3 and parts[1] != "0":
+            changed_after.append(parts[2])
+    if changed_after:
+        gone = set(git(r, "diff", "--name-only", "--no-renames", "--diff-filter=D", tests_c, h, "--",
+                       *tests_files).splitlines())
+        shown = ", ".join(f"{p} (deleted)" if p in gone else p for p in changed_after)
+        out["problems"].append(f"the test changed after the code: {shown} lost lines between {short(tests_c)} and "
+                               f"head, so head runs a different test from the one that went red. Put the test's "
+                               "final form in the tests-only commit")
+    if red["exit"] == 0:
+        out["problems"].append(f"the test passed before the code (at {short(tests_c)}): it doesn't test the feature")
+    if red["exit"] is None or green["exit"] is None:
+        out["problems"].append("a run timed out; nothing is proved")
+    if green["exit"] not in (0, None):
+        out["problems"].append(f"it fails at head {short(h)} (exit {green['exit']})")
+    out["proved"] = not out["problems"]
+    out["line"] = (f"TEST FIRST: `{test_command}` red at {short(tests_c)} (tests only), green at {short(h)}"
+                   if out["proved"] else f"TEST FIRST: not shown ({'; '.join(out['problems'])})")
+    return _noted(out, cfg)
+
+
+def _read_baseline(path: Path) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        pct = data["percent"]
+        if isinstance(pct, bool) or not isinstance(pct, (int, float)) or not math.isfinite(pct):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError):
+        raise ToolError(f"{path} isn't a coverage baseline ({{\"percent\": number, ...}}); fix it or take it from git")
+    return data
+
+
+def check_coverage(repo: str | None = None, update: bool = False, timeout: int = 1800) -> dict[str, Any]:
+    """The coverage ratchet. Runs the project's coverage.command in the checkout, reads the total percentage from its
+    output with coverage.pattern (the last match), and compares it with the committed baseline
+    (coverage.baseline_file, default .proofmark-coverage.json): below the baseline by more than coverage.tolerance
+    percentage points fails, with both numbers. update=True raises the baseline when the run passes and is higher,
+    writing {"percent", "commit", "updated"}; it never lowers it (commit the file with the change). Off, and quiet,
+    while coverage.command is "". Refused while the project's .proofmark.toml is untrusted: the user trusts it first."""
+    r = resolve_repo(repo)
+    cfg = _cfg(r)
+    if not cfg.feature("coverage"):
+        return _noted({"enabled": False, "note": "coverage ratchet off: coverage.command is \"\""}, cfg)
+    command = cfg.get("coverage.command")
+    if not cfg.trusted:
+        raise ToolError(f"coverage.command comes from an untrusted {rc.FILENAME} (new, or changed since it was "
+                        f"trusted), so it isn't run: `{command}`. The user reviews the file and runs: "
+                        f"{cfg.trust_command}")
+    rx = re.compile(cfg.get("coverage.pattern"), re.M)
+    tol = float(cfg.get("coverage.tolerance"))
+    bfile = r / cfg.get("coverage.baseline_file")
+    near = bfile.parent
+    while not near.exists() and near != r:
+        near = near.parent
+    if not _inside(near, r) or (bfile.is_symlink() and not _inside(bfile, r)):
+        raise ToolError(f"coverage.baseline_file {cfg.get('coverage.baseline_file')} leads outside the repository "
+                        "(a symlink?); point it at a file in the checkout")
+    baseline = _read_baseline(bfile)
+    try:
+        p = subprocess.run([_sh(), "-c", command], cwd=r, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise ToolError(f"coverage.command didn't finish in {timeout}s: `{command}`")
+    text = p.stdout + p.stderr
+    base = float(baseline["percent"]) if baseline else None
+    out: dict[str, Any] = {"enabled": True, "command": command, "exit": p.returncode, "percent": None,
+                           "baseline": base, "baseline_file": cfg.get("coverage.baseline_file"), "tolerance": tol,
+                           "passed": False, "updated": False, "output": _tail(text.strip(), 1500)}
+    if p.returncode:
+        out["line"] = f"COVERAGE: not measured: `{command}` failed (exit {p.returncode})"
+        return _noted(out, cfg)
+    hits = list(rx.finditer(text))
+    try:
+        pct = float(hits[-1].group(1)) if hits else None
+    except (TypeError, ValueError, IndexError):
+        pct = None
+    if pct is None:
+        out["line"] = ("COVERAGE: not measured: coverage.pattern found no total percentage in the output"
+                       if not hits else "COVERAGE: not measured: coverage.pattern's group isn't a number")
+        return _noted(out, cfg)
+    out["percent"] = pct
+    if base is None:
+        out["passed"] = True
+        line = f"COVERAGE: {pct:g}%, no baseline yet" + ("" if update else " (run with update=True to record one)")
+    elif round(base - pct, 6) > tol:
+        line = (f"COVERAGE: {pct:g}% is below the baseline {base:g}% by more than {tol:g} points: coverage fell "
+                "(a blocking finding)")
+    else:
+        out["passed"] = True
+        line = f"COVERAGE: {pct:g}%, baseline {base:g}% (tolerance {tol:g} points)"
+    if update and out["passed"]:
+        if base is None or pct > base:
+            head = git(r, "rev-parse", "--verify", "-q", "HEAD", check=False).strip()
+            rec = {"percent": pct, "commit": head, "updated": dt.datetime.now(dt.timezone.utc).date().isoformat()}
+            bfile.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".coverage-baseline-", dir=bfile.parent)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(json.dumps(rec, indent=2) + "\n")
+                os.replace(tmp, bfile)
+            except BaseException:
+                Path(tmp).unlink(missing_ok=True)
+                raise
+            out["updated"], out["record"] = True, rec
+            line += (f"; baseline {'raised to' if base is not None else 'recorded at'} {pct:g}% in "
+                     f"{out['baseline_file']} (commit it with the change)")
+        else:
+            line += "; baseline kept (it is never lowered, and this run isn't higher)"
+    out["line"] = line
+    return _noted(out, cfg)
 
 
 # ------------------------------------------------------------------------------------------------------------------ §3
@@ -1122,8 +1397,8 @@ def plugin_check(validate: bool = True, require_validate: bool = False) -> dict[
             problems += [f"validate error: {e}" for e in v["errors"]]
             problems += [f"validate warning: {w}" for w in v["warnings"]]
     ran = result.get("validate", {}).get("ran")
-    result["next"] = ("commit and push (README, Changing it)" if ran else
-                      "run `claude plugin validate .` by hand, then commit and push (README, Changing it)")
+    result["next"] = ("commit and push (CONTRIBUTING.md, Before a pull request)" if ran else
+                      "run `claude plugin validate .` by hand, then commit and push (CONTRIBUTING.md, Before a pull request)")
     return {"ok": not problems, "problems": problems, **result}
 
 

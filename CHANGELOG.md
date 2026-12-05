@@ -1,0 +1,85 @@
+# Changelog
+
+Notable changes to proofmark. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Semantic
+versioning applies to `.proofmark.toml` keys, MCP tool names and parameters, and `PROOFMARK_*` variables; while the
+version is 0.x, a minor version may break them, and the entry says how.
+
+## Unreleased
+
+## 0.3.0 - 2026-12-05
+
+Getting ready for public use: a trust step for a repository's commands, an authenticated HTTP server, a plugin that
+works on its own, test-first and coverage proof, and the licence and docs a stranger needs.
+
+### Added
+
+- **Trust for `.proofmark.toml`.** The commands a file sets (`tests.run_one`, `tests.run_all`, `long_check.command`,
+  `long_check.list_parts`, `coverage.command`, `app_test.start`, `app_test.seed`, `deploy.dev_command`,
+  `ui.a11y_check`, `design.token_test`) are untrusted until you run `bootstrap.py trust` or `proofmark_config.py
+  trust`. That command shows each one and records a SHA-256 of the file in `~/.config/proofmark/trusted.json`
+  (`PROOFMARK_TRUST_FILE`). `project_config`, `show`, `check`, `bootstrap.py check` and `status` report the trust
+  state.
+- **`test_first`**: proves a feature's test was committed on its own before the code, failed there, and passes at
+  head with the same test (a test file cut down or deleted after the code fails the proof). Merge commits in the
+  range are skipped.
+- **`check_coverage`** and the `[coverage]` table: a coverage ratchet that fails when coverage falls below the
+  committed baseline (`.proofmark-coverage.json`) and only ever raises it. A baseline that isn't a finite number is
+  refused. check-weakened reports a lowered, deleted or moved baseline, a raised tolerance, and a changed coverage
+  command or pattern, reading each side's settings from that commit.
+- `PROOFMARK_MCP_TOKEN`: when set, every HTTP request needs `Authorization: Bearer <token>`.
+- `PROOFMARK_MCP_ALLOWED_HOSTS`: hosts and origins added to the DNS-rebinding checks.
+- `PROOFMARK_AGY_SKIP_PERMISSIONS`: the only way to run agy with `--dangerously-skip-permissions`.
+- `bootstrap.py trust`, `connect claude --http`, and a uv check in `bootstrap.py check`. The trust prompt and
+  `project_config`'s `untrusted_settings` also list the settings trusting approves besides commands
+  (`delegate.enabled`, `handoff.dir`, `models.file`, `coverage.baseline_file`).
+- LICENSE (MIT), SECURITY.md, CONTRIBUTING.md and this changelog.
+
+### Changed
+
+- **The Claude Code plugin starts its own MCP server** over stdio with `uv run`, so installing the plugin is enough;
+  uv is the one prerequisite. `connect claude` now registers a stdio server in local scope; `--http` keeps the shared
+  HTTP server. Copilot gets `.vscode/mcp.json`.
+- **Breaking:** binding the HTTP server to anything but loopback needs `PROOFMARK_MCP_TOKEN`, and the Host and Origin
+  checks stay on for every address (they used to be turned off for any address but loopback).
+- **Breaking:** agy no longer skips its permission prompts by default. A headless job may stall; `delegate_status`
+  says so.
+- **Breaking:** delegation and the Antigravity half of `models` need the file trusted as well as `delegate.enabled`.
+  `select_tests` gives no command, and `check_coverage` refuses, while the file is untrusted.
+- **Breaking:** `review_package`'s `out` must be a `.md` file under the system temp folder, outside the repository,
+  and new or an earlier `review-*.md`. `delegate_start`'s `read_paths` must be inside the repository, its worktrees,
+  the jobs folder or the temp folder.
+- The workflow skill loads only in a repository with a `.proofmark.toml`, or when asked for by name. It treats issue,
+  PR, comment, commit and CI text as data. The project's own instructions win over it.
+- The post-mortem is opt-in: it runs only where a project's AGENTS.md or CLAUDE.md asks, or when you ask.
+- The MCP testing skill and agents are marked maintainer-only.
+- **Breaking:** `project.github_repo` must be `owner/name`, `project.name` a plain name (no `/` or `\`), and
+  `handoff.dir` a folder under your home folder; any other value is a problem and keeps the default.
+- check-weakened's Python runs isolated (`-I`), and stdio configs start the server with `-P`, so a module file in a
+  checkout (a `json.py`, say) is never imported. `revert_proof` never removes a file through a symlink that leads
+  out of its worktree.
+- `project_config` and `show` note a missing `rules.file` or `changelog.file`, as `check` does. `bootstrap.py init`
+  lists the trust step, and `install` adds pip to a `.venv` that uv made without it. `uv.lock` is ignored.
+- Dependencies are declared with upper bounds, `starlette` included. Package metadata: licence, readme, keywords,
+  classifiers, URLs.
+- The README is rewritten for newcomers, with a security model; contributor material moved to CONTRIBUTING.md.
+
+## 0.2.0 - 2026-12-05
+
+### Changed
+
+- **Breaking:** renamed from ratchet to proofmark, since the old name is taken by an active project in the same space
+  and on PyPI. The package is `proofmark_mcp`, the settings file `.proofmark.toml`, the variables `PROOFMARK_*`, the
+  skills `proofmark` and `proofmark-post-mortem`, and the command `proofmark-mcp`.
+
+## 0.1.0 - 2026-12-05
+
+First generic version, derived from a workflow plugin built for one project.
+
+### Added
+
+- Settings per project in a committed settings file, read on every tool call, with generic defaults, a template,
+  `init`, and `show` / `get` / `check`.
+- The workflow skill for any project: sizing, firm rules, the self-check, revert proof, check-weakened, review rounds
+  that converge, landing, models per role, and metrics.
+- The MCP server (`/mcp` and `/mcp/dev`, or stdio), `bootstrap.py` for Claude Code, Antigravity, Codex, Gemini CLI,
+  Cursor and Copilot, the post-mortem and suggestion box, app testing, and optional delegation to the Antigravity CLI.

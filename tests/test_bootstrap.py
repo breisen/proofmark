@@ -5,6 +5,7 @@ import asyncio
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,22 @@ sys.path.insert(0, str(ROOT))
 
 import bootstrap  # noqa: E402
 
+_TRUST_DIR = None
+_TRUST_ENV = None
+
+
+def setUpModule():
+    """Every test, and every process one starts, uses a temporary trust store, never the user's own."""
+    global _TRUST_DIR, _TRUST_ENV
+    _TRUST_DIR = tempfile.mkdtemp(prefix="bootstrap-trust-")
+    _TRUST_ENV = mock.patch.dict(os.environ, {"PROOFMARK_TRUST_FILE": os.path.join(_TRUST_DIR, "trusted.json")})
+    _TRUST_ENV.start()
+
+
+def tearDownModule():
+    _TRUST_ENV.stop()
+    shutil.rmtree(_TRUST_DIR, True)
+
 
 class Connect(unittest.TestCase):
     def setUp(self):
@@ -30,7 +47,7 @@ class Connect(unittest.TestCase):
         bootstrap.connect("cursor", False, "/work/project", self.root)
         cfg = json.loads((self.root / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
         e = cfg["mcpServers"]["proofmark"]
-        self.assertEqual(e["args"], ["-m", "proofmark_mcp", "--stdio", "main"])
+        self.assertEqual(e["args"], ["-P", "-m", "proofmark_mcp", "--stdio", "main"])
         self.assertEqual(e["env"], {"PROOFMARK_REPO": "/work/project"})
         self.assertNotIn("proofmark-dev", cfg["mcpServers"])
         bootstrap.connect("gemini", True, None, self.root)
@@ -66,13 +83,55 @@ class Connect(unittest.TestCase):
         self.assertNotIn("proofmark-dev", cfg["mcp_servers"])
         self.assertEqual(p.read_text(encoding="utf-8").count(">>> proofmark"), 1)
 
-    def test_claude_and_copilot_point_at_the_project_mcp_json(self):
-        lines = bootstrap.connect("claude", False, None, self.root)
-        self.assertIn(".mcp.json", lines[0])
-        self.assertFalse(any(self.root.iterdir()))  # nothing written without --dev
-        bootstrap.connect("copilot", True, None, self.root)
+    def claude(self, dev: bool, http: bool, cli: str | None = "C:/fake/claude"):
+        """connect claude with the claude CLI faked: (lines, the commands it ran)."""
+        ran = []
+
+        def run(cmd, **kw):
+            ran.append((cmd, kw.get("cwd")))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch.object(bootstrap.shutil, "which", return_value=cli), \
+                mock.patch.object(bootstrap.subprocess, "run", side_effect=run):
+            lines = bootstrap.connect("claude", dev, None, self.root, http)
+        return lines, ran
+
+    def test_claude_gets_the_plugins_stdio_server_in_local_scope(self):
+        lines, ran = self.claude(dev=True, http=False)
+        self.assertIn("over stdio", lines[0])
+        self.assertIn("uv run --project ${CLAUDE_PLUGIN_ROOT}", lines[0])
+        self.assertFalse(any(self.root.iterdir()))  # local scope lives in ~/.claude.json, never a project file
+        adds = {c[5]: json.loads(c[6]) for c, cwd in ran if c[1:3] == ["mcp", "add-json"]}
+        self.assertTrue(all(cwd == str(self.root) and "--scope" in c and "local" in c for c, cwd in ran), ran)
+        # each add is preceded by a remove of the same name, so running it again replaces rather than fails
+        self.assertEqual([c[2] for c, _ in ran], ["remove", "add-json", "remove", "add-json"])
+        plugin = bootstrap.plugin_stdio()
+        main, dev = adds[bootstrap.NAME], adds[bootstrap.DEV_NAME]
+        self.assertEqual(set(plugin), {"command", "args"})  # the plugin's own entry is stdio too
+        self.assertEqual(main["type"], "stdio")
+        self.assertEqual(main["command"], str(bootstrap.venv_python()))
+        # The same server the plugin starts: its entry point's `--stdio main`, under the same name.
+        self.assertEqual(main["args"][-2:], plugin["args"][-2:])
+        self.assertEqual(main["args"], ["-P", "-m", "proofmark_mcp", "--stdio", "main"])
+        self.assertEqual(dev["args"][-2:], ["--stdio", "dev"])
+
+    def test_claude_http_points_at_the_shared_server_and_says_so(self):
+        lines, ran = self.claude(dev=False, http=True)
+        self.assertIn("over HTTP, the one shared server", lines[0])
+        self.assertTrue(any("bootstrap.py start" in l for l in lines), lines)
+        adds = [json.loads(c[6]) for c, _ in ran if c[2] == "add-json"]
+        self.assertEqual(adds, [{"type": "http", "url": f"{bootstrap.base_url(bootstrap.port())}/mcp"}])
+
+    def test_claude_without_its_cli_prints_the_commands(self):
+        lines, ran = self.claude(dev=False, http=False, cli=None)
+        self.assertEqual(ran, [])
+        self.assertTrue(any("claude mcp add-json --scope local proofmark" in l for l in lines), lines)
+
+    def test_copilot_gets_the_http_server(self):
+        lines = bootstrap.connect("copilot", True, None, self.root)
         v = json.loads((self.root / ".vscode" / "mcp.json").read_text(encoding="utf-8"))
+        self.assertTrue(v["servers"]["proofmark"]["url"].endswith("/mcp"))
         self.assertTrue(v["servers"]["proofmark-dev"]["url"].endswith("/mcp/dev"))
+        self.assertIn("over HTTP", lines[0])
 
     def test_bad_json_is_refused_not_overwritten(self):
         p = self.root / ".cursor" / "mcp.json"
@@ -82,12 +141,38 @@ class Connect(unittest.TestCase):
             bootstrap.connect("cursor", False, None, self.root)
         self.assertEqual(p.read_text(encoding="utf-8"), "{not json")
 
-    def test_project_mcp_json_is_the_http_endpoint(self):
-        cfg = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
-        self.assertEqual(cfg["mcpServers"]["proofmark"]["type"], "http")
-        self.assertTrue(cfg["mcpServers"]["proofmark"]["url"].endswith("/mcp"))
-        # .mcp.json's fallback port is bootstrap's default, so Claude Code finds the server bootstrap starts
-        self.assertIn(f":-{bootstrap.DEFAULT_PORT}}}/", cfg["mcpServers"]["proofmark"]["url"])
+    def test_plugin_mcp_json_starts_the_server_over_stdio_with_uv(self):
+        e = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"][bootstrap.NAME]
+        self.assertNotIn("url", e)
+        self.assertEqual(e["command"], "uv")
+        # `uv run --project` installs the plugin folder editable, so the server finds skills/ beside its package.
+        # (`uvx --from` would build a wheel holding only proofmark_mcp/, and config.py could not load.)
+        self.assertEqual(e["args"][:3], ["run", "--project", "${CLAUDE_PLUGIN_ROOT}"])
+        py = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        self.assertIn(e["args"][3], py["scripts"])
+        self.assertEqual(e["args"][4:], ["--stdio", "main"])
+
+    def test_licence_and_metadata(self):
+        lic = (ROOT / "LICENSE").read_text(encoding="utf-8")
+        self.assertTrue(lic.startswith("MIT License"))
+        self.assertIn("Copyright (c) 2026 breisen", lic)
+        plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+        py = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        self.assertEqual(plugin["license"], "MIT")
+        self.assertEqual(py["license"], "MIT")  # PEP 639: an SPDX expression, no licence classifier
+        self.assertFalse(any(c.startswith("License ::") for c in py["classifiers"]))
+        self.assertEqual(py["readme"], "README.md")
+        self.assertEqual(set(py["urls"]), {"Homepage", "Repository", "Issues"})
+        self.assertTrue(py["keywords"] and plugin["keywords"] and market["plugins"][0]["keywords"])
+        one_line = plugin["description"]
+        self.assertTrue(one_line.startswith("A workflow for coding agents where every change proves itself"))
+        self.assertEqual(market["plugins"][0]["description"], one_line)
+        self.assertEqual(py["description"], one_line)
+        # Every directly imported dependency is declared, each with an upper bound.
+        deps = {re.split(r"[<>=!~ ]", d, maxsplit=1)[0]: d for d in py["dependencies"]}
+        self.assertEqual(set(deps), {"mcp", "starlette", "uvicorn"})
+        self.assertTrue(all("<" in d for d in deps.values()), deps)
 
     def test_the_three_manifests_agree(self):
         plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
@@ -386,6 +471,9 @@ class Init(unittest.TestCase):
         self.assertIn("run_one", out)
         self.assertIn("check --repo", out)
         self.assertIn("commit", out)
+        # Trusting comes before committing, as in README's Quick start.
+        self.assertIn(f"bootstrap.py trust --repo {self.repo}", out)
+        self.assertLess(out.index("trust --repo"), out.index("Then commit"))
         # everything in the template is commented out: the project gets the defaults, with no problems
         cfg = bootstrap.load_project_config(str(self.repo))
         self.assertIsNotNone(cfg)
@@ -426,8 +514,11 @@ class Init(unittest.TestCase):
         lines = bootstrap.config_lines(str(self.repo))
         self.assertTrue(lines[0].lstrip().startswith("ok"))
         # The default rules file and changelog the checkout doesn't have are noted.
-        self.assertEqual([("CONTRIBUTING.md" in l, "CHANGELOG.md" in l) for l in lines[1:]],
+        self.assertEqual([("CONTRIBUTING.md" in l, "CHANGELOG.md" in l) for l in lines[1:3]],
                          [(True, False), (False, True)], lines)
+        # The template sets no commands: not trusted yet, but nothing is withheld.
+        self.assertEqual(len(lines), 4, lines)
+        self.assertIn("sets no commands", lines[3])
 
     def test_check_reports_problems_in_the_config(self):
         self.cfg.write_text("[tests]\nrun_onee = \"pytest {files}\"\n", encoding="utf-8")
@@ -440,6 +531,88 @@ class Init(unittest.TestCase):
         self.assertEqual(bootstrap.project_name(str(self.repo)), "Widgets")
         self.assertIn("for work in Widgets", bootstrap.done_line(bootstrap.DEFAULT_PORT, False, "Widgets"))
         self.assertIn("your project", bootstrap.done_line(bootstrap.DEFAULT_PORT, False))
+
+
+class Trust(unittest.TestCase):
+    """`bootstrap.py trust` wraps proofmark_config.py trust, and check reports the trust state."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="bootstrap-test-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.repo = git_repo(self.root)
+        (self.repo / bootstrap.CONFIG_NAME).write_text('[tests]\nrun_all = "make test"\n', encoding="utf-8")
+
+    def bootstrap(self, *args: str) -> subprocess.CompletedProcess:
+        # stdin is not a terminal, as for an agent's shell
+        return subprocess.run([sys.executable, str(ROOT / "bootstrap.py"), *args], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_check_names_the_untrusted_commands_and_how_to_trust(self):
+        lines = bootstrap.config_lines(str(self.repo))
+        note = next(l for l in lines if "NOT trusted" in l)
+        self.assertIn(f"bootstrap.py trust --repo {self.repo}", note)
+        self.assertIn("untrusted tests.run_all = make test", "\n".join(lines))
+
+    def test_check_says_delegation_is_withheld(self):
+        (self.repo / bootstrap.CONFIG_NAME).write_text("[delegate]\nenabled = true\n", encoding="utf-8")
+        lines = bootstrap.config_lines(str(self.repo))
+        note = next(l for l in lines if "NOT trusted" in l)
+        self.assertIn("withhold delegation", note)
+        self.assertNotIn("nothing is withheld", "\n".join(lines))
+        self.assertIn("untrusted delegate.enabled = True (a setting)", "\n".join(lines))
+
+    def test_trust_refuses_without_a_terminal_and_records_with_yes(self):
+        r = self.bootstrap("trust", "--repo", str(self.repo))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--yes", r.stderr)
+        self.assertFalse(bootstrap.load_project_config(str(self.repo)).trusted)
+        r = self.bootstrap("trust", "--repo", str(self.repo), "--yes")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("make test", r.stdout)  # it showed what it trusted
+        self.assertTrue(bootstrap.load_project_config(str(self.repo)).trusted)
+        self.assertIn("trusted", bootstrap.config_lines(str(self.repo))[-1])
+        r = self.bootstrap("trust", "--repo", str(self.repo), "--yes")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("already trusted", r.stdout)
+
+    def test_trust_needs_a_checkout(self):
+        with mock.patch.dict(os.environ, {"PROOFMARK_REPO": ""}), mock.patch.object(bootstrap, "load_state",
+                                                                                   return_value={}):
+            _, err, code = run_main(["trust", "--yes"])
+        self.assertNotEqual(code, 0)
+        self.assertIn("--repo", err)
+
+
+class Install(unittest.TestCase):
+    """install on a .venv that has no pip (as `uv run` makes it) adds pip instead of failing."""
+
+    def calls(self, ensurepip_code):
+        seen = []
+
+        def fake_run(cmd, *a, **kw):
+            seen.append(cmd[1:3])
+            code = 0
+            if cmd[1:3] == ["-m", "pip"] and "--version" in cmd:
+                code = 1
+            elif cmd[1:3] == ["-m", "ensurepip"]:
+                code = ensurepip_code
+            return subprocess.CompletedProcess(cmd, code, stdout="2.0\n", stderr="")
+        with mock.patch.object(bootstrap, "venv_python", return_value=Path(sys.executable)), \
+                mock.patch.object(bootstrap.subprocess, "run", side_effect=fake_run):
+            out, err, code = run_main(["install"])
+        return seen, out, err, code
+
+    def test_a_venv_without_pip_gets_it(self):
+        seen, out, err, code = self.calls(0)
+        self.assertEqual(code, 0, err)
+        self.assertIn(["-m", "ensurepip"], seen)
+        self.assertLess(seen.index(["-m", "ensurepip"]), seen.index(["-m", "pip"], 1))
+        self.assertIn("has no pip", out)
+
+    def test_when_ensurepip_fails_it_says_to_delete_the_venv(self):
+        seen, out, err, code = self.calls(1)
+        self.assertNotEqual(code, 0)
+        self.assertIn("delete", err)
 
 
 class StdioFromConfig(unittest.TestCase):
@@ -457,6 +630,28 @@ class StdioFromConfig(unittest.TestCase):
         names = asyncio.run(go())
         self.assertIn("fixture_repo", names)
         self.assertIn("revert_proof", names)
+
+    def test_plugin_mcp_json_starts_the_server(self):
+        """The plugin's .mcp.json, run as Claude Code runs it (CLAUDE_PLUGIN_ROOT is this folder), from somewhere
+        else, answers initialize and tools/list over stdio."""
+        if not shutil.which("uv"):
+            self.skipTest("uv isn't on PATH")
+        from mcp import Client, StdioServerParameters
+        e = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"][bootstrap.NAME]
+        cwd = tempfile.mkdtemp(prefix="bootstrap-plugin-")
+        self.addCleanup(shutil.rmtree, cwd, True)
+        # A copy of the plugin folder: `uv run --project` writes a .venv and uv.lock there, never in this checkout.
+        plugin = Path(cwd) / "plugin"
+        shutil.copytree(ROOT, plugin, ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", ".proofmark-mcp",
+                                                                    "uv.lock", "*.egg-info"))
+        args = [a.replace("${CLAUDE_PLUGIN_ROOT}", str(plugin)) for a in e["args"]]
+
+        async def go():
+            async with Client(StdioServerParameters(command=shutil.which(e["command"]), args=args, cwd=cwd)) as c:
+                return {t.name for t in (await c.list_tools()).tools}
+        names = asyncio.run(go())
+        self.assertIn("select_tests", names)
+        self.assertNotIn("fixture_repo", names)  # main, not dev
 
 
 if __name__ == "__main__":

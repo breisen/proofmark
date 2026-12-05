@@ -4,13 +4,21 @@
   proofmark_config.py show [--repo P] [--json]   every setting, where it came from, and any problems
   proofmark_config.py get KEY [--repo P]         one value: text as is, a list one item per line, a table as JSON
   proofmark_config.py check [--repo P]           exit 1 when the file has problems (unknown keys, wrong types, bad regexes)
+  proofmark_config.py trust [--repo P] [--yes]   show every command the file sets, then trust it (records its hash)
+
+Trust: a .proofmark.toml comes from whoever wrote the repository, so the commands it sets (COMMAND_KEYS) are untrusted
+until the user approves them with `trust`. The trust store holds the sha256 of each approved file's content (line
+endings and a byte-order mark aside), so every clone and worktree of the same file is trusted and any edit makes it
+untrusted again. The store is ~/.config/proofmark/trusted.json on every platform; PROOFMARK_TRUST_FILE overrides it.
+With no .proofmark.toml there is nothing to trust: the defaults are proofmark's own.
 
 Project values live in .proofmark.toml at the repository root (committed). Machine values live in PROOFMARK_* environment
 variables (never committed); where both exist the variable wins (PROOFMARK_DEV_DEPLOY over deploy.dev_command,
 PROOFMARK_DEV_URL over deploy.dev_url, PROOFMARK_TRANSCRIPTS over metrics.transcripts). With no .proofmark.toml every value
 is a default.
 
-Imported, it gives load(repo) -> Config and find_root(start) -> Path. The MCP server loads this same file (one
+Imported, it gives load(repo) -> Config, find_root(start) -> Path, and for trust COMMAND_KEYS, file_hash(root),
+is_trusted(root), trust(root) and trust_file(). The MCP server loads this same file (one
 source of truth), and reads it per call, from the call's repository: one server serves many projects.
 """
 from __future__ import annotations
@@ -19,6 +27,7 @@ import argparse
 import copy
 import datetime as dt
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -51,6 +60,10 @@ MAX_TIMEOUT_MINUTES = 24 * 60
 # Hosts whose remote URLs give project.github_repo. Another host (GitLab, GitHub Enterprise, a local path) leaves it
 # "", so GitHub isn't asked about a repository that only shares the owner/name.
 GITHUB_HOSTS = ("github.com", "ssh.github.com", "www.github.com")
+
+# The coverage line coverage.py prints ("TOTAL ... 95%") and Jest/istanbul's text summary ("All files |  85.5 | ..."),
+# with one group capturing the total percentage.
+COVERAGE_PATTERN = r"(?m)^(?:TOTAL\s(?:.*\s)?(?=[\d.]+%\s*$)|All files\s*\|\s*(?=[\d.]+\s*\|))(\d+(?:\.\d+)?)"
 
 # Paths that take untrusted input (parsers, importers, uploads, normalisers): a deep review pass and one
 # property-style test by default.
@@ -95,6 +108,12 @@ DEFAULTS: dict[str, Any] = {
         "parallel": 4,
         "paths": "",
         "run_pattern": "",
+    },
+    "coverage": {
+        "command": "",
+        "pattern": COVERAGE_PATTERN,
+        "baseline_file": ".proofmark-coverage.json",
+        "tolerance": 0.1,
     },
     "ui": {
         "paths": "",
@@ -228,6 +247,10 @@ SCHEMA: dict[str, str] = {
     "long_check.parallel": "int>=1",
     "long_check.paths": "regex",
     "long_check.run_pattern": "regex",
+    "coverage.command": "str",
+    "coverage.pattern": "regex",
+    "coverage.baseline_file": "str",
+    "coverage.tolerance": "number",
     "ui.paths": "regex",
     "ui.viewports": "list[int]",
     "ui.screenshot_widths": "list[int]",
@@ -297,6 +320,7 @@ RECORDS: dict[str, dict[str, tuple[str, bool]]] = {
 # Features that are off until the project sets the key named.
 FEATURES = {
     "long_check": "long_check.command",
+    "coverage": "coverage.command",
     "ui": "ui.paths",
     "design": "ui.paths",
     "app_test": "app_test.start",
@@ -309,8 +333,26 @@ FEATURES = {
     "tracking_issue": "github.tracking_issue",
 }
 
+# Every key whose value is run as a command (or names a test that is run). An untrusted .proofmark.toml's values for
+# these are shown to the user, never run without their OK.
+COMMAND_KEYS = ("tests.run_one", "tests.run_all", "long_check.command", "long_check.list_parts", "coverage.command",
+                "app_test.start", "app_test.seed", "deploy.dev_command", "ui.a11y_check", "design.token_test")
+
+# Settings that aren't commands but that trusting the file also approves, or that decide where agents read and
+# write: the trust prompt shows them beside the commands.
+TRUST_SETTING_KEYS = ("delegate.enabled", "handoff.dir", "models.file", "coverage.baseline_file")
+TRUST_SETTING_NOTES = {
+    "delegate.enabled": "turns on delegating work to agy (delegate_start refuses an untrusted file)",
+    "handoff.dir": "where agents write their handoff notes",
+    "models.file": "the model list agents pick from",
+    "coverage.baseline_file": "the file check_coverage update=True writes",
+}
+GITHUB_SLUG = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$")
+TRUST_FILE_ENV = "PROOFMARK_TRUST_FILE"
+
 _MISSING = object()
 _WINDOWS = os.name == "nt"
+_SELF = Path(__file__).resolve()
 
 
 def _run_git(cwd: Path | str, *args: str) -> str | None:
@@ -322,6 +364,20 @@ def _run_git(cwd: Path | str, *args: str) -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return p.stdout.strip() if p.returncode == 0 else None
+
+
+def values_at(root: str | os.PathLike, rev: str) -> dict:
+    """The settings a commit's .proofmark.toml gives: the defaults merged with it, or the defaults alone when the
+    commit has no such file or it doesn't parse. For comparing values (check-weakened); nothing here is trusted or
+    run, and nothing is worked out from git."""
+    text = _run_git(root, "show", f"{rev}:{FILENAME}")
+    data: dict = {}
+    if text:
+        try:
+            data = tomllib.loads(text.lstrip("﻿"))
+        except tomllib.TOMLDecodeError:
+            data = {}
+    return validate(data)[0]
 
 
 def find_root(start: str | os.PathLike | None = None) -> Path:
@@ -581,6 +637,20 @@ def _set(d: dict, key: str, v: Any) -> None:
     d[parts[-1]] = v
 
 
+def _under_home(folder: str) -> bool:
+    """Is `folder` (~ expanded; {project} counts as one plain name) a path inside the user's home directory, with no
+    .. in it."""
+    raw = folder.replace("\\", "/").replace("{project}", "project")
+    if ".." in raw.split("/"):
+        return False
+    p = Path(os.path.expanduser(raw))
+    if not p.is_absolute():
+        return False
+    home = os.path.normcase(str(Path.home().resolve()))
+    real = os.path.normcase(os.path.realpath(p))
+    return real == home or real.startswith(home.rstrip(os.sep) + os.sep)
+
+
 def validate(data: dict) -> tuple[dict, list[str], set[str]]:
     """Merge parsed TOML over DEFAULTS. Returns (merged, problems, keys the file set). A key with a problem keeps its
     default, so tools still work while the owner fixes the file."""
@@ -625,6 +695,29 @@ def validate(data: dict) -> tuple[dict, list[str], set[str]]:
     elif "{part}" in lc["command"] and not lc["list_parts"]:
         problems.append("long_check.command has {part} but long_check.list_parts is empty")
         reset("long_check.command", "long_check.list_parts")
+    cov = merged["coverage"]
+    if re.compile(cov["pattern"]).groups != 1:
+        problems.append("coverage.pattern needs exactly one group, the one that captures the total percentage")
+        reset("coverage.pattern")
+    if cov["tolerance"] < 0:
+        problems.append(f"coverage.tolerance should be 0 or more percentage points, not {cov['tolerance']}")
+        reset("coverage.tolerance")
+    bf = cov["baseline_file"].replace("\\", "/")
+    if not bf or bf.startswith("/") or re.match(r"^[A-Za-z]:", bf) or ".." in bf.split("/"):
+        problems.append(f"coverage.baseline_file should be a path inside the repository, not {cov['baseline_file']!r}")
+        reset("coverage.baseline_file")
+    gh = merged["project"]["github_repo"]
+    if gh and not GITHUB_SLUG.match(gh):
+        problems.append(f"project.github_repo should be owner/name (letters, digits, -, _ and .), not {gh!r}")
+        reset("project.github_repo")
+    name = merged["project"]["name"]
+    if name and (name.strip(". ") == "" or re.search(r"[/\\\x00-\x1f]", name)):
+        problems.append(f"project.name should be a plain name, without / or \\, not {name!r}")
+        reset("project.name")
+    hd = merged["handoff"]["dir"]
+    if "handoff.dir" in seen and not _under_home(hd):
+        problems.append(f"handoff.dir should be a folder under your home directory (~/...), without .., not {hd!r}")
+        reset("handoff.dir")
     rv = merged["review"]
     if not rv["remove_surface_round"] <= rv["tell_owner_round"] <= rv["max_rounds"]:
         problems.append("review rounds should satisfy remove_surface_round <= tell_owner_round <= max_rounds "
@@ -637,14 +730,61 @@ class Config:
     """One project's resolved settings. get("tests.run_one") for a value, get("tests") for a table."""
 
     def __init__(self, root: Path, source: Path | None, values: dict, problems: list[str], notes: list[str],
-                 file_keys: set[str], derived: set[str]):
+                 file_keys: set[str], derived: set[str], file_hash: str | None = None):
         self.root = root
         self.source = source  # the .proofmark.toml read, or None
         self.problems = problems  # what is wrong with the file; each a sentence naming the key
         self.notes = notes  # e.g. "no .proofmark.toml; using defaults"
         self.file_keys = file_keys  # keys the file set (and that passed validation)
         self.derived = derived  # keys whose value came from git or another key
+        self.file_hash = file_hash  # sha256 of the content read (see _content_hash), or None without a file
         self._values = values
+
+    @property
+    def trusted(self) -> bool:
+        """May the commands this file sets run without asking: True with no file (the defaults are proofmark's own),
+        else whether the trust store holds the hash of exactly the content these values came from. Read from the store
+        on every access, so a `trust` in another process is seen at once."""
+        if self.source is None:
+            return True
+        return bool(self.file_hash) and self.file_hash in _read_store()["trusted"]
+
+    @property
+    def commands(self) -> dict[str, Any]:
+        """The command keys the file sets, and the file's values (listed even where an environment variable overrides
+        the key today: trusting the file trusts every command in it)."""
+        return {k: copy.deepcopy(_get(self._values, k)) for k in COMMAND_KEYS if k in self.file_keys}
+
+    @property
+    def untrusted_commands(self) -> dict[str, Any]:
+        """The command keys an untrusted file sets: key -> value. Empty when the file is trusted or there is none."""
+        return {} if self.trusted else self.commands
+
+    @property
+    def settings(self) -> dict[str, Any]:
+        """The TRUST_SETTING_KEYS the file sets, and the file's values: what trusting it approves besides commands."""
+        return {k: copy.deepcopy(_get(self._values, k)) for k in TRUST_SETTING_KEYS if k in self.file_keys}
+
+    @property
+    def untrusted_settings(self) -> dict[str, Any]:
+        """The TRUST_SETTING_KEYS an untrusted file sets: key -> value. Empty when it is trusted or there is none."""
+        return {} if self.trusted else self.settings
+
+    @property
+    def trust_command(self) -> str:
+        """The command the user runs to review and trust this file."""
+        return f'python "{_SELF}" trust --repo "{self.root}"'
+
+    def trust_summary(self) -> dict:
+        """trusted, and when it isn't, the commands the file sets and how the user trusts it."""
+        if self.trusted:
+            return {"trusted": True}
+        return {"trusted": False, "untrusted_commands": self.untrusted_commands,
+                "untrusted_settings": self.untrusted_settings, "trust_command": self.trust_command,
+                "trust_note": (f"{FILENAME} is not trusted (new, or changed since it was trusted): show the user each "
+                               "command it sets and run one only with their OK; untrusted_settings are what trusting "
+                               "it approves besides (delegation stays off until then). To trust the file, the user "
+                               f"reviews it and runs: {self.trust_command}")}
 
     def __repr__(self) -> str:
         return f"Config(root={str(self.root)!r}, source={str(self.source) if self.source else None!r}, " \
@@ -693,7 +833,7 @@ class Config:
         return re.compile(v) if v else None
 
     def feature(self, name: str) -> bool:
-        """Is an optional feature on: long_check, ui, design, app_test, changelog, delegate, milestones, schema,
+        """Is an optional feature on: long_check, coverage, ui, design, app_test, changelog, delegate, milestones, schema,
         dev_deploy, code_graph, tracking_issue."""
         if name not in FEATURES:
             raise KeyError(f"no feature {name} (features: {', '.join(FEATURES)})")
@@ -714,10 +854,11 @@ class Config:
         return out
 
     def summary(self) -> dict:
-        """What the project_config tool returns: root, source, notes, problems, values."""
-        return {"root": str(self.root), "source": str(self.source) if self.source else None, "notes": self.notes,
-                "problems": self.problems, "derived": sorted(self.derived), "env_overrides": self.overridden,
-                "values": self.as_dict()}
+        """What the project_config tool returns: root, source, notes (with missing_files), problems, trusted (and
+        when false untrusted_commands, untrusted_settings, trust_command, trust_note), values."""
+        return {"root": str(self.root), "source": str(self.source) if self.source else None,
+                "notes": self.notes + self.missing_files(), "problems": self.problems, "derived": sorted(self.derived), "env_overrides": self.overridden,
+                **self.trust_summary(), "values": self.as_dict()}
 
 
 _cache: dict[tuple[str, int | None], Config] = {}
@@ -754,12 +895,14 @@ def load(repo: str | os.PathLike | None = None) -> Config:
     problems: list[str] = []
     data: dict = {}
     source: Path | None = None
+    fhash: str | None = None
     if mtime is None:
         notes.append(NO_FILE_NOTE)
     else:
         source = path
         try:
             raw = path.read_bytes()
+            fhash = _content_hash(raw)
             if raw.startswith(b"\xef\xbb\xbf"):  # a byte-order mark, as Windows PowerShell 5.1 and some editors write
                 notes.append(f"a byte-order mark at the start of {FILENAME} was ignored")
             data = tomllib.loads(raw.decode("utf-8-sig"))
@@ -782,12 +925,86 @@ def load(repo: str | os.PathLike | None = None) -> Config:
     if not values["long_check"]["run_pattern"] and values["long_check"]["command"]:
         values["long_check"]["run_pattern"] = _derive_run_pattern(values["long_check"]["command"])
         derived.add("long_check.run_pattern")
-    cfg = Config(root, source, values, problems, notes, file_keys, derived)
+    cfg = Config(root, source, values, problems, notes, file_keys, derived, fhash)
     with _lock:
         for k in [k for k in _cache if k[0] == ck[0]]:
             del _cache[k]
         _cache[ck] = cfg
     return cfg
+
+
+# ---------------------------------------------------------------------------------------------------------------- Trust
+
+_store_lock = threading.Lock()
+
+
+def trust_file() -> Path:
+    """The trust store: $PROOFMARK_TRUST_FILE, else ~/.config/proofmark/trusted.json (on every platform)."""
+    env = os.environ.get(TRUST_FILE_ENV, "").strip()
+    return Path(os.path.expanduser(env)) if env else Path.home() / ".config" / "proofmark" / "trusted.json"
+
+
+def _content_hash(raw: bytes) -> str:
+    """sha256 of a .proofmark.toml's content, without a byte-order mark and with CRLF read as LF, so a checkout that
+    converts line endings has the same hash as one that doesn't (TOML reads both the same)."""
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    return hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+
+
+def _read_store() -> dict:
+    """The trust store as {"trusted": {hash: {"path", "approved"}}}; empty when it is missing or unreadable (an
+    unreadable store trusts nothing)."""
+    try:
+        data = json.loads(trust_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"trusted": {}}
+    if not isinstance(data, dict) or not isinstance(data.get("trusted"), dict):
+        return {"trusted": {}}
+    return data
+
+
+def file_hash(root: str | os.PathLike | None = None) -> str | None:
+    """The content hash of the .proofmark.toml of the repository holding `root`, or None when it has none."""
+    path = find_root(root) / FILENAME
+    try:
+        return _content_hash(path.read_bytes())
+    except OSError:
+        return None
+
+
+def is_trusted(root: str | os.PathLike | None = None) -> bool:
+    """May the commands in the .proofmark.toml of the repository holding `root` run: True when there is no file,
+    else whether its current content was trusted."""
+    h = file_hash(root)
+    return h is None or h in _read_store()["trusted"]
+
+
+def trust(root: str | os.PathLike | None = None, expected_hash: str | None = None) -> dict:
+    """Record the .proofmark.toml of the repository holding `root` as trusted: its content hash, with the path and the
+    time, for display. `expected_hash` (the hash of the content the user was shown) refuses with ValueError when the
+    file changed since. Returns {"root", "source", "hash", "approved", "commands"}; with no file, records nothing and
+    returns {"root", "source": None, "hash": None, "note"}."""
+    r = find_root(root)
+    path = r / FILENAME
+    if not path.is_file():
+        return {"root": str(r), "source": None, "hash": None, "note": f"no {FILENAME}; nothing to trust"}
+    h = _content_hash(path.read_bytes())
+    if expected_hash is not None and h != expected_hash:
+        raise ValueError(f"{path} changed since it was shown; nothing recorded. Review it again.")
+    approved = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+    store_path = trust_file()
+    with _store_lock:
+        store = _read_store()
+        store.setdefault("version", 1)
+        store["trusted"][h] = {"path": str(path), "approved": approved}
+        store_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = store_path.with_name(f"{store_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(store, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, store_path)
+    cfg = load(r)
+    return {"root": str(r), "source": str(path), "hash": h, "approved": approved,
+            "commands": cfg.commands if cfg.file_hash == h else {}}
 
 
 def _flat(d: dict, prefix: str = "") -> list[tuple[str, Any]]:
@@ -813,6 +1030,80 @@ def _print_value(v: Any) -> None:
         print(v)
 
 
+def _print_trust(cfg: Config) -> None:
+    """The trust line `show` and `check` print, and the commands an untrusted file sets."""
+    if cfg.source is None:
+        print("trust: no file; nothing to trust")
+    elif cfg.trusted:
+        print("trust: trusted")
+    else:
+        print(f"trust: NOT trusted; its commands run only with the user's OK. To trust it: {cfg.trust_command}")
+        for key, v in cfg.untrusted_commands.items():
+            print(f"  untrusted {key} = {json.dumps(v)}")
+        for key, v in cfg.untrusted_settings.items():
+            print(f"  untrusted {key} = {json.dumps(v)} ({TRUST_SETTING_NOTES[key]})")
+
+
+def _interactive() -> bool:
+    """Is stdin a terminal someone can answer at. On Windows isatty() is also true for NUL, so the console is asked."""
+    stdin = sys.stdin
+    if stdin is None or not stdin.isatty():
+        return False
+    if not _WINDOWS:
+        return True
+    try:
+        import ctypes
+        import msvcrt
+        mode = ctypes.c_uint32()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(msvcrt.get_osfhandle(stdin.fileno()), ctypes.byref(mode)))
+    except (OSError, ValueError, AttributeError, ImportError):
+        return False
+
+
+def _trust_cli(cfg: Config, yes: bool) -> int:
+    if cfg.source is None:
+        print(f"no {FILENAME} in {cfg.root}; nothing to trust (the defaults are proofmark's own)")
+        return 0
+    print(f"{cfg.source}")
+    print(f"sha256 {cfg.file_hash}")
+    cmds = cfg.commands
+    if cmds:
+        print("It sets these commands, which proofmark's tools and agents will run without asking once it is trusted:")
+        for key, v in cmds.items():
+            print(f"  {key} = {json.dumps(v)}")
+    else:
+        print("It sets no commands.")
+    sets = cfg.settings
+    if sets:
+        print("Trusting it also approves these settings:")
+        for key, v in sets.items():
+            print(f"  {key} = {json.dumps(v)} ({TRUST_SETTING_NOTES[key]})")
+    for msg in cfg.problems:
+        print(f"problem: {msg}")
+    if cfg.trusted:
+        print("already trusted")
+        return 0
+    if not yes:
+        if not _interactive():
+            print("proofmark_config: not trusted: stdin isn't a terminal, so nobody can be asked. Review the commands "
+                  "above and run again with --yes to trust the file.", file=sys.stderr)
+            return 2
+        try:
+            answer = input("Trust this file? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("not trusted")
+            return 1
+    try:
+        got = trust(cfg.root, expected_hash=cfg.file_hash)
+    except (ValueError, OSError) as e:
+        print(f"proofmark_config: {e}", file=sys.stderr)
+        return 2
+    print(f"trusted: recorded in {trust_file()} at {got['approved']}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     for s in (sys.stdout, sys.stderr):
         if hasattr(s, "reconfigure"):
@@ -827,11 +1118,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--repo")
     p = sub.add_parser("check", help="exit 1 when .proofmark.toml has problems")
     p.add_argument("--repo")
+    p = sub.add_parser("trust", help="show every command .proofmark.toml sets, then trust the file (records its hash)")
+    p.add_argument("--repo")
+    p.add_argument("--yes", action="store_true", help="trust without asking (needed when stdin isn't a terminal)")
     a = ap.parse_args(argv)
     if a.repo and not Path(a.repo).expanduser().is_dir():
         print(f"proofmark_config: --repo {a.repo}: no such folder", file=sys.stderr)
         return 2
     cfg = load(a.repo)
+    if a.cmd == "trust":
+        return _trust_cli(cfg, a.yes)
     if a.cmd == "get":
         try:
             v = cfg.get(a.key)
@@ -849,6 +1145,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"note: {msg}")
         for msg in cfg.problems:
             print(f"problem: {msg}")
+        _print_trust(cfg)
         if cfg.problems:
             return 1
         print(f"ok: {cfg.source}" if cfg.source else "ok")
@@ -858,10 +1155,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     print(f"root: {cfg.root}")
     print(f"source: {cfg.source or '(none)'}")
-    for msg in cfg.notes:
+    for msg in cfg.notes + cfg.missing_files():
         print(f"note: {msg}")
     for msg in cfg.problems:
         print(f"problem: {msg}")
+    _print_trust(cfg)
     over = cfg.overridden
     for key, v in _flat(cfg.as_dict()):
         mark = (f"  (from ${over[key]})" if key in over else "  (derived)" if key in cfg.derived

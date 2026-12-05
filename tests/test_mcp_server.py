@@ -30,7 +30,6 @@ WORKFLOW = {"project_config", "review_package", "check_weakened", "select_tests"
             "check_coverage", "self_check",
             "verify_report", "metrics_round", "metrics_escaped", "metrics_report", "metrics_next",
             "delegate_start", "delegate_status", "delegate_cancel", "models", "github_issues"}
-WORKFLOW |= {"brief"}  # the role agents' briefs (tests/test_roles.py)
 
 # Answers the ten classes a project without ui.paths enables (no A11Y or DESIGN).
 GOOD_REPORT = """STATUS: done
@@ -44,6 +43,9 @@ DEVIATIONS: none
 NOTICED, NOT FIXED: none
 NEEDS: nothing
 """
+
+# Apart from the WORKFLOW literal, so another lane's edit to that literal merges without a conflict.
+WORKFLOW |= {"brief"}  # the role agents' briefs (tests/test_roles.py)
 
 
 _TRUST_DIR = None

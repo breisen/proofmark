@@ -50,15 +50,33 @@ A plugin agent (`agents/<role>.md`) replaces Claude Code's system prompt with it
 (Claude Code docs, "Subagents"), and its `tools:` list replaces the full built-in tool set. So for a role agent:
 
 - the residual's system prompt drops to the role body (1,000 to 1,500 tokens, held under 6,000 characters by
-  `tests/test_roles.py`), and the tool schemas to its six to eight tools;
-- the deferred-names list should shrink to the MCP servers its `tools:` list names (proofmark's), and the skill list
-  should drop out, since no role agent has the Skill tool; both are to be confirmed by measurement;
+  `tests/test_roles.py`), and the tool schemas to its five to seven built-in tools plus the proofmark tools it names;
+- the deferred-names list should shrink to the proofmark tools its `tools:` list names, and the skill list should drop
+  out, since no role agent has the Skill tool; both are to be confirmed by measurement;
 - CLAUDE.md still loads (the project's own rules belong there; `omitClaudeMd` exists but would drop them);
-- the brief replaces the hand-written lean brief and the rules it repeated, which now live in the agent's body.
+- the brief replaces the hand-written lean brief: the agent's body carries the role's rules, and the brief carries the
+  project's settings and the full check for each self-check class the project lists.
 
 Expected start: about 12 to 20k instead of 49k. That is an estimate until `metrics drift` and the metrics report show
-real role-agent starts; the plan's live budget test (a no-op agent of each role starts under about 15k) needs a real
-Claude Code session to spawn agents and is not in the unit tests.
+real role-agent starts.
+
+## The role agents' tools, and what is still open
+
+- **MCP tools in `tools:`.** The Subagents docs ("Available tools") say subagents inherit the session's MCP tools when
+  `tools:` is omitted, that an entry `mcp__<server>__*` grants every tool of one server, and that MCP tools are named
+  `mcp__<server>__<tool>`. A wildcard would give every role `delegate_start`, `metrics_round` and the rest, so each
+  role agent names its proofmark tools one by one, under the plugin's server name
+  (`mcp__plugin_proofmark_proofmark__<tool>`: plugin proofmark, server proofmark from `.mcp.json`), and
+  `tests/test_roles.py` holds each role to its list. The docs don't say whether a subagent's MCP tools are deferred
+  behind ToolSearch, so every role agent also has ToolSearch and its body says to load a proofmark tool with it.
+- **Naming a role agent.** The docs give plugin agents a scoped name, `<plugin>:<agent>` (`proofmark:implementer`),
+  for `@`-mentions and `claude --agent`, and reserve `:` for that. They show no example of the Agent tool's
+  `subagent_type` or a Workflow script's `agentType` with a scoped name: that `proofmark:<role>` works there is
+  expected, not documented.
+- **Open, needs a real Claude Code session:** spawn one role agent of each kind and check (1) it can call a proofmark
+  tool it names, (2) `subagent_type` / `agentType` accept `proofmark:<role>`, and (3) a no-op agent of each role starts
+  under about 15k tokens (the plan's live budget test, item 3). None of the three is in the unit tests; until they
+  are measured, treat item 3's 15k budget as unenforced.
 
 Agents in one stage with the same model, effort, agent type, tools and working folder share a cached prefix: Claude
 Code holds the rest of a fan-out until the first agent's response begins (Workflow docs, "Prompt caching in a

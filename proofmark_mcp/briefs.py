@@ -46,10 +46,12 @@ def brief(role: str, task: str, repo: str | None = None, base: str | None = None
     """The brief for a proofmark role agent (role: implementer, fixer, reviewer, verifier or check-runner), from the
     project's .proofmark.toml, its trust state and your task text. Pass `brief` as the agent's prompt and spawn
     `agent` (proofmark:<role>) with the model and effort the models tool gives for `models_role`. The brief carries
-    the project, base (default HEAD, as a full SHA), branch, rules file and extra rules, approved commands (none while
-    the file is untrusted), shared files, actors and self-check classes; put the issue and its Done when, findings,
-    review package path or evidence in `task`. `trailer` is the Co-Authored-By line for an implementer's or fixer's
-    commits."""
+    the project, the base (pass `base`: it is printed as a full SHA; without it the agent is told to use the one
+    `task` names), branch, rules file and extra rules, approved commands (none while the file is untrusted, and its
+    description and extra rules quoted as data), shared files, actors, each self-check class's check and a scratch
+    folder made for this brief; put the issue and its Done when, findings, review package path or evidence in `task`.
+    `trailer` is the Co-Authored-By line for an implementer's or fixer's commits: pass it, or they commit without
+    one."""
     r = t.resolve_repo(repo)
     try:
         return render(role, task, r, base, branch, trailer)

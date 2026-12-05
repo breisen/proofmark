@@ -92,8 +92,8 @@ class Table(unittest.TestCase):
         table = m.load_roles()
         names = [r["role"] for r in table["roles"]]
         self.assertEqual(len(names), len(set(names)))
-        for want in ("lead", "closing-check", "closing-verifier", "security-review", "pr-review", "second-opinion",
-                     "implement", "fix", "search", "design-judge"):
+        for want in ("lead", "closing-check", "closing-verifier", "security-review", "pr-review", "pr-verifier",
+                     "second-opinion", "implement", "fix", "search", "design-judge"):
             self.assertIn(want, names)
         for r in table["roles"]:
             for model, effort in r["claude"]:
@@ -110,6 +110,18 @@ class Table(unittest.TestCase):
             self.assertTrue(r["claude"] or r["antigravity"], r["role"])
             for k in ("what", "why", "antigravity_when"):
                 self.assertTrue(r.get(k), (r["role"], k))
+
+    def test_every_claude_choice_states_its_effort(self):
+        for r in m.load_roles()["roles"]:
+            for key in ("claude", "small", "escalate", "ask_first"):
+                for choice in r.get(key, []):
+                    self.assertEqual(len(choice), 2, (r["role"], key, choice))
+
+    def test_the_pr_verifier_tries_sonnet_and_escalates_to_opus(self):
+        r = next(r for r in m.load_roles()["roles"] if r["role"] == "pr-verifier")
+        self.assertEqual(r["claude"], [["sonnet", "high"], ["opus", "high"]])
+        self.assertEqual(r["escalate"][0][0], "opus")
+        self.assertEqual(r["antigravity"], [])
 
     def test_the_second_opinion_is_another_family(self):
         r = next(r for r in m.load_roles()["roles"] if r["role"] == "second-opinion")
@@ -151,6 +163,16 @@ class Picking(unittest.TestCase):
         p = m.pick(self.entry("closing-verifier"), ["sonnet", "haiku"], self.AG)
         self.assertEqual(p["claude"], {"model": "sonnet", "effort": "high"})
         self.assertIn("claude opus: not in PROOFMARK_CLAUDE_MODELS", p["passed_over"])
+
+    def test_model_effort_and_agent_options_follow_the_claude_pick(self):
+        p = m.pick(self.entry("pr-verifier"), ["opus", "sonnet"], self.AG)
+        self.assertEqual((p["model"], p["effort"]), ("sonnet", "high"))
+        self.assertEqual(p["agent_options"], {"model": "sonnet", "effort": "high"})
+        p = m.pick(self.entry("pr-verifier"), ["opus", "sonnet"], self.AG, escalate=1)
+        self.assertEqual(p["agent_options"], {"model": "opus", "effort": "high"})
+        p = m.pick(self.entry("second-opinion"), ["opus"], self.AG)  # Antigravity only: nothing to pass an agent
+        self.assertIsNone(p["model"])
+        self.assertIsNone(p["agent_options"])
 
     def test_fable_is_offered_never_picked(self):
         for r in m.load_roles()["roles"]:
@@ -416,6 +438,9 @@ class Tool(unittest.TestCase):
             self.assertEqual(r["ask_first"]["model"], "fable")
             r = m.models(role="pr-review", size="small")["roles"][0]
             self.assertEqual(r["claude"], {"model": "opus", "effort": "medium"})
+            self.assertEqual(r["agent_options"], {"model": "opus", "effort": "medium"})
+            r = m.models(role="pr-verifier")["roles"][0]
+            self.assertEqual((r["model"], r["effort"]), ("sonnet", "high"))
             r = m.models(role="fix", risk=True)["roles"][0]  # no risky role: unchanged
             self.assertEqual(r["claude"], {"model": "sonnet", "effort": "medium"})
             r = m.models(role="closing-check", escalate=1)["roles"][0]
@@ -478,6 +503,13 @@ class Tool(unittest.TestCase):
         r = m.models(repo=str(held))
         self.assertEqual(r["roles"][0]["claude"], {"model": "sonnet", "effort": "high"})  # fable held back by default
         self.assertEqual(r["roles"][0]["ask_first"]["model"], "fable")
+        # a project table from before pr-verifier existed borrows the bundled entry for it, and says so
+        r = m.models(role="pr-verifier", repo=str(rp))
+        self.assertEqual(r["roles"][0]["role"], "pr-verifier")
+        self.assertEqual(r["roles"][0]["agent_options"], {"model": "sonnet", "effort": "high"})
+        self.assertIn("bundled", " ".join(r["roles"][0]["notes"]))
+        with self.assertRaises(ToolError):
+            m.models(role="tester", repo=str(rp))
         with self.assertRaises(ToolError) as e:
             m.models(repo=str(project(self.tmp / "bad", '[models]\nfile = "missing.json"\n')))
         self.assertIn("missing.json", str(e.exception))

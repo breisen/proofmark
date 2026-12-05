@@ -136,6 +136,9 @@ def _register_workflow_tools(server: MCPServer) -> None:
     server.tool(annotations=KILLS_JOB)(d.delegate_cancel)
     server.tool(annotations=NETWORK)(m.models)
     server.tool(annotations=NETWORK)(gh.github_issues)
+    from . import planning as pl
+    server.tool(annotations=READ)(pl.verify_plan)
+    server.tool(annotations=READ)(pl.status_digest)
 
 
 def build_main_server() -> MCPServer:

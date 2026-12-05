@@ -29,7 +29,8 @@ DEV_ONLY = {"fixture_repo", "run_script", "plugin_check", "metrics_log", "server
 WORKFLOW = {"project_config", "review_package", "check_weakened", "select_tests", "revert_proof", "test_first",
             "check_coverage", "self_check",
             "verify_report", "metrics_round", "metrics_escaped", "metrics_report", "metrics_next",
-            "delegate_start", "delegate_status", "delegate_cancel", "models", "github_issues"}
+            "delegate_start", "delegate_status", "delegate_cancel", "models", "github_issues",
+            "verify_plan", "status_digest"}
 
 # Answers the ten classes a project without ui.paths enables (no A11Y or DESIGN).
 GOOD_REPORT = """STATUS: done

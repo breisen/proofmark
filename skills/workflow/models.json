@@ -53,6 +53,15 @@
       "why": "Anthropic names Opus 5.5 as strong at code review. A small change with no risk line takes medium effort: there is less to hold at once, and most changes are small. Tell reviewers to report everything and sort afterwards; asking for high severity only lowers recall."
     },
     {
+      "role": "pr-verifier",
+      "what": "Verifiers of a pr-review round's findings: the batches and audit sample verify_plan returns, with fresh context.",
+      "claude": [["sonnet", "high"], ["opus", "high"]],
+      "escalate": [["opus", "high"]],
+      "antigravity": [],
+      "antigravity_when": "never",
+      "why": "Refuting one finding is narrower than finding it, and verifiers rejected about 2% of findings when Opus ran them, so Sonnet first is worth trying; the audited sample shows whether it holds, and the ladder goes to Opus when it doesn't. Tell it to run a real check."
+    },
+    {
       "role": "second-opinion",
       "what": "One extra reviewer from another model family, beside pr-review or closing-check reviewers. It gets the same review package.",
       "claude": [],

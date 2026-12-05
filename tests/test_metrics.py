@@ -813,6 +813,158 @@ class Efficiency(unittest.TestCase):
             for k, v in old.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
+    # ------------------------------------------------------------------------------------- review fixes (round 1)
+
+    def tools(self):
+        """proofmark_mcp.tools with this test's log and repository in the environment (restored afterwards)."""
+        sys.path.insert(0, str(ROOT))
+        from proofmark_mcp import tools as t
+        keys = ("PROOFMARK_METRICS_LOG", "PROOFMARK_REPO")
+        old = {k: os.environ.get(k) for k in keys}
+        os.environ.update(PROOFMARK_METRICS_LOG=str(self.log), PROOFMARK_REPO=str(self.repo))
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+                                 for k, v in old.items()])
+        return t
+
+    def test_an_explicit_fixed_stands_when_findings_dont_say(self):
+        t = self.tools()
+        r = t.metrics_round(change="c1", round=1, findings=[{"verdict": "confirmed", "gates": True}], fixed=1,
+                            action="stop")
+        self.assertEqual(json.loads(r["logged"].split(": ", 1)[1])["fixed"], 1)
+        # When a finding says, the findings decide.
+        with self.assertRaises(t.ToolError) as cm:
+            t.metrics_round(change="c2", round=1, fixed=1, action="stop",
+                            findings=[{"verdict": "confirmed", "gates": True, "fixed": False}])
+        self.assertIn("1 gating finding(s) unfixed", str(cm.exception))
+
+    def test_stop_is_refused_while_an_unresolved_finding_gates(self):
+        t = self.tools()
+        with self.assertRaises(t.ToolError) as cm:
+            t.metrics_round(change="c5", round=1, findings=[{"verdict": "unresolved", "gates": True}], action="stop")
+        self.assertIn("1 unresolved gating finding(s)", str(cm.exception))
+        self.assertEqual(self.records(), [])
+        # An unresolved finding that doesn't gate doesn't hold the stop; re-review is fine either way.
+        t.metrics_round(change="c5", round=1, findings=[{"verdict": "unresolved", "gates": False}], action="stop")
+        t.metrics_round(change="c6", round=1, findings=[{"verdict": "unresolved", "gates": True}],
+                        action="re-review")
+
+    def test_fixed_is_stored_only_when_given(self):
+        self.assertEqual(self.round("claude/f", 1, 1).returncode, 0)
+        self.assertEqual(self.round("claude/f", 2, 1, "--fixed", "0").returncode, 0)
+        a, b = self.records()
+        self.assertNotIn("fixed", a)
+        self.assertEqual(b["fixed"], 0)
+        t = self.tools()
+        r = t.metrics_round(change="claude/g", round=1, gating=0, other=0)
+        self.assertNotIn("fixed", json.loads(r["logged"].split(": ", 1)[1]))
+
+    def test_drift_text_prints_any_character_through_a_narrow_pipe(self):
+        self.agent("x1", {"agentType": "proofmark:reviewer", "description": "Review a → b 审查",
+                          "model": "claude-haiku-5-5"}, model="claude-haiku-5-5", effort="low")
+        env = {k: v for k, v in self.env.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+        env["PYTHONIOENCODING"] = "cp1252"  # what a pipe gets on Windows
+        p = subprocess.run([sys.executable, str(METRICS), "drift", "--repo", str(self.repo)], capture_output=True,
+                           env=env)
+        self.assertEqual(p.returncode, 0, p.stderr.decode("utf-8", "replace"))
+        self.assertIn("Review a → b 审查", p.stdout.decode("utf-8"))
+
+    def test_a_malformed_round_record_is_named_not_a_traceback(self):
+        self.log.write_text(json.dumps({"kind": "round", "change": "c3", "round": "x", "project": "app"}) + "\n"
+                            + json.dumps({"kind": "round", "change": "c4", "round": 1, "gating": "2",
+                                          "project": "app"}) + "\n", encoding="utf-8")
+        for args in (("round", "--change", "c3", "--round", "2", "--gating", "0", "--other", "0"),
+                     ("report", "--split", "none"), ("report", "--by", "change")):
+            p = self.metrics(*args)
+            self.assertEqual(p.returncode, 2, (args, p.stderr))
+            self.assertNotIn("Traceback", p.stderr)
+            self.assertIn(":1 is a round record whose round 'x' isn't a whole number", p.stderr)
+        self.log.write_text(self.log.read_text(encoding="utf-8").splitlines(True)[1], encoding="utf-8")
+        p = self.metrics("report", "--split", "none")
+        self.assertIn(":1 is a round record whose gating '2'", p.stderr)
+        # Another project's bad record isn't this project's problem.
+        self.log.write_text(json.dumps({"kind": "round", "change": "c3", "round": "x", "project": "elsewhere"}) + "\n",
+                            encoding="utf-8")
+        self.assertEqual(self.round("c3", 1).returncode, 0)
+
+    def test_audit_history_is_empty_not_an_error_on_a_bad_log(self):
+        t = self.tools()
+        self.log.write_text('{"kind": "round", "change": "x", "round": 1, "audited": 3\n', encoding="utf-8")
+        r = t.audit_rejection_rate()
+        self.assertEqual((r["audited"], r["rejected"], r["rate"]), (0, 0, None))
+        self.assertIn("isn't JSON", r["note"])
+        os.environ["PROOFMARK_REPO"] = str(self.tmp / "no-such-folder")
+        self.assertIsNone(t.audit_rejection_rate()["rate"])
+
+    def test_a_branch_name_used_again_later_starts_its_rounds_over(self):
+        old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=200)).isoformat(timespec="seconds")
+        self.log.write_text("".join(json.dumps({"kind": "round", "change": "claude/docs", "round": n, "gating": 0,
+                                                "other": 0, "tier": "deep", "project": "app", "at": old}) + "\n"
+                                    for n in (1, 2)), encoding="utf-8")
+        p = self.round("claude/docs", 1, 0, "--tier", "light")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p = self.round("claude/docs", 1, 0)  # the new stretch's own rounds still count
+        self.assertIn("round 1 isn't after round 1", p.stderr)
+        self.assertIn("pull request's number", p.stderr)
+
+    def test_weighted_cost_puts_every_model_in_opus_terms(self):
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+        loader = SourceFileLoader("metrics_script2", str(METRICS))
+        m = importlib.util.module_from_spec(importlib.util.spec_from_loader("metrics_script2", loader))
+        loader.exec_module(m)
+        u = {"input_tokens": 1000, "output_tokens": 100}
+        opus = m.weighted("claude-opus-5-5", u)
+        self.assertEqual(opus, 1500)
+        self.assertEqual(m.weighted("claude-sonnet-5-5", u), opus * 0.5)
+        self.assertEqual(m.weighted("claude-haiku-5-5", u), opus * 0.025)
+        self.assertEqual(m.weighted("claude-fable-5-2", u), opus * 2)
+
+    def test_the_comparison_counts_bugs_that_escaped_per_switch_set(self):
+        at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        on = {"verify_plan": True}
+        lines = [{"kind": "round", "change": "claude/cut", "round": 1, "gating": 0, "other": 0, "tier": "light",
+                  "experiments": on, "project": "app", "at": at},
+                 {"kind": "escaped", "change": "claude/cut", "found_by": "user", "experiments": {}, "project": "app",
+                  "at": at},
+                 {"kind": "escaped", "change": "unknown", "found_by": "user", "experiments": {}, "project": "app",
+                  "at": at}]
+        self.log.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+        ex = json.loads(self.metrics("report", "--json", "--split", "none").stdout)["experiments"]
+        self.assertEqual(ex["verify_plan"]["light"]["escaped"], 1)  # the change's switches, not the bug record's
+        self.assertEqual(ex["none"]["no round logged"]["escaped"], 1)
+        text = self.metrics("report", "--split", "none").stdout
+        self.assertIn("escaped", text)
+        self.assertIn("count as two", text)  # the plain report says it doesn't join a branch to its PR
+
+    def test_drift_tells_closing_checks_and_phases_before_a_first_word(self):
+        # A closing check described as a review, on opus medium (pr-review's small list): drift for closing-check.
+        self.agent("c1", {"agentType": "general-purpose", "description": "Review the batch (closing check)",
+                          "model": "claude-opus-5-5"}, effort="medium")
+        # A security review described as "Review ...", on opus max: its own role's model.
+        self.agent("s1", {"agentType": "general-purpose", "description": "Review auth for security",
+                          "model": "claude-opus-5-5"}, effort="max")
+        # The workflow phase outranks the description's first word.
+        self.agent("v1", {"agentType": "workflow-subagent", "description": "Review finding 2", "workflowPhase": "Verify",
+                          "model": "claude-opus-5-5"}, effort="high")
+        r = self.drift()
+        self.assertEqual(r["by_role"]["closing-check"]["drift"], 1)
+        self.assertEqual(r["by_role"]["security-review"]["drift"], 0)
+        self.assertEqual(r["by_role"]["closing-verifier"]["told_by"], {"workflow phase": 1})
+        self.assertNotIn("pr-review", r["by_role"])
+        self.assertIn("role told by", self.metrics("drift").stdout)
+
+    def test_drift_accepts_a_risky_roles_models(self):
+        (self.repo / "roles.json").write_text(json.dumps({"roles": [
+            {"role": "pr-review", "claude": [["opus", "high"]], "escalate": [["opus", "xhigh"]],
+             "risky": "security-review"},
+            {"role": "security-review", "claude": [["opus", "max"]]}]}), encoding="utf-8")
+        self.set_toml('[models]\nfile = "roles.json"\n')
+        self.agent("r1", {"agentType": "proofmark:reviewer", "description": "pr-review", "model": "claude-opus-5-5"},
+                   effort="max")
+        r = self.drift()
+        self.assertEqual(r["by_role"]["pr-review"]["drift"], 0)
+        self.assertIn("opus max", r["by_role"]["pr-review"]["expected"])
+
 
 if __name__ == "__main__":
     unittest.main()

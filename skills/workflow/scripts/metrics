@@ -14,10 +14,12 @@ with --github, the GitHub CLI. Writes only the metrics log.
       pull requests and their size (lines added and removed).
       The log is shared by every project on the machine: a report reads this project's records (and old ones that
       name no project); --all-projects reads every project's. Transcripts are always this project's.
-      Every report weighs tokens by what they cost (see WEIGHTS below): weighted_k is input-token equivalents. With
+      Every report weighs tokens by what they cost (see WEIGHTS below): weighted_k is Opus input-token equivalents. With
       --by change it also compares the [experiments] switches: weighted cost per change and gating findings per
       round, by review tier, for each set of switches the rounds were logged under, with how many changes each
-      figure rests on. The plain report compares the rounds alone the same way.
+      figure rests on, and the bugs found after merge (escaped records) against each set. The plain report
+      compares the rounds alone the same way, by the change id as logged: a branch and the pull request number
+      it went into count as two changes there, where --by change joins them.
   metrics round --change ID --round N --gating G --other O [--confirmed C --rejected R --unresolved U]
                 [--fix-induced F] [--fixed X] [--tests-added T] [--classes CLASS,CLASS] [--note TEXT]
                 [--tier none|light|standard|deep] [--action stop|re-review|escalate|tell-owner]
@@ -34,15 +36,21 @@ with --github, the GitHub CLI. Writes only the metrics log.
         fix_induced or fixed above gating, audit_rejected above audited;
         a round number not above every round already logged for the change (gaps are fine: a round may be skipped);
         a tier below one an earlier round of the change logged (a tier only goes up within a change);
-        --action stop while gating findings are left unfixed (gating above fixed).
+        --action stop while gating findings are left unfixed (gating above fixed). The counts can't say whether an
+        unresolved finding gates; the metrics_round tool, given findings, also refuses stop while one does.
+      "Logged for the change" means its latest stretch: records under a week apart (GAP_DAYS), the last within a
+      week, so a branch name used again later starts over. --fixed, like the audit counts, is stored only when
+      given. A round record whose numbers aren't whole numbers stops every command, naming its log line.
       Every record (round and escaped) also stores the project's [experiments] switches as they were when written.
   metrics drift [--since DATE] [--json] [--limit N]
       Which model and effort each Claude Code subagent actually ran with, against what the models table
       (models.file, or the bundled models.json) gives its role. The model comes from the subagent's .meta.json
       beside its transcript (else the model its calls name); the effort from the transcript's lines (Claude Code
       writes it there, not in .meta.json). The role is told, in this order, from the agent type (proofmark:reviewer,
-      or a role name), from the description's first word (pr-review: ..., verify: ...) and from the Workflow phase
-      (Review, Verify, Fix, Implement, Build); an agent whose role can't be told is counted apart. inherited counts
+      or a role name), from a description naming a closing check or a security review (closing, security), from
+      the Workflow phase (Review, Verify, Fix, Implement, Build) and from the description's first word (pr-review:
+      ..., verify: ...); each role says how many were told which way. An agent whose role can't be told is counted
+      apart. A role whose entry names a `risky` role may also run with that role's models. inherited counts
       agents started without naming a model (.meta.json's modelNotNamed): they ran on the session's model.
   metrics escaped --change ID --found-by owner|dev|review|ci|user [--class CLASS] [--issue N] [--note TEXT]
       Log a bug found in code that had already been merged.
@@ -81,15 +89,19 @@ MIN_CHANGE_FRESH = 100_000
 # Nothing under this counts as a change, PR or not: a session that only linked a pull request someone else wrote.
 MIN_ANY_CHANGE = 10_000
 
-# Weighted cost, in input-token equivalents of the call's own model: each kind of token at its price over the
-# model's plain input price. Cache reads 0.1; cache writes 1.25 for the five-minute cache and 2 for the one-hour
-# cache (usage.cache_creation splits them; without the split all are taken as five-minute); output at the model's
-# output price over its input price, from OUTPUT_RATIO by the model id's family (Anthropic's list prices: 5 for every
-# current Claude model; fable is assumed the same), else DEFAULT_OUTPUT_RATIO. Thinking tokens are billed as output
-# and are already in output_tokens. Weighted cost compares changes on the same model mix; it isn't dollars.
+# Weighted cost, in Opus input-token equivalents: each kind of token at its price over the model's plain input
+# price, times the model's input price over Opus's (INPUT_PRICE), so a change whose agents ran on a cheaper model
+# shows the saving. Cache reads 0.1; cache writes 1.25 for the five-minute cache and 2 for the one-hour cache
+# (usage.cache_creation splits them; without the split all are taken as five-minute); output at the model's output
+# price over its input price, from OUTPUT_RATIO by the model id's family, else DEFAULT_OUTPUT_RATIO. Both tables are
+# Anthropic's list prices for each family's current model (2026-11: Opus $4, Sonnet $2, Haiku $0.10, Fable $8 per
+# million input tokens; output 5x input for all four); an unknown family is priced as Opus. Thinking tokens are
+# billed as output and are already in output_tokens. It isn't dollars: multiply by Opus's input price for that.
 WEIGHTS = {"input": 1.0, "cache_read": 0.1, "cache_write_5m": 1.25, "cache_write_1h": 2.0}
 OUTPUT_RATIO = {"opus": 5.0, "sonnet": 5.0, "haiku": 5.0, "fable": 5.0}
 DEFAULT_OUTPUT_RATIO = 5.0
+INPUT_PRICE = {"opus": 1.0, "sonnet": 0.5, "haiku": 0.025, "fable": 2.0}
+DEFAULT_INPUT_PRICE = 1.0
 FAMILIES = ("opus", "sonnet", "haiku", "fable")
 # Review tiers in rising order, and what a round says comes next.
 TIERS = ("none", "light", "standard", "deep")
@@ -111,16 +123,17 @@ def family(model):
 
 
 def weighted(model, u):
-    """A call's usage in input-token equivalents (see WEIGHTS)."""
+    """A call's usage in Opus input-token equivalents (see WEIGHTS)."""
     n = lambda k, d=u: int((d or {}).get(k) or 0)  # noqa: E731
     write = n("cache_creation_input_tokens")
     split = u.get("cache_creation") if isinstance(u.get("cache_creation"), dict) else None
     hour = n("ephemeral_1h_input_tokens", split) if split else 0
     hour = min(hour, write)
     ratio = OUTPUT_RATIO.get(family(model), DEFAULT_OUTPUT_RATIO)
-    return (n("input_tokens") * WEIGHTS["input"] + n("cache_read_input_tokens") * WEIGHTS["cache_read"]
-            + (write - hour) * WEIGHTS["cache_write_5m"] + hour * WEIGHTS["cache_write_1h"]
-            + n("output_tokens") * ratio)
+    price = INPUT_PRICE.get(family(model), DEFAULT_INPUT_PRICE)
+    return price * (n("input_tokens") * WEIGHTS["input"] + n("cache_read_input_tokens") * WEIGHTS["cache_read"]
+                    + (write - hour) * WEIGHTS["cache_write_5m"] + hour * WEIGHTS["cache_write_1h"]
+                    + n("output_tokens") * ratio)
 
 
 def switches_label(rec):
@@ -266,6 +279,9 @@ def read_log():
                 except json.JSONDecodeError:
                     die(f"{LOG}:{n} isn't JSON; fix or remove that line")
                 if ALL_PROJECTS or not isinstance(r, dict) or r.get("project") in (None, "", PROJECT):
+                    why = bad_round(r) if isinstance(r, dict) and r.get("kind") == "round" else None
+                    if why:  # every reader sums these fields: refuse it here, by its line, not with a traceback
+                        die(f"{LOG}:{n} is a round record whose {why}; fix or remove that line")
                     out.append(r)
     return out
 
@@ -420,14 +436,21 @@ def change_label(rounds):
     return label, tier
 
 
-def compare(changes):
+def compare(changes, escaped=()):
     """The experiments comparison: for each set of switches, then each tier, how many changes, their rounds and
     gating findings per round and, where `changes` gives a change's weighted cost (in tokens; None = not known), the
-    median weighted cost per change and how many changes it rests on. `changes` is [(rounds, weighted), ...]."""
+    median weighted cost per change and how many changes it rests on. `changes` is [(rounds, weighted), ...].
+    `escaped` (escaped records) adds the bugs found after merge to the group of the change they name, matched by its
+    logged change id; a bug naming no change with logged rounds goes under the switches it was logged with, tier
+    "no round logged"."""
     out = {}
+    new = lambda: {"changes": 0, "rounds": 0, "gating": 0, "_cost": []}  # noqa: E731
+    group_of = {}
     for rounds, cost in changes:
         label, tier = change_label(rounds)
-        g = out.setdefault(label, {}).setdefault(tier, {"changes": 0, "rounds": 0, "gating": 0, "_cost": []})
+        for r in rounds:
+            group_of[(r.get("project"), str(r.get("change")))] = (label, tier)
+        g = out.setdefault(label, {}).setdefault(tier, new())
         g["changes"] += 1
         g["rounds"] += len(rounds)
         g["gating"] += sum(int(r.get("gating") or 0) for r in rounds)
@@ -436,6 +459,10 @@ def compare(changes):
                 g[f] = g.get(f, 0) + sum(int(r.get(f) or 0) for r in rounds)
         if cost is not None:
             g["_cost"].append(cost)
+    for e in escaped:
+        label, tier = group_of.get((e.get("project"), str(e.get("change"))), (switches_label(e), "no round logged"))
+        g = out.setdefault(label, {}).setdefault(tier, new())
+        g["escaped"] = g.get("escaped", 0) + 1
     for label in out.values():
         for g in label.values():
             g["gating_per_round"] = round(g["gating"] / g["rounds"], 2) if g["rounds"] else None
@@ -520,7 +547,8 @@ def report(a):
     for r in log:
         if r.get("kind") == "round":
             by_change_id.setdefault((r.get("project"), str(r.get("change"))), []).append(r)
-    res["experiments"] = compare(list((rs, None) for rs in by_change_id.values()))
+    res["experiments"] = compare(list((rs, None) for rs in by_change_id.values()),
+                                 [r for r in log if r.get("kind") == "escaped"])
     for r in log:
         if r.get("kind") != "round":
             continue
@@ -893,7 +921,8 @@ def by_change(a, split, keep):
         notes.append("fresh tokens on no change branch (sessions on main, a detached HEAD or a placeholder "
                      "throughout), left out of the per-change figures: "
                      + ", ".join(f"{k} {v}k" for k, v in unattributed.items()))
-    experiments = compare([r["_compare"] for r in counted])
+    experiments = compare([r["_compare"] for r in counted],
+                          [r for r in read_log() if r.get("kind") == "escaped" and keep(r.get("at"))])
     for r in rows:
         del r["_compare"]
     shown = rows if a.limit is None else (rows[-a.limit:] if a.limit else [])
@@ -915,8 +944,9 @@ def show_changes(res):
     head = f"split at {res['split']}" if res["split"] else "by ISO week"
     print(f"{res['project']}: workflow cost per change ({head}{', since ' + res['since'] if res['since'] else ''})\n")
     print("A change is a branch, or the pull request its branches went into. fresh: new input and output tokens, lead\n"
-          "and its Claude Code agents together. weighted: every token at its price, in input-token equivalents\n"
-          "(cache reads 0.1, cache writes 1.25 or 2, output at the model's output/input price ratio). agy: delegated\n"
+          "and its Claude Code agents together. weighted: every token at its price, in Opus input-token equivalents\n"
+          "(cache reads 0.1, cache writes 1.25 or 2, output at the model's output/input price ratio, each model\n"
+          "at its input price over Opus's). agy: delegated\n"
           "(Antigravity) jobs' own tokens, counted apart.")
     if not res["summary"]:
         print("  nothing yet\n")
@@ -930,7 +960,7 @@ def show_changes(res):
     if res.get("experiments"):
         print("Experiments: per set of [experiments] switches the change's rounds were logged under, then per review\n"
               "tier (the highest its rounds logged): changes, gating findings per round, median weighted cost per\n"
-              "change.")
+              "change, and bugs found after merge (escaped) in changes whose logged id they name.")
         for label, tiers in res["experiments"].items():
             print(f"  {label}")
             for tier, g in tiers.items():
@@ -975,13 +1005,16 @@ def show(res):
     sections = [
         ("Agents (from transcripts). Tokens in thousands (_k) or millions (_m). peak: the context at its largest, as an\n"
          "agent's completion notice reports it. fresh: new input and output (no cache reads). processed: fresh plus\n"
-         "the cached context re-read on every call. weighted: the cost, every token at its price, in input-token\n"
-         "equivalents (cache reads 0.1, cache writes 1.25 or 2, output at the model's output/input price ratio).",
+         "the cached context re-read on every call. weighted: the cost, every token at its price, in Opus input-token\n"
+         "equivalents (cache reads 0.1, cache writes 1.25 or 2, output at the model's output/input price ratio,\n"
+         "each model at its input price over Opus's).",
          "agents"),
         ("Lead sessions (from transcripts)", "leads"),
         ("Review rounds (from the log)", "rounds"),
         ("Experiments (from the log): per set of [experiments] switches the rounds were logged under, then per\n"
-         "review tier, the changes and gating findings per round. Cost per change: metrics report --by change.",
+         "review tier, the changes, gating findings per round and bugs found after merge (escaped). A change here is\n"
+         "a change id as logged: a branch and its pull request's number count as two. Cost per change, with branches\n"
+         "joined to their pull requests: metrics report --by change.",
          "experiments"),
         ("Models (from the log). round: who reviewed, and what its rounds found. finder: findings per model that\n"
          "found them; only_it counts confirmed findings no other model in that round found.", "models"),
@@ -1034,27 +1067,60 @@ def by_model(s):
     return v
 
 
+def last_stretch(rounds):
+    """A change's rounds in its latest stretch of activity: records no more than GAP_DAYS apart, the latest within
+    GAP_DAYS of now. Older ones belong to an earlier change that used the same name (as --by change splits a branch).
+    A record with no time can't be placed, so it always counts."""
+    timed = sorted(((t, i) for i, t in enumerate(epoch(r.get("at")) for r in rounds) if t is not None),
+                   reverse=True)
+    keep = [r for r in rounds if epoch(r.get("at")) is None]
+    edge = dt.datetime.now(dt.timezone.utc).timestamp()
+    for t, i in timed:
+        if edge - t > GAP_DAYS * 86400:
+            break
+        keep.append(rounds[i])
+        edge = t
+    return keep
+
+
+# Count fields of a round record: whole numbers when present. read_log refuses a record that breaks this, so every
+# reader can do sums on them.
+ROUND_COUNTS = ("gating", "other", "confirmed", "rejected", "unresolved", "fix_induced", "fixed", "tests_added",
+                "verified", "auto_accepted", "audited", "audit_rejected")
+
+
+def bad_round(r):
+    """Why a round record's numbers can't be read, or None."""
+    whole = lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0  # noqa: E731
+    if not whole(r.get("round")) or r["round"] < 1:
+        return f"round {r.get('round')!r} isn't a whole number from 1"
+    bad = [f"{k} {r[k]!r}" for k in ROUND_COUNTS if r.get(k) is not None and not whole(r[k])]
+    return f"{', '.join(bad)}: not a whole number" if bad else None
+
+
 def round_problems(a, log):
     """Why a round can't be logged as given, against the rounds already logged for its change (this project's, and
     those that name no project). Empty when it can."""
     probs = []
+    fixed = a.fixed or 0
     if a.fix_induced > a.gating:
         probs.append(f"fix_induced ({a.fix_induced}) is above gating ({a.gating}): it counts gating findings in code "
                      "the last fixes added, so it can't be more than gating")
-    if a.fixed > a.gating:
-        probs.append(f"fixed ({a.fixed}) is above gating ({a.gating}): it counts the gating findings fixed")
+    if fixed > a.gating:
+        probs.append(f"fixed ({fixed}) is above gating ({a.gating}): it counts the gating findings fixed")
     if (a.audit_rejected or 0) > (a.audited or 0):
         probs.append(f"audit_rejected ({a.audit_rejected}) is above audited ({a.audited or 0})")
-    if a.action == "stop" and a.gating > a.fixed:
-        probs.append(f"action stop with {a.gating - a.fixed} gating finding(s) unfixed (gating {a.gating}, fixed "
-                     f"{a.fixed}): fix them and give --fixed, or choose re-review, escalate or tell-owner")
-    earlier = [r for r in log if isinstance(r, dict) and r.get("kind") == "round"
-               and str(r.get("change")) == str(a.change)]
+    if a.action == "stop" and a.gating > fixed:
+        probs.append(f"action stop with {a.gating - fixed} gating finding(s) unfixed (gating {a.gating}, fixed "
+                     f"{fixed}): fix them and give --fixed, or choose re-review, escalate or tell-owner")
+    earlier = last_stretch([r for r in log if isinstance(r, dict) and r.get("kind") == "round"
+                            and str(r.get("change")) == str(a.change)])
     if earlier:
-        last = max(int(r.get("round") or 0) for r in earlier)
+        last = max(r["round"] for r in earlier)
         if a.round <= last:
-            probs.append(f"round {a.round} isn't after round {last}, already logged for {a.change}: rounds go up, "
-                         "one record each")
+            probs.append(f"round {a.round} isn't after round {last}, already logged for {a.change} in its latest "
+                         f"stretch (records under {GAP_DAYS} days apart): rounds go up, one record each (a new change "
+                         "reusing a branch name can log under its pull request's number)")
         tiers = [r["tier"] for r in earlier if r.get("tier") in TIERS]
         top = max(tiers, key=tier_rank) if tiers else None
         if a.tier and top and tier_rank(a.tier) < tier_rank(top):
@@ -1078,11 +1144,16 @@ def load_roles():
     return {r["role"]: r for r in roles if isinstance(r, dict) and isinstance(r.get("role"), str)}, None
 
 
-def expected(entry):
-    """Every [model, effort] the role may run with: its claude list, small, escalate and ask_first."""
+def expected(entry, roles=None):
+    """Every [model, effort] the role may run with: its claude list, small, escalate and ask_first, and, when its
+    `risky` names another role in `roles` (a risky change's review runs with that role's models), that role's
+    claude list."""
     out = []
-    for k in ("claude", "small", "escalate", "ask_first"):
-        for x in entry.get(k) or []:
+    risky = (roles or {}).get(entry.get("risky")) if isinstance(entry.get("risky"), str) else None
+    lists = [entry.get(k) for k in ("claude", "small", "escalate", "ask_first")]
+    lists += [risky.get("claude")] if isinstance(risky, dict) else []
+    for xs in lists:
+        for x in xs if isinstance(xs, list) else []:
             if isinstance(x, (list, tuple)) and x and isinstance(x[0], str):
                 pair = (family(x[0]), x[1] if len(x) > 1 and isinstance(x[1], str) else None)
                 if pair not in out:
@@ -1103,13 +1174,20 @@ def role_of(meta, roles):
     if r:
         return r, "agent type"
     desc = str(meta.get("description") or "")
-    m = re.match(r"\s*([A-Za-z][\w-]*)\s*[:\s]", desc + " ")
-    r = pick(m.group(1)) if m else None
+    words = set(re.findall(r"[a-z]+", desc.lower()))
+    # A closing check or security review is often described as "Review ..." or "Verify ...": its own words win.
+    special = ((("closing-verifier",) if words & {"verify", "verifier", "verification"} else ())
+               + ("closing-check",)) if "closing" in words else (("security-review",) if "security" in words else ())
+    r = next((x for x in special if x in roles), None)
     if r:
         return r, "description"
     r = pick(meta.get("workflowPhase"))
     if r:
         return r, "workflow phase"
+    m = re.match(r"\s*([A-Za-z][\w-]*)\s*[:\s]", desc + " ")
+    r = pick(m.group(1)) if m else None
+    if r:
+        return r, "description"
     return None, None
 
 
@@ -1135,7 +1213,7 @@ def drift(a):
             unknown["inherited"] += inherited
             unknown["ran"][ran] = unknown["ran"].get(ran, 0) + 1
             continue
-        ok_pairs = expected(roles[role])
+        ok_pairs = expected(roles[role], roles)
         fam = family(model)
         ok = any(fam == m and (effort is None or e is None or effort == e) for m, e in ok_pairs)
         firsts = [p for k in ("claude", "small") for p in expected({"claude": (roles[role].get(k) or [])[:1]})]
@@ -1170,7 +1248,8 @@ def show_drift(res):
         ran = ", ".join(f"{k} {v}" for k, v in sorted(g["ran"].items(), key=lambda t: -t[1]))
         print(f"  {role:18} agents {g['agents']}, drift {g['drift']}, on the table but not its first choice "
               f"{g['not_first_choice']}, inherited {g['inherited']}; ran {ran}; "
-              f"table: {', '.join(g['expected']) or 'no Claude model'}")
+              f"table: {', '.join(g['expected']) or 'no Claude model'}; role told by "
+              + ", ".join(f"{k} {v}" for k, v in sorted(g["told_by"].items())))
     u = res["unknown_role"]
     if u["agents"]:
         ran = ", ".join(f"{k} {v}" for k, v in sorted(u["ran"].items(), key=lambda t: -t[1]))
@@ -1203,9 +1282,9 @@ def main():
     o.add_argument("--round", required=True, type=nonneg)
     o.add_argument("--gating", required=True, type=nonneg)
     o.add_argument("--other", required=True, type=nonneg)
-    for k in ("confirmed", "rejected", "unresolved", "fix-induced", "tests-added", "fixed"):
+    for k in ("confirmed", "rejected", "unresolved", "fix-induced", "tests-added"):
         o.add_argument(f"--{k}", type=nonneg, default=0)
-    for k in ("verified", "auto-accepted", "audited", "audit-rejected"):
+    for k in ("fixed", "verified", "auto-accepted", "audited", "audit-rejected"):  # stored only when given
         o.add_argument(f"--{k}", type=nonneg, default=None)
     o.add_argument("--tier", choices=TIERS)
     o.add_argument("--action", choices=ACTIONS)
@@ -1226,6 +1305,9 @@ def main():
     d.add_argument("--json", action="store_true")
     d.add_argument("--limit", type=nonneg, default=20, help="list at most N drifted agents (default 20)")
     a = ap.parse_args()
+    for stream in (sys.stdout, sys.stderr):  # agents' descriptions and notes hold any character; a pipe may be cp1252
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     if a.repo is not None and not os.path.isdir(os.path.expanduser(a.repo)):
         die(f"--repo isn't a folder: {a.repo}")
     setup(os.path.expanduser(a.repo) if a.repo else None, getattr(a, "all_projects", False))
@@ -1252,11 +1334,11 @@ def main():
         if problems:
             die("round not logged: " + "; ".join(problems))
         optional = (("role", a.role), ("model", a.model), ("effort", a.effort), ("by_model", a.by_model),
-                    ("tier", a.tier), ("action", a.action), ("verified", a.verified),
+                    ("tier", a.tier), ("action", a.action), ("fixed", a.fixed), ("verified", a.verified),
                     ("auto_accepted", a.auto_accepted), ("audited", a.audited), ("audit_rejected", a.audit_rejected))
         append({"kind": "round", "change": str(a.change), "round": a.round, "gating": a.gating, "other": a.other,
                 "confirmed": a.confirmed, "rejected": a.rejected, "unresolved": a.unresolved,
-                "fix_induced": a.fix_induced, "fixed": a.fixed, "tests_added": a.tests_added,
+                "fix_induced": a.fix_induced, "tests_added": a.tests_added,
                 "classes": [c.strip().upper() for c in a.classes.split(",") if c.strip()], "note": a.note,
                 **{k: v for k, v in optional if v not in (None, "", {})}})
     else:

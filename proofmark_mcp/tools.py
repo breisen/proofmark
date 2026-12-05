@@ -1007,7 +1007,8 @@ def metrics_next(change: str, repo: str | None = None) -> dict[str, Any]:
 def metrics_round(change: str, round: int, gating: int | None = None, other: int | None = None, confirmed: int = 0,
                   rejected: int = 0, unresolved: int = 0, fix_induced: int = 0, tests_added: int = 0, classes: str = "",
                   note: str = "", findings: list[dict[str, Any]] | None = None, role: str = "", model: str = "",
-                  effort: str = "", tier: str = "", action: str = "", fixed: int = 0, verified: int | None = None,
+                  effort: str = "", tier: str = "", action: str = "", fixed: int | None = None,
+                  verified: int | None = None,
                   auto_accepted: int | None = None, audited: int | None = None, audit_rejected: int | None = None,
                   repo: str | None = None) -> dict[str, Any]:
     """Log one review round after its findings are sorted (§6 step 5), then say what §6 asks for next. `repo` (or
@@ -1022,11 +1023,15 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
     escalate, tell-owner). fixed counts the gating findings fixed and checked (needed for action stop while any
     gate). verified counts findings a verifier judged, auto_accepted those accepted on a recorded artifact with no
     verifier, audited and audit_rejected the backlog audit sample and how many of it the verifier rejected. With
-    `findings`, each may also carry `fixed`, `verified`, `auto_accepted` and `audited` (bools) and these are counted.
+    `findings`, each may also carry `fixed`, `verified`, `auto_accepted` and `audited` (bools); when any finding
+    carries one of these keys, that count is taken from the findings and the argument of the same name is ignored,
+    else the argument stands. Counts not given aren't stored (a reader can tell "not tracked" from 0).
     fix_induced counts gating findings only. The record is refused when it can't be right: fix_induced or fixed above
-    gating, audit_rejected above audited, a round not after every round logged for the change, a tier below an
-    earlier round's, or action stop with gating findings unfixed. Every record stores the project's [experiments]
-    switches."""
+    gating, audit_rejected above audited, a round not after the rounds logged for the change in its last stretch of
+    activity (records more than a week apart are a new change, as in the report's --by change), a tier below an
+    earlier round's in that stretch, or action stop with gating findings unfixed: confirmed gating findings above
+    fixed, or, with `findings`, any unresolved finding that gates (it may be a real bug nobody checked). Every record
+    stores the project's [experiments] switches."""
     by_model = None
     if findings is not None:
         conf = [f for f in findings if str(f.get("verdict", "")).lower() == "confirmed"]
@@ -1035,7 +1040,14 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
         confirmed, rejected = len(conf), sum(1 for f in findings if str(f.get("verdict", "")).lower() == "rejected")
         unresolved = sum(1 for f in findings if str(f.get("verdict", "")).lower() == "unresolved")
         fix_induced = sum(1 for f in conf if f.get("fix_induced") and f.get("gates"))
-        fixed = sum(1 for f in conf if f.get("fixed") and f.get("gates"))
+        if any("fixed" in f for f in findings):  # else the `fixed` given (or none) stands
+            fixed = sum(1 for f in conf if f.get("fixed") and f.get("gates"))
+        if action == "stop":
+            open_gates = sum(1 for f in findings if f.get("gates")
+                             and str(f.get("verdict", "")).lower() == "unresolved")
+            if open_gates:
+                raise ToolError(f"action stop with {open_gates} unresolved gating finding(s): settle them (verify) "
+                                "first, or choose re-review, escalate or tell-owner")
         if any("verified" in f for f in findings):
             verified = sum(1 for f in findings if f.get("verified"))
         if any("auto_accepted" in f for f in findings):
@@ -1069,7 +1081,9 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
     args = ["round", "--change", str(change), "--round", str(round), "--gating", str(gating), "--other", str(other),
             "--confirmed", str(confirmed), "--rejected", str(rejected), "--unresolved", str(unresolved),
             "--fix-induced", str(fix_induced), "--tests-added", str(tests_added), "--classes", classes, "--note", note,
-            "--role", role, "--model", model, "--effort", effort, "--fixed", str(fixed)]
+            "--role", role, "--model", model, "--effort", effort]
+    if fixed is not None:
+        args += ["--fixed", str(fixed)]
     if tier:
         args += ["--tier", tier]
     if action:
@@ -1089,11 +1103,16 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
 def audit_rejection_rate(repo: str | None = None) -> dict[str, Any]:
     """The backlog audit's record so far, from the metrics log's rounds: {audited, rejected, rate}. rate is rejected /
     audited, None before anything was audited. `repo` (or $PROOFMARK_REPO) limits it to that project's rounds (and
-    those that name no project); without one, every project's count."""
-    r = _optional_repo(repo)
-    project = _cfg(r).get("project.name") if r else None
+    those that name no project); without one, every project's count. It never raises for a bad log line or
+    repository: it returns no history and says why in `note`."""
+    try:
+        r = _optional_repo(repo)
+        project = _cfg(r).get("project.name") if r else None
+        log = _read_log()
+    except ToolError as e:  # verify_plan reads this: a bad log or repository means no history, not a failed plan
+        return {"audited": 0, "rejected": 0, "rate": None, "note": f"no audit history read: {e}"}
     audited = rejected = 0
-    for x in _read_log():
+    for x in log:
         if not isinstance(x, dict) or x.get("kind") != "round":
             continue
         if project and x.get("project") not in (None, "", project):
@@ -1126,7 +1145,7 @@ def metrics_report(split: str | None = None, since: str | None = None, github: b
     by="change" reports cost per change instead: each branch (or the pull request its branches went into) with its
     lead's and agents' fresh tokens, delegated jobs, review rounds and, with github=True, its size; limit keeps the
     latest N changes in the list. Token figures include a weighted cost (weighted_k: every token at its price, in
-    input-token equivalents), and `experiments` compares the [experiments] switches the rounds were logged under, by
+    Opus input-token equivalents, so cheaper models show their saving), and `experiments` compares the [experiments] switches the rounds were logged under, by
     review tier: changes, gating findings per round and, with by="change", median weighted cost per change.
     The log is shared by every project on this machine: the report covers the project of
     `repo` (or $PROOFMARK_REPO) unless all_projects is true. Without a repository it covers every project, and its

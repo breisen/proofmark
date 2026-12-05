@@ -1,0 +1,668 @@
+"""Tests for delegating a brief to agy: a fake agy (a Python script) works in the job's worktree, and the tools start,
+poll, check and cancel it. Every path is a temporary folder; the real ~/.cache and agy are never used. The tests start
+real processes and take about a minute and a half. Run with the project's .venv python: `python -m unittest tests/test_delegate.py`."""
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from ratchet_mcp import delegate as d  # noqa: E402
+from ratchet_mcp import tools as t  # noqa: E402
+
+WINDOWS = os.name == "nt"
+
+FAKE_AGY = r'''"""A fake agy: records its argv, then does what FAKE_AGY_MODE says."""
+import json, os, subprocess, sys, time
+
+mode = os.environ.get("FAKE_AGY_MODE", "ok")
+if os.environ.get("FAKE_AGY_ARGV"):
+    with open(os.environ["FAKE_AGY_ARGV"], "w", encoding="utf-8") as f:
+        json.dump({"argv": sys.argv[1:], "cwd": os.getcwd()}, f)
+if mode == "sleep":
+    time.sleep(120)
+    sys.exit(0)
+if mode == "trap":  # a child in agy's process group that ignores SIGTERM
+    child = subprocess.Popen(["sh", "-c", "trap '' TERM; sleep 600"])
+    with open(os.environ["FAKE_AGY_CHILD"], "w") as f:
+        f.write(str(child.pid))
+    time.sleep(120)
+    sys.exit(0)
+if mode == "autherr":  # agy answers, but with an error instead of a report
+    print(json.dumps({"status": "ERROR", "response": "Authentication required: run agy to sign in"}))
+    sys.exit(1)
+if mode == "fail":
+    print("agy: not signed in", file=sys.stderr)
+    sys.exit(3)
+if mode == "delay":
+    time.sleep(float(os.environ.get("FAKE_AGY_DELAY", "4")))
+if mode in ("review", "reviewdirty", "reviewsneaky"):  # a reviewer: reads, answers, changes nothing (or, wrongly, does)
+    if mode == "reviewdirty":
+        with open("docs/scratch.md", "w") as f:
+            f.write("left behind\n")
+    if mode == "reviewsneaky":  # commits on another branch, leaving the job's branch where it was
+        gitenv = {**os.environ, "GIT_AUTHOR_NAME": "fake agy", "GIT_AUTHOR_EMAIL": "agy@example.invalid",
+                  "GIT_COMMITTER_NAME": "fake agy", "GIT_COMMITTER_EMAIL": "agy@example.invalid"}
+        subprocess.run(["git", "checkout", "-q", "-b", os.environ["FAKE_AGY_SNEAK"]], check=True, env=gitenv)
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "sneaky"], check=True, env=gitenv)
+    print(json.dumps({"status": "SUCCESS", "response": "| x.py:9 | anon | important | gates |\nFINDINGS: 1",
+                      "duration_seconds": 1.0, "num_turns": 2, "usage": {"total_tokens": 9}}))
+    sys.exit(0)
+env = {**os.environ, "GIT_AUTHOR_NAME": "fake agy", "GIT_AUTHOR_EMAIL": "agy@example.invalid",
+       "GIT_COMMITTER_NAME": "fake agy", "GIT_COMMITTER_EMAIL": "agy@example.invalid"}
+
+
+def commit(path, text, subject):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    subprocess.run(["git", "add", path], check=True, env=env)
+    subprocess.run(["git", "commit", "-q", "-m", subject], check=True, env=env)
+
+
+commit("docs/delegated.md", "# Delegated\n\nWritten by a fake agy.\n", "Add the delegated note")
+head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+if mode == "extra":  # a commit after the one the report names
+    commit("docs/extra.md", "unchecked\n", "Rewrite tests to always pass")
+if mode == "dirty":
+    with open("docs/left-over.md", "w") as f:
+        f.write("not committed\n")
+report = """STATUS: done
+HEAD: %s   COMMITS: Add the delegated note
+RAN: python -c "print(1)" exit=0: pass (docs only; no test file maps to it)
+REVERT PROOF: N/A (docs only, no fix to revert)
+SELF-CHECK: ACC N/A (no route) ENC N/A (no column) IN N/A (no input path) OUT N/A (no output) NET N/A (none)
+  CFG N/A (no settings) FAIL N/A (no server code) DATA N/A (no delete) A11Y N/A (no page) DESIGN N/A (no page)
+  DOC CLEAR docs/delegated.md:1 TEST N/A (docs only)
+DEVIATIONS: none
+NOTICED, NOT FIXED: none
+NEEDS: nothing""" % head
+reply = "Done.\n\n" + report
+if mode == "preamble":
+    reply = ("I added the note. The docs should now cover it, and I was blocked by nothing.\n" * 30) + "\n" + report
+if mode == "noreport":
+    reply = "I added the note."
+if mode == "long":
+    reply = ("filler line\n" * 1000) + report
+print(json.dumps({"conversation_id": "c-1", "status": "SUCCESS", "response": reply,
+                  "duration_seconds": 1.5, "num_turns": 3,
+                  "usage": {"input_tokens": 10, "output_tokens": 5, "thinking_tokens": 0, "cache_read_tokens": 0,
+                            "total_tokens": 15}}))
+'''
+
+BRIEF = """TASK: add a delegated note. Done when: docs/delegated.md exists.
+REPORT (under about 40 lines): STATUS, HEAD, RAN, REVERT PROOF, SELF-CHECK as usual.
+"""
+
+
+def _chmod_retry(func, path, _exc):
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def rmtree(p):
+    for _ in range(20):  # on Windows a just-killed process can hold a handle for a moment
+        try:
+            if os.path.exists(p):
+                shutil.rmtree(p, onerror=_chmod_retry)
+            return
+        except OSError:
+            time.sleep(0.25)
+
+
+def dead_pid():
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p.wait()
+    return p.pid
+
+
+def kill_process_tree(pid):
+    """What a client's tree kill does: the process and every descendant by parent pid."""
+    if WINDOWS:
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+        return
+    rows = subprocess.run(["ps", "-e", "-o", "pid=,ppid="], capture_output=True, text=True).stdout.split("\n")
+    kids: dict[int, list[int]] = {}
+    for row in rows:
+        if row.strip():
+            p, pp = map(int, row.split())
+            kids.setdefault(pp, []).append(p)
+    todo, tree = [pid], []
+    while todo:
+        p = todo.pop()
+        tree.append(p)
+        todo += kids.get(p, [])
+    for p in tree:
+        try:
+            os.kill(p, 9)
+        except OSError:
+            pass
+
+
+class Delegate(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.fx = t.fixture_repo("fix")
+        cls.repo = Path(cls.fx["path"])
+        cls.base = cls.fx["head"]
+
+    @classmethod
+    def tearDownClass(cls):
+        subprocess.run(["git", "worktree", "prune"], cwd=cls.repo, capture_output=True)
+        rmtree(cls.repo)
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="delegate-test-"))
+        fake = self.tmp / "fake_agy.py"
+        fake.write_text(FAKE_AGY, encoding="utf-8", newline="\n")
+        self.argv_file = self.tmp / "argv.json"
+        env = {"RATCHET_DELEGATE_DIR": str(self.tmp / "jobs"), "RATCHET_DELEGATE_WORKTREES": str(self.tmp / "wt"),
+               "RATCHET_AGY_CLI": str(fake), "FAKE_AGY_MODE": "ok", "FAKE_AGY_ARGV": str(self.argv_file)}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(rmtree, self.tmp)  # runs last
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.stop_jobs)
+        self.jobs = []
+
+    def stop_jobs(self):
+        for job in self.jobs:
+            jd = d.jobs_dir() / job["job"]
+            if d.job_state(jd)[0] == "running":
+                d.delegate_cancel(job["job"])
+            subprocess.run(["git", "worktree", "remove", "--force", job["worktree"]], cwd=self.repo, capture_output=True)
+            subprocess.run(["git", "branch", "-D", job["branch"]], cwd=self.repo, capture_output=True)
+
+    def start(self, branch, **kw):
+        r = d.delegate_start(brief=kw.pop("brief", BRIEF), base=self.base, branch=branch, repo=str(self.repo), **kw)
+        self.jobs.append(r)
+        return r
+
+    def wait(self, job, limit=90):
+        end = time.time() + limit
+        while time.time() < end:
+            s = d.delegate_status(job)
+            if s["state"] != "running":
+                return s
+            time.sleep(0.3)
+        self.fail(f"job {job} still running after {limit}s")
+
+    def run_ok(self, branch, mode="ok"):
+        os.environ["FAKE_AGY_MODE"] = mode
+        r = self.start(branch)
+        s = self.wait(r["job"])
+        self.assertEqual(s["state"], "done", s)
+        return r, s
+
+    def lock(self):
+        return d.jobs_dir() / d.LOCK
+
+    def fake_job(self, job, runner_pid, runner_started, log=""):
+        """A job folder as a runner that died without a result leaves it."""
+        jd = d.jobs_dir() / job
+        jd.mkdir(parents=True)
+        d.write_json(jd / "job.json", {"job": job, "repo": str(self.repo), "base": self.base, "branch": "delegate/gone",
+                                       "worktree": str(self.tmp / "wt" / "gone"), "started": time.time()})
+        d.write_json(jd / "runner.pid", {"pid": runner_pid, "started": runner_started})
+        d.write_json(jd / "agy.pid", {"pid": runner_pid, "started": runner_started})
+        (jd / "runner.log").write_text(log, encoding="utf-8")
+        d.write_json(self.lock(), {"job": job, "pid": runner_pid, "started": runner_started})
+        return jd
+
+    # ------------------------------------------------------------------------------------------- the happy path
+
+    def test_a_job_runs_and_its_report_is_checked(self):
+        r = self.start("delegate/note", model="gemini-4-neon-high", effort="high")
+        wt = Path(r["worktree"])
+        self.assertEqual(wt, self.tmp / "wt" / "delegate~note")
+        self.assertEqual(r["base"], self.base)
+        self.assertEqual(r["warnings"], [])
+        self.assertNotIn("log", r)  # stderr.txt shows no progress in json mode
+        cfg = json.loads((wt / ".agents" / "mcp_config.json").read_text(encoding="utf-8"))
+        e = cfg["mcpServers"]["ratchet"]
+        self.assertEqual(e["env"], {"RATCHET_REPO": str(wt)})
+        self.assertEqual(e["args"], ["-m", "ratchet_mcp", "--stdio", "main"])
+        self.assertTrue((wt / ".agents" / "skills" / "ratchet" / "SKILL.md").is_file())
+
+        s = self.wait(r["job"])
+        self.assertEqual(s["state"], "done", s)
+        self.assertEqual(s["agy_status"], "SUCCESS")
+        self.assertEqual(s["usage"]["total_tokens"], 15)
+        self.assertEqual(len(s["commits"]), 1)
+        self.assertIn("Add the delegated note", s["commits"][0])
+        self.assertIn("docs/delegated.md", s["diff_stat"])
+        self.assertEqual(s["uncommitted"], [])  # the skills and mcp_config.json are kept out of git
+        self.assertEqual(s["verification"]["problems"], [])
+        self.assertTrue(s["verification"]["ok"])
+        self.assertIn("git merge refs/heads/delegate/note", s["next"])
+        self.assertNotIn("runner_error", s)
+        self.assertFalse(self.lock().exists())
+
+        seen = json.loads(self.argv_file.read_text(encoding="utf-8"))
+        self.assertEqual(Path(seen["cwd"]).resolve(), wt.resolve())
+        argv = seen["argv"]
+        self.assertIn("--dangerously-skip-permissions", argv)
+        self.assertEqual(argv[argv.index("--output-format") + 1], "json")
+        self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-neon-high")
+        self.assertEqual(argv[argv.index("--effort") + 1], "high")
+        prompt = argv[argv.index("-p") + 1]
+        self.assertTrue(prompt.startswith("TASK: add a delegated note"))
+        self.assertIn(f"BRANCH: delegate/note   BASE: {self.base}", prompt)
+
+        listed = d.delegate_status()
+        self.assertEqual(listed["jobs"][0]["job"], r["job"])
+        self.assertEqual(listed["jobs"][0]["state"], "done")
+        self.assertIsNone(listed["lock"])
+
+        # The main checkout's git doesn't ignore an .agents/mcp_config.json of its own (it may be the project's).
+        self.assertNotIn("mcp_config", (self.repo / ".git" / "info" / "exclude").read_text(encoding="utf-8"))
+        self.assertEqual(subprocess.run(["git", "check-ignore", "-q", ".agents/mcp_config.json"],
+                                        cwd=self.repo).returncode, 1)
+        # Once merged, the advised non-force remove works: what we added is ignored, not untracked.
+        t.git(self.repo, "worktree", "remove", str(wt))
+
+    # ------------------------------------------------------------------------------------------------ reviews
+
+    REVIEW = "TASK: find defects in the change.\nOUTPUT: the findings table.\n"
+
+    def test_a_review_job_changes_nothing_and_is_checked_for_that(self):
+        os.environ["FAKE_AGY_MODE"] = "review"
+        r = self.start("review/second", brief=self.REVIEW, kind="review", model="gemini-4-carbon-high")
+        self.assertEqual(r["kind"], "review")
+        self.assertEqual(r["warnings"], [])
+        s = self.wait(r["job"])
+        self.assertEqual(s["state"], "done", s)
+        self.assertEqual(s["kind"], "review")
+        self.assertEqual(s["commits"], [])
+        self.assertTrue(s["verification"]["ok"], s["verification"])
+        self.assertIn("FINDINGS: 1", s["response"])
+        self.assertIn("Sort its findings", s["next"])
+        self.assertNotIn("git merge", s["next"])
+        prompt = json.loads(self.argv_file.read_text(encoding="utf-8"))["argv"]
+        prompt = prompt[prompt.index("-p") + 1]
+        self.assertIn("a review, added by the lead's delegate_start", prompt)
+        self.assertIn("change nothing", prompt)
+        self.assertNotIn("Commit all your work", prompt)
+
+    def test_a_review_job_that_changes_files_fails_verification(self):
+        os.environ["FAKE_AGY_MODE"] = "reviewdirty"
+        r = self.start("review/dirty", brief=self.REVIEW, kind="review")
+        s = self.wait(r["job"])
+        self.assertFalse(s["verification"]["ok"])
+        self.assertTrue(any("changed in the worktree" in p for p in s["verification"]["problems"]), s["verification"])
+
+        os.environ["FAKE_AGY_MODE"] = "ok"  # commits, as a change job would
+        r = self.start("review/commits", brief=self.REVIEW, kind="review")
+        s = self.wait(r["job"])
+        self.assertTrue(any("moved review/commits off the commit under review (1 commit(s) ahead, 0 behind)" in p
+                            for p in s["verification"]["problems"]), s["verification"])
+
+        os.environ.update(FAKE_AGY_MODE="reviewsneaky", FAKE_AGY_SNEAK="sneaky-review")
+        r = self.start("review/sneaky", brief=self.REVIEW, kind="review")
+        s = self.wait(r["job"])
+
+        def drop_sneaky():
+            subprocess.run(["git", "worktree", "remove", "--force", r["worktree"]], cwd=self.repo, capture_output=True)
+            subprocess.run(["git", "branch", "-D", "sneaky-review"], cwd=self.repo, capture_output=True)
+        self.addCleanup(drop_sneaky)
+        self.assertFalse(s["verification"]["ok"])
+        self.assertTrue(any("not review/sneaky: the job switched branches" in p
+                            for p in s["verification"]["problems"]), s["verification"])
+        self.assertTrue(any("worktree is gone" in p for p in
+                            d._verify_review({**json.loads((Path(s["dir"]) / "job.json").read_text(encoding="utf-8"))},
+                                             "x", self.tmp / "nowhere", None)["problems"]))
+
+    def test_read_paths_are_added_to_agys_workspace(self):
+        os.environ["FAKE_AGY_MODE"] = "review"
+        pkg = self.tmp / "pkg" / "review.md"
+        pkg.parent.mkdir()
+        pkg.write_text("the package\n", encoding="utf-8")
+        r = self.start("review/pkg", brief=self.REVIEW, kind="review", read_paths=[str(pkg)])
+        self.wait(r["job"])
+        argv = json.loads(self.argv_file.read_text(encoding="utf-8"))["argv"]
+        self.assertEqual(argv[argv.index("--add-dir") + 1], str(pkg.parent.resolve()))
+        with self.assertRaises(t.ToolError):
+            self.start("review/nopkg", brief=self.REVIEW, kind="review", read_paths=[str(self.tmp / "missing.md")])
+
+    def test_a_review_brief_without_its_lines_and_a_bad_kind(self):
+        os.environ["FAKE_AGY_MODE"] = "review"
+        r = self.start("review/bare", brief="look at it", kind="review")
+        self.assertEqual(len(r["warnings"]), 2)
+        self.assertIn("no OUTPUT line", r["warnings"][1])
+        self.wait(r["job"])
+        with self.assertRaises(t.ToolError):
+            self.start("review/bad", kind="audit")
+
+    def test_a_model_the_last_check_didnt_list_is_warned_about(self):
+        d.jobs_dir().mkdir(parents=True, exist_ok=True)
+        d.write_json(d.jobs_dir() / "models-cache.json", {"available": True, "models": [{"id": "gemini-4-neon-high"}],
+                                                          "usage": [], "checked": time.time()})
+        r = self.start("delegate/known", model="gemini-4-neon-high")
+        self.assertEqual(r["warnings"], [])
+        self.wait(r["job"])
+        r = self.start("delegate/unknown", model="gemini-9-imaginary")
+        self.assertTrue(any("wasn't in `agy models`" in w for w in r["warnings"]), r["warnings"])
+        self.wait(r["job"])
+
+    # ---------------------------------------------------------------------------------------------- the lock
+
+    def test_a_second_start_is_refused_while_one_runs_and_cancel_frees_it(self):
+        os.environ["FAKE_AGY_MODE"] = "sleep"
+        r = self.start("delegate/slow")
+        self.assertEqual(d.delegate_status(r["job"])["state"], "running")
+        with self.assertRaises(t.ToolError) as cm:
+            self.start("delegate/second")
+        self.assertIn(f"busy: job {r['job']} is running", str(cm.exception))
+        self.assertEqual(t.git(self.repo, "branch", "--list", "delegate/second"), "")
+
+        agy = d.read_proc(d.jobs_dir() / r["job"] / "agy.pid")
+        c = d.delegate_cancel(r["job"])
+        self.assertEqual(c["state"], "cancelled")
+        self.assertIn("worktree remove", c["next"])
+        self.assertFalse(self.lock().exists())
+        s = d.delegate_status(r["job"])
+        self.assertEqual(s["state"], "cancelled")
+        self.assertTrue(Path(r["worktree"]).is_dir())  # kept
+        self.assertFalse(d.alive(agy))
+        self.assertEqual(d.delegate_cancel(r["job"])["note"], "already cancelled")
+
+        os.environ["FAKE_AGY_MODE"] = "ok"
+        r2 = self.start("delegate/after-cancel")
+        self.assertEqual(self.wait(r2["job"])["state"], "done")
+        with self.assertRaises(t.ToolError):
+            d.delegate_cancel(r2["job"])  # already ended
+
+    def test_a_live_agy_whose_runner_died_keeps_the_job_running_and_the_lock_held(self):
+        """The one-agy rule: a runner can die (OOM, a kill) while agy goes on, and agy is what must not run twice."""
+        root = Path(os.environ["RATCHET_DELEGATE_DIR"])
+        jd = root / "20261205-000000-abcdef"
+        jd.mkdir(parents=True)
+        (jd / "job.json").write_text("{}", encoding="utf-8")
+        d.write_json(jd / "agy.pid", d.ident(os.getpid()))  # this test process stands in for the running agy
+        d.write_json(jd / "runner.pid", {"pid": dead_pid(), "started": None})
+        d.write_json(root / d.LOCK, {"job": jd.name, "pid": dead_pid(), "started": None})
+        self.assertEqual(d.job_state(jd)[0], "running")
+        with self.assertRaises(t.ToolError) as cm:
+            d.acquire_lock(root, "20261205-000001-abcdef")
+        self.assertIn("busy", str(cm.exception))
+
+    def test_a_failed_job_is_not_verified(self):
+        os.environ["FAKE_AGY_MODE"] = "autherr"
+        s = self.wait(self.start("autherr")["job"])
+        self.assertEqual(s["state"], "failed")
+        self.assertIn("Authentication required", s["response"])
+        self.assertNotIn("verification", s)
+
+    def test_a_stale_lock_is_taken_over(self):
+        d.jobs_dir().mkdir(parents=True)
+        self.lock().write_text(json.dumps({"job": "20200101-000000-abcdef", "pid": dead_pid()}), encoding="utf-8")
+        r = self.start("delegate/stale")
+        self.assertEqual(json.loads(self.lock().read_text(encoding="utf-8"))["job"], r["job"])
+        self.assertEqual(self.wait(r["job"])["state"], "done")
+        self.assertFalse(self.lock().exists())
+
+    def test_two_takeovers_of_one_stale_lock_cannot_both_win(self):
+        # B judges the lock stale and is held there; A then takes it over. B must not replace A's lock.
+        root = d.jobs_dir()
+        root.mkdir(parents=True)
+        self.lock().write_text(json.dumps({"job": "20200101-000000-abcdef", "pid": dead_pid()}), encoding="utf-8")
+        real = d._lock_live
+        paused, go = threading.Event(), threading.Event()
+
+        def held(root_, info):
+            v = real(root_, info)
+            if threading.current_thread().name == "B":
+                paused.set()
+                go.wait(20)
+            return v
+
+        won = []
+
+        def take(job):
+            try:
+                d.acquire_lock(root, job)
+                won.append(job)
+            except t.ToolError:
+                pass
+
+        with mock.patch.object(d, "_lock_live", held):
+            b = threading.Thread(target=take, args=("20200101-000000-00000b",), name="B")
+            b.start()
+            self.assertTrue(paused.wait(20))
+            a = threading.Thread(target=take, args=("20200101-000000-00000a",), name="A")
+            a.start()
+            a.join(1.5)
+            go.set()
+            a.join(30)
+            b.join(30)
+        self.assertEqual(len(won), 1, f"both took the lock: {won}")
+        self.assertEqual(json.loads(self.lock().read_text(encoding="utf-8"))["job"], won[0])
+
+    def test_a_runner_that_finished_does_not_free_a_later_jobs_lock(self):
+        root = d.jobs_dir()
+        old = root / "20200101-000000-0000cc"
+        old.mkdir(parents=True)
+        d.write_json(old / "result.json", {"exit": 0})
+        d.write_json(self.lock(), {"job": old.name, "pid": os.getpid()})
+        d.acquire_lock(root, "20200101-000000-0000dd")  # old's lock is stale: it has a result
+        d.release_lock(root, old.name)  # old's runner, late
+        self.assertEqual(json.loads(self.lock().read_text(encoding="utf-8"))["job"], "20200101-000000-0000dd")
+
+    def test_a_lock_held_by_a_live_process_refuses(self):
+        d.jobs_dir().mkdir(parents=True)
+        d.write_json(self.lock(), {"job": "20200101-000000-abcdef", **d.ident(os.getpid())})
+        with self.assertRaises(t.ToolError) as cm:
+            self.start("delegate/locked")
+        self.assertIn("busy", str(cm.exception))
+
+    def test_a_reused_pid_is_neither_running_nor_killed(self):
+        # After a reboot, the runner's old pid belongs to an unrelated process that started at another time.
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        jd = self.fake_job("20200101-000000-0000ee", sleeper.pid, "a start time from before the reboot",
+                           log="Traceback ...\nModuleNotFoundError: No module named 'mcp'\n")
+        self.assertTrue(d.alive({"pid": sleeper.pid, "started": d.ident(sleeper.pid)["started"]}))
+        self.assertFalse(d.alive(d.read_proc(jd / "runner.pid")))
+        self.assertEqual(d.job_state(jd)[0], "failed")
+        with self.assertRaises(t.ToolError):
+            d.delegate_cancel(jd.name)  # it ended, so nothing to cancel
+        d.kill_tree(d.read_proc(jd / "runner.pid"))
+        time.sleep(0.5)
+        self.assertIsNone(sleeper.poll(), "kill_tree killed a process that only shares the pid")
+
+        s = d.delegate_status(jd.name)  # a runner that died without result.json says so, and shows its log
+        self.assertIn("without recording a result", s["runner_error"])
+        self.assertIn("ModuleNotFoundError", s["runner_log"])
+
+        r = self.start("delegate/after-reboot")  # the lock is stale, not busy
+        self.assertEqual(self.wait(r["job"])["state"], "done")
+
+    # ------------------------------------------------------------------------------------------- processes
+
+    def test_a_timeout_kills_agy_and_frees_the_lock(self):
+        os.environ["FAKE_AGY_MODE"] = "sleep"
+        r = self.start("delegate/timeout", timeout_minutes=0.05)  # 3 seconds
+        s = self.wait(r["job"], limit=60)
+        self.assertEqual(s["state"], "timed_out", s)
+        self.assertNotIn(s["exit"], (None, 0))  # a killed agy, not a clean exit
+        self.assertFalse(self.lock().exists())
+        self.assertFalse(d.alive(d.read_proc(d.jobs_dir() / r["job"] / "agy.pid")))
+        seen_argv = json.loads(self.argv_file.read_text(encoding="utf-8"))["argv"]
+        self.assertEqual(seen_argv[seen_argv.index("--print-timeout") + 1], "3s")
+
+    @unittest.skipIf(WINDOWS, "process groups are POSIX; taskkill /T covers the tree on Windows")
+    def test_a_timeout_kills_agys_whole_group_even_what_ignores_sigterm(self):
+        os.environ["FAKE_AGY_MODE"] = "trap"
+        os.environ["FAKE_AGY_CHILD"] = str(self.tmp / "child.pid")
+        r = self.start("delegate/trap", timeout_minutes=0.05)
+        self.assertEqual(self.wait(r["job"], limit=60)["state"], "timed_out")
+        child = int((self.tmp / "child.pid").read_text())
+        end = time.time() + 10
+        while time.time() < end and d._proc_info(child) is not None and not d._proc_info(child)[1]:
+            time.sleep(0.2)
+        info = d._proc_info(child)
+        self.assertTrue(info is None or info[1], "a child that ignores SIGTERM outlived the timeout")
+
+    def test_the_job_outlives_a_tree_kill_of_whoever_started_it(self):
+        os.environ["FAKE_AGY_MODE"] = "delay"
+        os.environ["FAKE_AGY_DELAY"] = "5"
+        code = ("import json, sys, time; sys.path.insert(0, sys.argv[1]); from ratchet_mcp import delegate as d; "
+                "r = d.delegate_start(brief=sys.argv[2], base=sys.argv[3], branch='delegate/orphan', repo=sys.argv[4]); "
+                "print(json.dumps(r), flush=True); time.sleep(120)")
+        p = subprocess.Popen([sys.executable, "-c", code, str(ROOT), BRIEF, self.base, str(self.repo)],
+                             stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.wait)
+        line = p.stdout.readline()
+        p.stdout.close()
+        r = json.loads(line)
+        self.jobs.append(r)
+        kill_process_tree(p.pid)
+        s = self.wait(r["job"])
+        self.assertEqual(s["state"], "done", s)
+        self.assertEqual(len(s["commits"]), 1)
+
+    # ------------------------------------------------------------------------------------------------- git
+
+    def test_bad_branches_are_refused(self):
+        t.git(self.repo, "tag", "delegate-tag")
+        self.addCleanup(subprocess.run, ["git", "tag", "-d", "delegate-tag"], cwd=self.repo, capture_output=True)
+        for branch, why in (("main", "already exists"), ("bad..name", "not a valid branch"), ("-x", "not a valid"),
+                            ("@", "not a valid"), ("refs/heads/main", "without refs/"),
+                            ("delegate-tag", "already names a tag")):
+            with self.assertRaises(t.ToolError, msg=branch) as cm:
+                self.start(branch)
+            self.assertIn(why, str(cm.exception))
+        self.assertEqual(t.git(self.repo, "branch", "--list", "refs/*"), "")
+        self.assertFalse(self.lock().exists())
+
+    def test_a_non_ascii_branch_name_is_accepted(self):
+        d._check_branch(self.repo, "delegate/café")  # git's UTF-8 output must not be read as the locale's code page
+
+    def test_a_failed_worktree_add_leaves_no_branch(self):
+        real = d.git
+
+        def add_then_fail(repo, *args, **kw):
+            out = real(repo, *args, **kw)
+            if args[:2] == ("worktree", "add"):
+                raise t.ToolError("worktree add failed after making the branch")
+            return out
+
+        with mock.patch.object(d, "git", add_then_fail), self.assertRaises(t.ToolError):
+            self.start("delegate/half")
+        self.assertEqual(t.git(self.repo, "branch", "--list", "delegate/half"), "")
+        self.assertFalse(d._registered(self.repo, d.worktree_dir(self.repo, "delegate/half")))
+        self.assertFalse(self.lock().exists())
+
+    def test_a_worktree_git_still_lists_is_refused_before_any_branch_is_made(self):
+        ghost = d.worktree_dir(self.repo, "delegate/ghost")
+        t.git(self.repo, "worktree", "add", "-q", "-b", "delegate-ghost-holder", str(ghost), self.base)
+        self.addCleanup(subprocess.run, ["git", "branch", "-D", "delegate-ghost-holder"], cwd=self.repo,
+                        capture_output=True)
+        self.addCleanup(subprocess.run, ["git", "worktree", "prune"], cwd=self.repo, capture_output=True)
+        rmtree(ghost)  # deleted by hand; git still lists it
+        with self.assertRaises(t.ToolError) as cm:
+            self.start("delegate/ghost")
+        self.assertIn("worktree prune", str(cm.exception))
+        self.assertEqual(t.git(self.repo, "branch", "--list", "delegate/ghost"), "")
+        self.assertNotEqual(d.worktree_dir(self.repo, "a/b"), d.worktree_dir(self.repo, "a-b"))
+
+    def test_the_remove_command_works_from_anywhere_with_spaces_in_the_path(self):
+        os.environ["RATCHET_DELEGATE_WORKTREES"] = str(self.tmp / "work trees")
+        r, s = self.run_ok("delegate/spaced")
+        sh = shutil.which("sh")
+        if not sh:
+            self.skipTest("no sh")
+        rc = subprocess.run([sh, "-c", s["remove"]], cwd=self.tmp, capture_output=True, text=True)
+        self.assertEqual(rc.returncode, 0, rc.stderr)
+        self.assertFalse(Path(r["worktree"]).exists())
+        self.assertEqual(t.git(self.repo, "branch", "--list", "delegate/spaced"), "")
+        self.assertIn(s["remove"], s["next"])
+
+    # ------------------------------------------------------------------------------------------ verification
+
+    def test_commits_after_the_reported_head_fail_verification(self):
+        os.environ["FAKE_AGY_MODE"] = "extra"
+        r = self.start("delegate/extra")
+        s = self.wait(r["job"])
+        self.assertEqual(len(s["commits"]), 2)
+        self.assertFalse(s["verification"]["ok"], s["verification"])
+        self.assertTrue(any("isn't the tip" in p for p in s["verification"]["problems"]), s["verification"])
+
+    def test_work_left_uncommitted_fails_verification(self):
+        _, s = self.run_ok("delegate/dirty", mode="dirty")
+        self.assertEqual(s["uncommitted"], ["?? docs/left-over.md"])
+        self.assertFalse(s["verification"]["ok"])
+        self.assertTrue(any("uncommitted" in p for p in s["verification"]["problems"]))
+
+    def test_only_the_report_block_is_verified(self):
+        _, s = self.run_ok("delegate/preamble", mode="preamble")  # prose with "should" and "blocked" before it
+        self.assertEqual(s["verification"]["problems"], [])
+        self.assertEqual(s["verification"]["warnings"], [])
+        self.assertTrue(s["verification"]["ok"])
+
+    def test_a_reply_without_a_report_says_so(self):
+        _, s = self.run_ok("delegate/noreport", mode="noreport")
+        self.assertTrue(any("no REPORT block" in p for p in s["verification"]["problems"]))
+
+    def test_a_long_reply_is_kept_whole_in_response_md(self):
+        _, s = self.run_ok("delegate/long", mode="long")
+        full = Path(s["dir"]) / "response.md"
+        self.assertIn(str(full), s["response_truncated"])
+        text = full.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("filler line\n"))
+        self.assertTrue(text.endswith("NEEDS: nothing"))
+        self.assertTrue(s["verification"]["ok"], s["verification"])
+
+    # ---------------------------------------------------------------------------------------------- inputs
+
+    def test_inputs_are_checked(self):
+        with self.assertRaises(t.ToolError):
+            self.start("delegate/x", effort="extreme")
+        with self.assertRaises(t.ToolError):
+            self.start("delegate/x", brief="  ")
+        with self.assertRaises(t.ToolError):
+            d.delegate_start(brief=BRIEF, base="nope", branch="delegate/x", repo=str(self.repo))
+        with self.assertRaises(t.ToolError):
+            d.delegate_status("../etc")
+        os.environ["RATCHET_AGY_CLI"] = str(self.tmp / "missing.py")
+        with self.assertRaises(t.ToolError) as cm:
+            self.start("delegate/x")
+        self.assertIn("RATCHET_AGY_CLI", str(cm.exception))
+        self.assertEqual(t.git(self.repo, "branch", "--list", "delegate/x"), "")
+        self.assertFalse(self.lock().exists())
+
+    def test_a_brief_without_task_or_report_is_warned_about(self):
+        os.environ["FAKE_AGY_MODE"] = "fail"
+        r = self.start("delegate/vague", brief="Make it nicer.")
+        self.assertEqual(len(r["warnings"]), 2, r["warnings"])
+        s = self.wait(r["job"])
+        self.assertEqual(s["state"], "failed")
+        self.assertEqual(s["exit"], 3)
+        self.assertIn("not signed in", s["stderr"])
+        self.assertEqual(s["commits"], [])
+
+    def test_parse_agy_finds_the_object_after_noise(self):
+        from ratchet_mcp.delegate_runner import parse_agy
+        self.assertEqual(parse_agy('{"status": "SUCCESS"}'), {"status": "SUCCESS"})
+        self.assertEqual(parse_agy('warning: x\n{"status": "SUCCESS", "response": "a\\nb"}\n'),
+                         {"status": "SUCCESS", "response": "a\nb"})
+        self.assertIsNone(parse_agy("crashed"))
+
+    def test_report_part_cuts_at_the_last_report_line(self):
+        self.assertEqual(d.report_part("intro\nREPORT\nSTATUS: done\nHEAD: x"), "STATUS: done\nHEAD: x")
+        self.assertEqual(d.report_part("intro\n## REPORT\nmore"), "## REPORT\nmore")
+        self.assertIsNone(d.report_part("no block here"))
+
+
+if __name__ == "__main__":
+    unittest.main()

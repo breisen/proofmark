@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+# bootstrap.py: server state, and client configs that hold this machine's paths
+.ratchet-mcp/
+.codex/
+.gemini/
+.cursor/
+.vscode/mcp.json
+.agents/mcp_config.json

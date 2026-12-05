@@ -1,0 +1,84 @@
+#!/bin/sh
+# check-weakened BASE [HEAD]
+# Lists what a diff does that can turn a check green, or hide a failure, without fixing anything: skips and
+# suppressions added, broad excepts added, test files or CI steps removed, more assertions removed than added in
+# tests/. Each hit needs a reason (a comment beside it, or a line in the report), or it is a blocking finding.
+# Exit 1 when there are hits, 0 when none. Local only: no network, no hooks.
+set -eu
+[ $# -ge 1 ] || { echo "usage: check-weakened BASE [HEAD]" >&2; exit 2; }
+base=$1 head=${2:-HEAD}
+for ref in "$base" "$head"; do
+  case $ref in ''|-*) echo "check-weakened: not a git ref: $ref" >&2; exit 2 ;; esac
+  git rev-parse --verify -q "$ref^{commit}" >/dev/null || { echo "check-weakened: no such commit: $ref" >&2; exit 2; }
+done
+hits=0
+say() { printf '%s\n' "$1"; hits=1; }
+
+# Added lines matching a pattern, as "path: line".
+added() {
+  # The pattern goes through the environment: `awk -v` would eat its backslashes and break the regexp.
+  git diff -U0 "$base" "$head" -- "${2:-.}" | re="$1" awk '
+    /^\+\+\+ / { f = substr($0, 7); next }
+    /^\+/ && $0 ~ ENVIRON["re"] { print f ": " substr($0, 2) }'
+}
+
+skips=$(added 'unittest\.skip|skipTest|skipIf|skipUnless|expectedFailure|pytest\.mark\.(skip|xfail)|# *type: *ignore|# *nosec|# *pragma: *no cover|continue-on-error|if: *false|--no-verify|eslint-disable|# *noqa: *S[0-9]')
+[ -z "$skips" ] || say "Skips or suppressions added:
+$skips
+"
+
+cont=$(added '\|\| *true' .github/)
+[ -z "$cont" ] || say "CI commands whose failure is ignored (|| true):
+$cont
+"
+
+broad=$(added 'except *(\(.*)?(Exception|BaseException)|except *:' server/)
+[ -z "$broad" ] || say "Broad excepts added in server/ (each must refuse, or say why carrying on is safe):
+$broad
+"
+
+gone=$(git diff --diff-filter=D --name-only "$base" "$head" -- tests/)
+[ -z "$gone" ] || say "Test files deleted:
+$gone
+"
+
+# A removed run line is reported unless an added run line in the same file keeps every word of it and adds only
+# words that aren't flags (a file appended to a py_compile list, say). A comment, or an added flag such as --ignore,
+# -k or --collect-only, doesn't excuse it, and each added line excuses one removed line at most.
+ci=$(git diff -U0 "$base" "$head" -- .github/workflows/ | awk '
+  /^\+\+\+ / { f = substr($0, 7); next }
+  /^--- / { next }
+  /^-/ { if ($0 ~ /(run:|python )/) { nr++; rf[nr] = f; rl[nr] = substr($0, 2) } next }
+  /^\+/ { na++; af[na] = f; al[na] = substr($0, 2); next }
+  END {
+    for (i = 1; i <= nr; i++) {
+      kept = 0
+      n = split(rl[i], tok, /[ \t]+/)
+      split("", need)
+      for (k = 1; k <= n; k++) if (tok[k] != "") need[tok[k]] = 1
+      for (j = 1; j <= na && !kept; j++) {
+        if (af[j] != rf[i] || used[j]) continue
+        if (al[j] !~ /(run:|python )/ || al[j] ~ /^[ \t]*#/) continue
+        split("", have)
+        m = split(al[j], words, /[ \t]+/)
+        ok = 1
+        for (k = 1; k <= m; k++) {
+          have[words[k]] = 1
+          if (words[k] ~ /^-/ && !(words[k] in need)) ok = 0
+        }
+        for (k = 1; k <= n && ok; k++) if (tok[k] != "" && !(tok[k] in have)) ok = 0
+        if (ok) { kept = 1; used[j] = 1 }
+      }
+      if (!kept) print "-" rl[i]
+    }
+  }')
+[ -z "$ci" ] || say "CI lines removed (check each still runs somewhere):
+$ci
+"
+
+minus=$(git diff -U0 "$base" "$head" -- tests/ | grep -cE '^-[^-].*(self\.assert|assert |expect\()' || true)
+plus=$(git diff -U0 "$base" "$head" -- tests/ | grep -cE '^\+[^+].*(self\.assert|assert |expect\()' || true)
+[ "$minus" -le "$plus" ] || say "More assertions removed than added in tests/: -$minus +$plus (a loosened or dropped check?)"
+
+[ $hits -eq 1 ] || echo "check-weakened: nothing found in $base..$head"
+exit $hits

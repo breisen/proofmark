@@ -1,0 +1,42 @@
+---
+name: mcp-test
+description: Test an MCP server we develop with three testers in order, each handing its report to the next: mcp-blackbox-tester (the server as a client sees it), mcp-whitebox-tester (the source, and each black-box finding settled), mcp-ux-tester (noise, ease of use and viability for the agent that will use it, and the final verdict). Use when an MCP server or endpoint is new or changed and before it is pushed or registered for other sessions. Not for MCP servers we only consume.
+---
+
+# Testing an MCP server
+
+Three agents, in this order, one at a time. Each returns a report; you paste it, whole, into the next brief. Nobody
+fixes anything until the third report is in: a tester who edits the code is no longer testing it.
+
+## Before you start
+
+Collect, so each brief is one self-contained page:
+
+- **Endpoints**: every URL under test, and which audience each is for.
+- **Start**: the exact command that starts the server, and the folder to run it from. Start it yourself if it isn't up.
+- **Source and tests**: the folders the white-box tester may read, and the test command.
+- **What it serves**: the skill or workflow whose steps the tools do, so the UX tester can walk real tasks.
+- **Fixtures**: throwaway repositories or data the testers may point tools at. Never a real checkout or real records.
+- **Report folder**: a folder in the session's scratchpad where each report is saved as it arrives.
+
+## Run
+
+1. **Black box.** `Agent` with `subagent_type` `ratchet:mcp-blackbox-tester`. The brief gives the
+   endpoints, the start command and the fixtures, and nothing about the implementation. Save the report as
+   `1-blackbox.md`.
+2. **White box.** `subagent_type` `ratchet:mcp-whitebox-tester`. The brief gives the source and test
+   paths, the test command, and the black-box report in full. Save as `2-whitebox.md`.
+3. **UX.** `subagent_type` `ratchet:mcp-ux-tester`. The brief gives the endpoints, where the descriptions
+   live, the skill or workflow the server serves, and both earlier reports in full. Save as `3-ux.md`.
+
+Run them in sequence, not in parallel: the second tester's job is to settle the first's findings, and the third's
+is to weigh all of them. Each brief says "report in the format your instructions give", and you check that it did.
+
+## After
+
+- The UX report's CONSOLIDATED list is the work list, ranked. Its VERDICT says whether to ship, fix first or rethink.
+- **Fix with one agent** given the whole list, not one per finding. Then run the black-box tester again on the tools
+  that changed, with the first black-box report so it can say what is now different.
+- A CONFIRMED white-box finding becomes a test in the server's suite before the fix is called done.
+- Findings about descriptions or the skill text (class DESC, aspect ease) are edits to words, and ship with the fix.
+- Log nothing to the Sanguity metrics; these rounds measure the plugin, not Sanguity.

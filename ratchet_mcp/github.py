@@ -1,0 +1,196 @@
+"""Issues and milestones on GitHub: which issues a pull request or branch will close, set against its milestone, and
+what is left to close by hand after the merge. It reads GitHub through the `gh` CLI and changes nothing there: the
+commands it returns are for the agent to run once the owner agrees.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from mcp.server.mcpserver.exceptions import ToolError
+
+from .tools import _commit, git, resolve_repo
+
+# An issue reference: a full issue URL, owner/name#N, or #N; not part of a word, an HTML entity (&#7;) or a path.
+REF = (r"(?:https://github\.com/(?P<uslug>[\w.-]+/[\w.-]+)/issues/(?P<unum>\d+)"
+       r"|(?P<slug>[\w.-]+/[\w.-]+)?#(?P<num>\d+))(?!\w)")
+# GitHub's closing keywords, an optional colon, then a reference.
+CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*" + REF, re.I)
+MENTION = re.compile(r"(?<![\w/&])" + REF)
+ISSUE_LIMIT = 1000
+SHELL_NOTE = "The commands are for a POSIX shell (bash, or Git Bash on Windows): their quoting isn't PowerShell's."
+
+
+def find_gh() -> str:
+    """$RATCHET_GH_CLI, else `gh` on PATH. A .py file is run with this Python (tests use a fake)."""
+    env = os.environ.get("RATCHET_GH_CLI")
+    if env:
+        if not Path(env).is_file():
+            raise ToolError(f"RATCHET_GH_CLI is set but {env} isn't a file")
+        return env
+    found = shutil.which("gh")
+    if not found:
+        raise ToolError("no gh (GitHub CLI) on PATH: install it and run `gh auth login`, or set RATCHET_GH_CLI")
+    return found
+
+
+def gh_json(repo: Path, *args: str) -> Any:
+    exe = find_gh()
+    argv = ([sys.executable, exe] if exe.endswith(".py") else [exe]) + list(args)
+    kw: dict[str, Any] = {"creationflags": 0x08000000} if os.name == "nt" else {}  # no console window
+    what = " ".join(a for a in args[:4] if not a.startswith("-"))
+    try:
+        p = subprocess.run(argv, cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           stdin=subprocess.DEVNULL, timeout=120, **kw)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ToolError(f"gh {what} failed: {type(e).__name__}: {e}") from e
+    if p.returncode:
+        raise ToolError(f"gh {what} exited {p.returncode}: {(p.stderr or p.stdout).strip()[-400:]}")
+    try:
+        return json.loads(p.stdout or "null")
+    except ValueError as e:
+        raise ToolError(f"gh {what} didn't print JSON: {p.stdout[:200]!r}") from e
+
+
+def gh_pages(repo: Path, path: str) -> list:
+    """Every item of a paginated REST list."""
+    pages = gh_json(repo, "api", "--paginate", "--slurp", path)
+    return [x for page in pages or [] for x in (page if isinstance(page, list) else [page])]
+
+
+def refs(text: str, slug: str) -> tuple[set[int], set[int]]:
+    """Issue numbers in `text` that a closing keyword names, and every issue number it mentions, in this repository
+    (#N, slug#N or the issue's URL; another repository's issues are left out)."""
+    def ours(m: re.Match) -> int | None:
+        other = m.group("uslug") or m.group("slug")
+        if other and other.lower() != slug.lower():
+            return None
+        return int(m.group("unum") or m.group("num"))
+    closing = {n for m in CLOSING.finditer(text or "") if (n := ours(m)) is not None}
+    mentioned = {n for m in MENTION.finditer(text or "") if (n := ours(m)) is not None}
+    return closing, mentioned
+
+
+def _issue(i: dict) -> dict:
+    ms = i.get("milestone") or {}
+    return {"number": i["number"], "title": i.get("title"), "state": str(i.get("state", "")).lower(),
+            "milestone": ms.get("title") if isinstance(ms, dict) else None}
+
+
+def _milestone(r: Path, slug: str, title: str) -> dict:
+    found = [x for x in gh_pages(r, f"repos/{slug}/milestones?state=all&per_page=100") if x.get("title") == title]
+    if not found:
+        raise ToolError(f"no milestone titled {title!r} in {slug}; `gh api repos/{slug}/milestones` lists them")
+    return found[0]
+
+
+def github_issues(pr: int | None = None, branch: str | None = None, base: str = "origin/main",
+                  milestone: str | None = None, repo: str | None = None) -> dict[str, Any]:
+    """Which issues a pull request (or, before there is one, a branch's commits) will close, set against a milestone,
+    for the workflow's "Issues and milestones". Give pr, or branch (commits base..branch are read for Closes/Fixes
+    #N). milestone is a title, by default the pull request's. Returns will_close (for a pull request GitHub's own
+    list, plus issues its commits close), will_not_close (open issues on the milestone that nothing closes),
+    not_on_milestone (issues it closes that sit on another milestone or none), mentioned_only (named without a
+    closing keyword), and once the pull request is merged, still_open (issues it named that are still open) with the
+    `gh` commands that close them and, when nothing else is open, the milestone. It reads GitHub and changes nothing;
+    run the commands only once the owner agrees."""
+    if (pr is None) == (branch is None):
+        raise ToolError("give pr or branch, not both")
+    r = resolve_repo(repo)
+    slug = gh_json(r, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
+    out: dict[str, Any] = {"repo": slug}
+    from_commits: set[int] = set()
+    if pr is not None:
+        p = gh_json(r, "pr", "view", str(pr), "--json",
+                    "number,title,body,state,mergedAt,milestone,closingIssuesReferences,url")
+        by_pr = {i["number"] for i in p.get("closingIssuesReferences") or []}
+        messages = [c.get("commit", {}).get("message", "") for c in gh_pages(r, f"repos/{slug}/pulls/{pr}/commits")]
+        commit_closing, mentioned = refs("\n".join([p.get("title") or "", p.get("body") or ""] + messages), slug)
+        body_closing, _ = refs(p.get("body") or "", slug)
+        from_commits = commit_closing - by_pr - body_closing
+        will = by_pr | commit_closing
+        merged = bool(p.get("mergedAt")) or str(p.get("state", "")).upper() == "MERGED"
+        pr_ms = (p.get("milestone") or {}).get("title")
+        out.update({"pr": p["number"], "url": p.get("url"), "state": str(p.get("state", "")).lower(),
+                    "merged": merged, "pr_milestone": pr_ms, "commits": len(messages)})
+        if len(p.get("closingIssuesReferences") or []) >= 100:
+            out["warning"] = "GitHub lists at most 100 closing issues for a pull request; there may be more"
+    else:
+        for ref in (base, branch):
+            _commit(r, ref)  # refuses a ref starting with "-"
+        log = git(r, "log", "--format=%B%x00", "--end-of-options", f"{base}..{branch}")
+        will, mentioned = refs(log.replace("\x00", "\n"), slug)
+        merged, pr_ms = False, None
+        out.update({"branch": branch, "base": base, "commits": len([x for x in log.split("\x00") if x.strip()]),
+                    "note": "read from commit messages; GitHub closes these when the commits reach the default "
+                            "branch, or when a pull request lists them"})
+    ms = milestone or pr_ms
+    ms_info = _milestone(r, slug, ms) if ms else None
+    out["milestone"] = ms
+    if pr is not None and not pr_ms:
+        out["pr_not_on_milestone"] = True
+    if from_commits:
+        out["closed_by_commits"] = sorted(from_commits)
+        out["closed_by_commits_note"] = ("named with a closing keyword only in commit messages: GitHub closes them "
+                                         "when those commits reach the default branch, which a squash merge may "
+                                         "not keep. Add them to the pull request body to be sure.")
+
+    on_ms: dict[int, dict] = {}
+    if ms_info:
+        for i in gh_json(r, "issue", "list", "--milestone", str(ms_info["number"]), "--state", "all", "--limit",
+                         str(ISSUE_LIMIT), "--json", "number,title,state,milestone"):
+            on_ms[i["number"]] = _issue(i)
+    known = dict(on_ms)
+    lookup = sorted((will | mentioned) - set(known))
+    if lookup:  # a number past the newest issue or pull request (a colour like #151213) isn't looked up
+        newest = gh_json(r, "api", f"repos/{slug}/issues?state=all&per_page=1&sort=created&direction=desc")
+        top = newest[0]["number"] if newest else 0
+        lookup = [n for n in lookup if n <= top or n in will]
+    for n in lookup:
+        try:
+            known[n] = _issue(gh_json(r, "issue", "view", str(n), "--json", "number,title,state,milestone"))
+        except ToolError:
+            known[n] = {"number": n, "title": None, "state": "unknown (not an issue, or not readable)",
+                        "milestone": None}
+
+    def rows(ns):
+        return [known[n] for n in sorted(ns) if n in known]
+    out["will_close"] = rows(will)
+    out["will_not_close"] = [i for i in on_ms.values() if i["state"] == "open" and i["number"] not in will]
+    out["not_on_milestone"] = [known[n] for n in sorted(will) if ms and known[n]["milestone"] != ms]
+    out["mentioned_only"] = rows(mentioned - will)
+    out["counts"] = {"will_close": len(will), "milestone_open": sum(i["state"] == "open" for i in on_ms.values()),
+                     "will_not_close": len(out["will_not_close"])}
+    cmds: list[str] = []
+    q = shlex.quote
+    if pr is not None and not pr_ms and ms:
+        cmds.append(f"gh pr edit {pr} --repo {slug} --milestone {q(ms)}")
+    for i in out["not_on_milestone"]:
+        cmds.append(f"gh issue edit {i['number']} --repo {slug} --milestone {q(ms)}")
+    if merged:
+        still = [known[n] for n in sorted(will) if known[n]["state"] == "open"]
+        out["still_open"] = still
+        for i in still:
+            cmds.append(f"gh issue close {i['number']} --repo {slug} --comment {q(f'Done in #{pr}.')}")
+        if ms_info and not out["will_not_close"] and ms_info.get("state") == "open":
+            out["close_milestone"] = f"gh api -X PATCH repos/{slug}/milestones/{ms_info['number']} -f state=closed"
+        out["next"] = ("Merged. still_open lists issues it named that GitHub didn't close: check each was really done, "
+                       "then close it. will_not_close lists open issues on the milestone it never named: they "
+                       "belong to other work, or need closing with their own reason, so no command is given. Close "
+                       "the milestone once nothing on it is open. Run commands only with the owner's go-ahead.")
+    else:
+        out["next"] = ("Before the merge: add `Closes #N` to the pull request body for each will_not_close issue this "
+                       "work does, move each not_on_milestone issue (or leave it, if it belongs elsewhere), and put "
+                       "the pull request on the milestone. The commands do the moves; run them with the owner's "
+                       "go-ahead. Rerun after the merge for what is left.")
+    out["commands"] = cmds
+    if cmds or out.get("close_milestone"):
+        out["shell"] = SHELL_NOTE
+    return out

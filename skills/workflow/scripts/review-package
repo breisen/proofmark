@@ -1,0 +1,38 @@
+#!/bin/sh
+# review-package BASE HEAD [OUT]
+# Writes one file a reviewer reads instead of crawling the repository: the commits, the files changed and the diff
+# with wide context. Refuses a range that can't be what was meant: an unknown ref, a head that isn't built on the
+# base (wrong branch or stale base), or an empty range. Run it in the repository; prints the file's path.
+# Local only: no network, no hooks.
+set -eu
+[ $# -ge 2 ] || { echo "usage: review-package BASE HEAD [OUT]" >&2; exit 2; }
+base=$1 head=$2
+for ref in "$base" "$head"; do
+  case $ref in ''|-*) echo "review-package: not a git ref: $ref" >&2; exit 2 ;; esac
+  git rev-parse --verify -q "$ref^{commit}" >/dev/null || { echo "review-package: no such commit: $ref" >&2; exit 2; }
+done
+git merge-base --is-ancestor "$base" "$head" ||
+  { echo "review-package: $head isn't built on $base (wrong branch, or rebase it first)" >&2; exit 2; }
+n=$(git rev-list --count "$base..$head")
+[ "$n" -gt 0 ] || { echo "review-package: $base..$head has no commits" >&2; exit 2; }
+b=$(git rev-parse --short "$base") h=$(git rev-parse --short "$head")
+out=${3:-"${TMPDIR:-/tmp}/review-$b-$h.md"}
+{
+  echo "# Review package: $b..$h ($n commits)"
+  echo
+  echo "Base $(git rev-parse "$base"), head $(git rev-parse "$head")."
+  echo
+  echo "## Commits"
+  git log --reverse --format='- %h %s' "$base..$head"
+  echo
+  echo "## Files"
+  echo '```'
+  git diff --stat=120 "$base" "$head"
+  echo '```'
+  echo
+  echo "## Diff (12 lines of context)"
+  echo '```diff'
+  git diff -U12 "$base" "$head"
+  echo '```'
+} > "$out"
+echo "$out ($(wc -l < "$out") lines)"

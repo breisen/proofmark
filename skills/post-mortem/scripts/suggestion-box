@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""The suggestion box: what got in the agent's way, kept in a SQLite database so the owner can review it after a run of
+work. Standard library only. Writes only its database.
+
+Recording (after a task, from the post-mortem skill):
+  suggestion-box add --kind pain|friction|suggestion --area AREA --summary TEXT
+                     [--detail TEXT] [--evidence TEXT] [--cost TEXT] [--proposal TEXT]
+                     [--fixer user|agent|plugin|unknown] [--severity 1|2|3] [--task TEXT] [--agent TEXT]
+  suggestion-box seen ID --task TEXT [--note TEXT]     the same thing happened again: one more sighting, no new entry
+  suggestion-box none --task TEXT                      a task finished with nothing to report (counts toward the rate)
+  suggestion-box search TEXT [--all]                   look for an existing entry before adding one
+
+Reviewing (when the owner checks the box):
+  suggestion-box summary [--since DATE] [--project P] [--json]   open entries ranked by severity x sightings
+  suggestion-box list [--status open|resolved|all] [--kind K] [--area A] [--fixer F] [--project P] [--limit N] [--json]
+  suggestion-box show ID
+  suggestion-box resolve ID --status fixed|accepted|wontfix|duplicate [--note TEXT] [--dup-of ID]
+  suggestion-box reopen ID
+  suggestion-box export [--format md|json] [--status open|all]
+
+The database is $RATCHET_SUGGESTIONS_DB, or ~/.claude/ratchet-suggestions.db. The project defaults to the name of
+the git repository the command runs in. Fixer 'agent' was 'claude' before schema 2; 'claude' is still accepted and
+stored as 'agent'.
+"""
+import argparse
+import datetime as dt
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+
+DB = os.path.expanduser(os.environ.get("RATCHET_SUGGESTIONS_DB", "~/.claude/ratchet-suggestions.db"))
+KINDS = ("pain", "friction", "suggestion")
+FIXERS = ("user", "agent", "plugin", "unknown")
+FIXER_ALIASES = {"claude": "agent"}  # the name before schema 2
+STATUSES = ("fixed", "accepted", "wontfix", "duplicate")
+SCHEMA_VERSION = 2
+ENTRIES = """
+CREATE TABLE IF NOT EXISTS entries (
+  id INTEGER PRIMARY KEY,
+  created TEXT NOT NULL,
+  project TEXT NOT NULL,
+  task TEXT NOT NULL DEFAULT '',
+  agent TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL CHECK (kind IN ('pain', 'friction', 'suggestion')),
+  area TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  evidence TEXT NOT NULL DEFAULT '',
+  cost TEXT NOT NULL DEFAULT '',
+  proposal TEXT NOT NULL DEFAULT '',
+  fixer TEXT NOT NULL DEFAULT 'unknown' CHECK (fixer IN ('user', 'agent', 'plugin', 'unknown')),
+  severity INTEGER NOT NULL DEFAULT 2 CHECK (severity BETWEEN 1 AND 3),
+  status TEXT NOT NULL DEFAULT 'open',
+  resolution TEXT NOT NULL DEFAULT '',
+  resolved TEXT,
+  duplicate_of INTEGER REFERENCES entries(id)
+);
+"""
+SCHEMA = ENTRIES + """
+CREATE TABLE IF NOT EXISTS sightings (
+  id INTEGER PRIMARY KEY,
+  entry_id INTEGER NOT NULL REFERENCES entries(id),
+  created TEXT NOT NULL,
+  task TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY,
+  created TEXT NOT NULL,
+  project TEXT NOT NULL,
+  task TEXT NOT NULL,
+  entries INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS entries_status ON entries(status);
+CREATE INDEX IF NOT EXISTS sightings_entry ON sightings(entry_id);
+"""
+SEVERITY = {1: "minor", 2: "costly", 3: "blocking"}
+
+
+def die(msg, code=2):
+    print(f"suggestion-box: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def fk_violations(db):
+    """(table, rowid, parent table) of each row whose foreign key points at nothing."""
+    return {tuple(r)[:3] for r in db.execute("PRAGMA foreign_key_check").fetchall()}
+
+
+def migrate_1_to_2(db):
+    """Fixer 'claude' becomes 'agent'. SQLite can't alter a CHECK, so entries is rebuilt under a new name, the rows
+    copied with their ids, the old table dropped and the new one renamed, all in one transaction. Foreign keys are
+    off (the caller's job: the pragma is ignored inside a transaction), so sightings and duplicate_of still point at
+    the same ids afterwards. A foreign key that was already broken before is left as it was; one the rebuild broke
+    rolls it all back."""
+    db.isolation_level = None  # explicit BEGIN/COMMIT below
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("PRAGMA user_version").fetchone()[0] != 1:  # another process got here first
+            db.execute("ROLLBACK")
+            return
+        before = fk_violations(db)
+        extras = [r[0] for r in db.execute("SELECT sql FROM sqlite_master WHERE tbl_name = 'entries' "
+                                           "AND type IN ('index', 'trigger') AND sql IS NOT NULL")]
+        db.execute(ENTRIES.replace("CREATE TABLE IF NOT EXISTS entries (", "CREATE TABLE entries_new (", 1))
+        cols = [r[1] for r in db.execute("PRAGMA table_info(entries)")]
+        picks = ["CASE fixer WHEN 'claude' THEN 'agent' ELSE fixer END" if c == "fixer" else c for c in cols]
+        db.execute(f"INSERT INTO entries_new ({', '.join(cols)}) SELECT {', '.join(picks)} FROM entries")
+        db.execute("DROP TABLE entries")
+        db.execute("ALTER TABLE entries_new RENAME TO entries")
+        for sql in extras:
+            db.execute(sql)
+        broken = fk_violations(db) - before
+        if broken:
+            raise sqlite3.IntegrityError(f"foreign keys broken by the migration: {sorted(broken)}")
+        db.execute("PRAGMA user_version = 2")
+        db.execute("COMMIT")
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    finally:
+        db.isolation_level = ""
+
+
+MIGRATIONS = {1: migrate_1_to_2}  # from version n to n + 1
+
+
+def connect():
+    os.makedirs(os.path.dirname(DB) or ".", exist_ok=True)
+    db = sqlite3.connect(DB)
+    db.row_factory = sqlite3.Row
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        die(f"{DB} was written by a newer suggestion-box (schema {version}). Every installed copy shares this "
+            "database: update the ratchet plugin, or run `python bootstrap.py skills` again for a copy in "
+            ".agents/skills")
+    db.execute("PRAGMA foreign_keys = OFF")  # off while a migration rebuilds a table
+    while 0 < version < SCHEMA_VERSION:
+        try:
+            MIGRATIONS[version](db)
+        except sqlite3.Error as e:
+            die(f"couldn't migrate {DB} from schema {version} to {version + 1}, so it was left unchanged: {e}")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+    db.execute("PRAGMA foreign_keys = ON")
+    db.executescript(SCHEMA)  # a new database is created at the current version
+    db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    return db
+
+
+def project_name(given):
+    if given:
+        return given
+    try:
+        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 and r.stdout.strip():
+            return os.path.basename(r.stdout.strip().rstrip("/\\"))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return os.path.basename(os.getcwd()) or "unknown"
+
+
+def sightings(db, entry_id):
+    return 1 + db.execute("SELECT COUNT(*) FROM sightings WHERE entry_id = ?", (entry_id,)).fetchone()[0]
+
+
+def entry(db, entry_id):
+    row = db.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
+    if row is None:
+        die(f"no entry {entry_id}")
+    return row
+
+
+def as_dict(db, row):
+    d = dict(row)
+    d["sightings"] = sightings(db, row["id"])
+    d["score"] = d["severity"] * d["sightings"]
+    return d
+
+
+def note_task(db, project, task, n):
+    """One row per task that ran a post-mortem, so the review can say how often tasks hit something."""
+    if not task:
+        return
+    row = db.execute("SELECT id FROM tasks WHERE project = ? AND task = ?", (project, task)).fetchone()
+    if row:
+        db.execute("UPDATE tasks SET entries = entries + ? WHERE id = ?", (n, row["id"]))
+    else:
+        db.execute("INSERT INTO tasks (created, project, task, entries) VALUES (?, ?, ?, ?)", (now(), project, task, n))
+
+
+def one_line(d):
+    tag = f"{d['kind']}/{SEVERITY[d['severity']]}"
+    seen = f" x{d['sightings']}" if d["sightings"] > 1 else ""
+    return f"#{d['id']:<4} [{tag:<16}] {d['area']:<18} {d['summary']}{seen}  (fixer: {d['fixer']}, {d['status']})"
+
+
+# ------------------------------------------------------------------------------------------------------- recording
+
+def cmd_add(a):
+    if not a.summary.strip():
+        die("--summary is empty")
+    if not a.area.strip():
+        die("--area is empty")
+    db = connect()
+    project = project_name(a.project)
+    cur = db.execute(
+        "INSERT INTO entries (created, project, task, agent, kind, area, summary, detail, evidence, cost, proposal, "
+        "fixer, severity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (now(), project, a.task, a.agent, a.kind, a.area.strip().lower(), a.summary.strip(), a.detail, a.evidence,
+         a.cost, a.proposal, a.fixer, a.severity))
+    note_task(db, project, a.task, 1)
+    db.commit()
+    print(f"added #{cur.lastrowid} to {DB}")
+
+
+def cmd_seen(a):
+    db = connect()
+    row = entry(db, a.id)
+    target = row["duplicate_of"] or row["id"]
+    db.execute("INSERT INTO sightings (entry_id, created, task, note) VALUES (?, ?, ?, ?)", (target, now(), a.task, a.note))
+    if row["status"] in ("fixed", "wontfix"):
+        db.execute("UPDATE entries SET status = 'open', resolution = resolution || ? WHERE id = ?",
+                   (f" [reopened {now()[:10]}: seen again after {row['status']}]", target))
+        print(f"#{target} was {row['status']}; seen again, so it is open again")
+    note_task(db, project_name(a.project), a.task, 1)
+    db.commit()
+    print(f"#{target} now seen {sightings(db, target)} times")
+
+
+def cmd_none(a):
+    db = connect()
+    note_task(db, project_name(a.project), a.task, 0)
+    db.commit()
+    print(f"recorded a clean task: {a.task}")
+
+
+def cmd_search(a):
+    db = connect()
+    words = [w for w in a.text.lower().split() if len(w) > 2] or [a.text.lower()]
+    clause = " OR ".join(["lower(summary || ' ' || detail || ' ' || area || ' ' || proposal) LIKE ?"] * len(words))
+    status = "" if a.all else "AND status IN ('open', 'accepted') "
+    rows = db.execute(f"SELECT * FROM entries WHERE ({clause}) {status}ORDER BY id DESC LIMIT 20",
+                      [f"%{w}%" for w in words]).fetchall()
+    if not rows:
+        print("no match: add a new entry")
+    for r in rows:
+        print(one_line(as_dict(db, r)))
+
+
+# ------------------------------------------------------------------------------------------------------- reviewing
+
+def select(db, a, status="open"):
+    where, args = [], []
+    st = getattr(a, "status", None) or status
+    if st == "open":
+        where.append("status IN ('open', 'accepted')")
+    elif st == "resolved":
+        where.append("status IN ('fixed', 'wontfix', 'duplicate')")
+    for col in ("kind", "area", "fixer", "project"):
+        v = getattr(a, col, None)
+        if v:
+            where.append(f"{col} = ?")
+            args.append(v.lower() if col == "area" else v)
+    if getattr(a, "since", None):
+        where.append("created >= ?")
+        args.append(a.since)
+    sql = "SELECT * FROM entries" + (" WHERE " + " AND ".join(where) if where else "")
+    rows = [as_dict(db, r) for r in db.execute(sql, args).fetchall()]
+    rows.sort(key=lambda d: (-d["score"], -d["severity"], d["id"]))
+    return rows
+
+
+def cmd_list(a):
+    db = connect()
+    rows = select(db, a)[: a.limit] if a.limit else select(db, a)
+    if a.json:
+        print(json.dumps(rows, indent=1))
+        return
+    if not rows:
+        print("the box is empty for that filter")
+    for d in rows:
+        print(one_line(d))
+
+
+def cmd_show(a):
+    db = connect()
+    d = as_dict(db, entry(db, a.id))
+    for k in ("id", "status", "kind", "severity", "area", "summary", "detail", "evidence", "cost", "proposal", "fixer",
+              "project", "task", "agent", "created", "resolution", "resolved", "duplicate_of", "sightings"):
+        v = SEVERITY[d[k]] if k == "severity" else d[k]
+        if v not in ("", None):
+            print(f"{k:13} {v}")
+    for s in db.execute("SELECT * FROM sightings WHERE entry_id = ? ORDER BY id", (a.id,)):
+        print(f"{'seen':13} {s['created'][:10]} {s['task']} {s['note']}".rstrip())
+
+
+def stats(db, a):
+    where, args = [], []
+    if a.since:
+        where.append("created >= ?")
+        args.append(a.since)
+    if a.project:
+        where.append("project = ?")
+        args.append(a.project)
+    w = " WHERE " + " AND ".join(where) if where else ""
+    tasks = db.execute(f"SELECT COUNT(*), SUM(entries = 0) FROM tasks{w}", args).fetchone()
+    return {"tasks_recorded": tasks[0] or 0, "clean_tasks": tasks[1] or 0}
+
+
+def cmd_summary(a):
+    db = connect()
+    rows = select(db, a)
+    s = stats(db, a)
+    by_area = {}
+    for d in rows:
+        by_area.setdefault(d["area"], []).append(d)
+    areas = sorted(by_area.items(), key=lambda kv: -sum(d["score"] for d in kv[1]))
+    by_fixer = {}
+    for d in rows:
+        by_fixer[d["fixer"]] = by_fixer.get(d["fixer"], 0) + 1
+    if a.json:
+        print(json.dumps({**s, "open": len(rows), "by_fixer": by_fixer,
+                          "areas": [{"area": k, "score": sum(d["score"] for d in v), "entries": v} for k, v in areas]},
+                         indent=1))
+        return
+    clean = f", {s['clean_tasks']} with nothing to report" if s["tasks_recorded"] else ""
+    print(f"Suggestion box ({DB})")
+    print(f"{s['tasks_recorded']} tasks recorded{clean}; {len(rows)} open entries; "
+          f"fixable by: {', '.join(f'{k} {v}' for k, v in sorted(by_fixer.items())) or 'nobody yet'}\n")
+    if not rows:
+        print("Nothing open.")
+        return
+    print("Open, by area, highest score first (score = severity x sightings):")
+    for area, ds in areas:
+        print(f"\n{area}  (score {sum(d['score'] for d in ds)})")
+        for d in ds:
+            print(f"  {one_line(d)}")
+            if d["proposal"]:
+                print(f"        proposal: {d['proposal']}")
+
+
+def cmd_resolve(a):
+    db = connect()
+    row = entry(db, a.id)
+    if a.status == "duplicate":
+        if not a.dup_of:
+            die("--status duplicate needs --dup-of ID")
+        if a.dup_of == a.id:
+            die("an entry can't duplicate itself")
+        entry(db, a.dup_of)
+        db.execute("UPDATE sightings SET entry_id = ? WHERE entry_id = ?", (a.dup_of, a.id))
+        db.execute("INSERT INTO sightings (entry_id, created, task, note) VALUES (?, ?, ?, ?)",
+                   (a.dup_of, row["created"], row["task"], f"merged from #{a.id}"))
+    db.execute("UPDATE entries SET status = ?, resolution = ?, resolved = ?, duplicate_of = ? WHERE id = ?",
+               (a.status, a.note, None if a.status == "accepted" else now(), a.dup_of, a.id))
+    db.commit()
+    print(f"#{a.id} {a.status}" + (f" (into #{a.dup_of})" if a.dup_of else ""))
+
+
+def cmd_reopen(a):
+    db = connect()
+    entry(db, a.id)
+    db.execute("UPDATE entries SET status = 'open', resolved = NULL WHERE id = ?", (a.id,))
+    db.commit()
+    print(f"#{a.id} open")
+
+
+def cmd_export(a):
+    db = connect()
+    rows = select(db, a, status=a.status)
+    if a.format == "json":
+        print(json.dumps(rows, indent=1))
+        return
+    print(f"# Suggestion box, {now()[:10]}\n")
+    print("| # | kind | severity | area | summary | seen | fixer | proposal | status |")
+    print("|---|---|---|---|---|---|---|---|---|")
+    esc = lambda s: str(s).replace("|", "\\|").replace("\n", " ")
+    for d in rows:
+        print(f"| {d['id']} | {d['kind']} | {SEVERITY[d['severity']]} | {esc(d['area'])} | {esc(d['summary'])} | "
+              f"{d['sightings']} | {d['fixer']} | {esc(d['proposal'])} | {d['status']} |")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="suggestion-box", description=__doc__.split("\n\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split("\n\n", 1)[1])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def fixer(s):
+        return FIXER_ALIASES.get(s, s)
+
+    def pos_int(s):
+        try:
+            v = int(s)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{s!r} isn't a whole number")
+        if v < 1:
+            raise argparse.ArgumentTypeError(f"{s!r} must be 1 or more")
+        return v
+
+    p = sub.add_parser("add")
+    p.add_argument("--kind", required=True, choices=KINDS)
+    p.add_argument("--area", required=True, help="what it's about: skill:<name>, tool:<name>, script:<name>, docs, "
+                                                 "repo, tests, environment, permissions, instructions, mcp, other")
+    p.add_argument("--summary", required=True, help="one line: what got in the way")
+    p.add_argument("--detail", default="")
+    p.add_argument("--evidence", default="", help="a command, file:line, error text or commit")
+    p.add_argument("--cost", default="", help="what it cost: tokens, minutes, retries, a wrong turn")
+    p.add_argument("--proposal", default="", help="the change that would remove it")
+    p.add_argument("--fixer", default="unknown", type=fixer, choices=FIXERS,
+                   help="who can make the change: user (the owner), agent (the agent that reports it, later), plugin, "
+                        "unknown; 'claude' is taken as agent")
+    p.add_argument("--severity", type=int, default=2, choices=(1, 2, 3), help="1 minor, 2 costly, 3 blocking")
+    p.add_argument("--task", default="")
+    p.add_argument("--agent", default="", help="model or agent name")
+    p.add_argument("--project")
+    p = sub.add_parser("seen")
+    p.add_argument("id", type=pos_int)
+    p.add_argument("--task", default="")
+    p.add_argument("--note", default="")
+    p.add_argument("--project")
+    p = sub.add_parser("none")
+    p.add_argument("--task", required=True)
+    p.add_argument("--project")
+    p = sub.add_parser("search")
+    p.add_argument("text")
+    p.add_argument("--all", action="store_true", help="include resolved entries")
+    for name in ("summary", "list"):
+        p = sub.add_parser(name)
+        p.add_argument("--since", help="YYYY-MM-DD")
+        p.add_argument("--project")
+        p.add_argument("--json", action="store_true")
+        if name == "list":
+            p.add_argument("--status", choices=("open", "resolved", "all"), default="open")
+            p.add_argument("--kind", choices=KINDS)
+            p.add_argument("--area")
+            p.add_argument("--fixer", type=fixer, choices=FIXERS)
+            p.add_argument("--limit", type=pos_int)
+    p = sub.add_parser("show")
+    p.add_argument("id", type=pos_int)
+    p = sub.add_parser("resolve")
+    p.add_argument("id", type=pos_int)
+    p.add_argument("--status", required=True, choices=STATUSES)
+    p.add_argument("--note", default="")
+    p.add_argument("--dup-of", type=pos_int)
+    p = sub.add_parser("reopen")
+    p.add_argument("id", type=pos_int)
+    p = sub.add_parser("export")
+    p.add_argument("--format", choices=("md", "json"), default="md")
+    p.add_argument("--status", choices=("open", "resolved", "all"), default="open")
+    a = ap.parse_args()
+    if a.cmd == "summary":
+        a.status = "open"
+    if a.cmd == "export":
+        a.since = a.project = None
+    {"add": cmd_add, "seen": cmd_seen, "none": cmd_none, "search": cmd_search, "summary": cmd_summary,
+     "list": cmd_list, "show": cmd_show, "resolve": cmd_resolve, "reopen": cmd_reopen, "export": cmd_export}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

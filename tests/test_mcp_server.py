@@ -1,0 +1,622 @@
+"""Tests for the MCP server: the tools against fixture repositories, the two servers' tool lists, and both HTTP endpoints
+served by uvicorn. Run: `python -m unittest tests/test_mcp_server.py` with the project's dependencies installed."""
+import ast
+import asyncio
+import json
+import os
+import shutil
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from mcp import Client  # noqa: E402
+
+from ratchet_mcp import delegate as d  # noqa: E402
+from ratchet_mcp import tools as t  # noqa: E402
+from ratchet_mcp.server import DEV_PATH, MAIN_PATH, build_app, build_dev_server, build_main_server  # noqa: E402
+
+DEV_ONLY = {"fixture_repo", "run_script", "plugin_check", "metrics_log", "audit_status", "server_info"}
+WORKFLOW = {"review_package", "check_weakened", "select_tests", "revert_proof", "self_check", "verify_report",
+            "metrics_round", "metrics_escaped", "metrics_report", "metrics_next",
+            "delegate_start", "delegate_status", "delegate_cancel", "models", "github_issues"}
+
+GOOD_REPORT = """STATUS: done
+HEAD: {head}   COMMITS: Collapse inner spaces when normalising names
+RAN: python tests/test_x.py exit=0: pass ("fails before" shown on BASE)
+REVERT PROOF: test_inner_spaces red with x.py reverted, green restored; tree clean
+SELF-CHECK: ACC N/A (no route) ENC N/A (no column) IN N/A (no input path) OUT N/A (no output) NET N/A (none)
+  CFG N/A (no settings) FAIL CLEAR server/x.py:9 DATA N/A (no delete) A11Y N/A (no page) DESIGN N/A (no page)
+  DOC N/A (no docs) TEST CLEAR tests/test_x.py:14
+DEVIATIONS: none
+NOTICED, NOT FIXED: none
+NEEDS: nothing
+"""
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+class Fixtures(unittest.TestCase):
+    """One fixture repository per scenario, shared by the tests below."""
+    fx = {}
+
+    @classmethod
+    def setUpClass(cls):
+        for scenario in ("fix", "weakened", "unproved", "clean"):
+            cls.fx[scenario] = t.fixture_repo(scenario)
+        cls.logdir = tempfile.mkdtemp(prefix="metrics-log-")
+        os.environ["RATCHET_METRICS_LOG"] = os.path.join(cls.logdir, "log.jsonl")
+
+    @classmethod
+    def tearDownClass(cls):
+        for f in cls.fx.values():
+            shutil.rmtree(f["path"], ignore_errors=True)
+        shutil.rmtree(cls.logdir, ignore_errors=True)
+        os.environ.pop("RATCHET_METRICS_LOG", None)
+
+    def args(self, scenario):
+        f = self.fx[scenario]
+        return dict(base=f["base"], head=f["head"], repo=f["path"])
+
+
+class ToolTests(Fixtures):
+    def test_check_weakened_is_clean_on_a_fix(self):
+        r = t.check_weakened(**self.args("fix"))
+        self.assertTrue(r["clean"], r["output"])
+        self.assertEqual(r["unexcused"], [])
+
+    def test_check_weakened_lists_skip_and_or_true(self):
+        r = t.check_weakened(**self.args("weakened"))
+        self.assertFalse(r["clean"])
+        self.assertTrue(any("unittest.skip" in h for h in r["unexcused"]), r["unexcused"])
+        self.assertTrue(any("|| true" in h for h in r["unexcused"]), r["unexcused"])
+        self.assertIn("need a reason", r["verdict"])
+
+    def test_check_weakened_rejects_unknown_ref(self):
+        with self.assertRaises(t.ToolError):
+            t.check_weakened(base="nope", head="HEAD", repo=self.fx["fix"]["path"])
+
+    def test_select_tests_maps_server_to_test(self):
+        r = t.select_tests(**self.args("fix"))
+        self.assertEqual(r["tests"], ["tests/test_x.py"])
+        self.assertIn("server/x.py changed", r["reasons"]["tests/test_x.py"])
+        self.assertEqual(r["unmapped"], [])
+
+    def test_select_tests_docs_only(self):
+        r = t.select_tests(**self.args("clean"))
+        self.assertEqual(r["tests"], [])  # test_doc_places.py doesn't exist in the fixture
+        self.assertEqual(r["unmapped"], ["docs/database.md"])
+
+    def test_revert_proof_proves_a_fix(self):
+        f = self.fx["fix"]
+        r = t.revert_proof(test_command=f["test_command"], **self.args("fix"))
+        self.assertTrue(r["proved"], r)
+        self.assertEqual(r["reverted"]["exit"], 1)
+        self.assertEqual(r["restored"]["exit"], 0)
+        self.assertTrue(r["line"].startswith("REVERT PROOF:"))
+        self.assertEqual(t.git(Path(f["path"]), "status", "--porcelain"), "")
+        self.assertEqual(t.git(Path(f["path"]), "worktree", "list").count("\n"), 1)
+
+    def test_revert_proof_catches_a_test_that_does_not_bite(self):
+        f = self.fx["unproved"]
+        r = t.revert_proof(test_command=f["test_command"], **self.args("unproved"))
+        self.assertFalse(r["proved"])
+        self.assertTrue(any("doesn't bite" in p for p in r["problems"]), r["problems"])
+
+    def test_revert_proof_needs_a_code_change(self):
+        f = self.fx["fix"]
+        with self.assertRaises(t.ToolError):
+            t.revert_proof(base=f["head"], head=f["head"], repo=f["path"], test_command="true")
+        with self.assertRaises(t.ToolError):
+            t.revert_proof(test_command="  ", **self.args("fix"))
+
+    def test_self_check_template_has_twelve_lines(self):
+        r = t.self_check(**self.args("fix"))
+        lines = r["template"].splitlines()
+        self.assertEqual([ln.split(":")[0] for ln in lines], list(t.CLASSES))
+        self.assertIn("FAIL", r["applies"])
+        self.assertIn("TEST", r["applies"])
+        self.assertIn("A11Y", r["not_applicable"])
+        clean = t.self_check(**self.args("clean"))
+        self.assertIn("DOC", clean["applies"])
+        self.assertIn("TEST", clean["not_applicable"])
+
+    def test_review_package_writes_a_file_with_commits(self):
+        r = t.review_package(**self.args("fix"))
+        self.addCleanup(lambda: os.path.exists(r["path"]) and os.remove(r["path"]))
+        self.assertTrue(os.path.exists(r["path"]), r["path"])
+        self.assertEqual(len(r["commits"]), 1)
+        self.assertIn("Collapse inner spaces", r["commits"][0])
+        text = Path(r["path"]).read_text(encoding="utf-8")
+        self.assertIn("## Diff", text)
+        self.assertEqual(r["risks"], [])
+        weak = t.review_package(**self.args("weakened"))
+        self.addCleanup(lambda: os.path.exists(weak["path"]) and os.remove(weak["path"]))
+        self.assertEqual([x["risk"] for x in weak["risks"]], ["CI"])
+
+    def test_review_package_refuses_an_empty_range(self):
+        f = self.fx["fix"]
+        with self.assertRaises(t.ToolError):
+            t.review_package(base=f["head"], head=f["head"], repo=f["path"])
+
+    def test_verify_report_accepts_a_good_report(self):
+        f = self.fx["fix"]
+        r = t.verify_report(base=f["base"], report=GOOD_REPORT.format(head=f["head"][:12]), repo=f["path"])
+        self.assertEqual(r["problems"], [])
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["head"], f["head"])
+        self.assertTrue(r["check_weakened"]["clean"])
+
+    def test_verify_report_names_what_is_wrong(self):
+        f = self.fx["weakened"]
+        bad = GOOD_REPORT.format(head=f["head"][:12]).replace("STATUS: done", "STATUS: finished") \
+            .replace("Collapse inner spaces when normalising names", "Something else") \
+            .replace("FAIL CLEAR server/x.py:9", "FAIL should be fine").replace(" DOC N/A (no docs)", "")
+        r = t.verify_report(base=f["base"], report=bad, repo=f["path"])
+        self.assertFalse(r["ok"])
+        joined = "\n".join(r["problems"])
+        self.assertIn("STATUS must be", joined)
+        self.assertIn("commit not in the report", joined)
+        self.assertIn("hedge", joined)
+        self.assertIn("doesn't answer: DOC", joined)
+        self.assertIn("check-weakened", joined)
+        missing = t.verify_report(base=f["base"], report="STATUS: done\nnothing else", repo=f["path"])
+        self.assertIn("no HEAD: line", missing["problems"])
+
+    def test_metrics_round_next_and_log(self):
+        self.assertIn("No round logged", t.metrics_next("x1")["next"][0])
+        findings = [
+            {"verdict": "confirmed", "gates": True, "class": "ACC", "fix_induced": False},
+            {"verdict": "confirmed", "gates": False, "class": "DOC"},
+            {"verdict": "rejected", "gates": True, "class": "IN"},
+            {"verdict": "unresolved", "gates": True, "class": "DATA"},
+        ]
+        r = t.metrics_round(change="x1", round=1, findings=findings)
+        rec = json.loads(r["logged"].split(": ", 1)[1])
+        self.assertEqual((rec["gating"], rec["other"], rec["confirmed"], rec["rejected"], rec["unresolved"]), (1, 1, 2, 1, 1))
+        self.assertEqual(rec["classes"], ["ACC"])
+        self.assertIn("round 2", r["next"][0])
+        t.metrics_round(change="x1", round=2, gating=1, other=0, classes="ACC")
+        nxt = t.metrics_next("x1")["next"]
+        self.assertTrue(any("ACC" in x and "two" not in x for x in nxt) or any("rounds 1 and 2" in x for x in nxt), nxt)
+        t.metrics_round(change="x1", round=3, gating=2, other=0)
+        self.assertTrue(any("remove-surface" in x for x in t.metrics_next("x1")["next"]))
+        t.metrics_round(change="x1", round=5, gating=1, other=0)
+        self.assertTrue(any("tell the owner" in x for x in t.metrics_next("x1")["next"]))
+        t.metrics_round(change="x1", round=6, gating=0, other=3)
+        self.assertIn("Stop", t.metrics_next("x1")["next"][0])
+        e = t.metrics_escaped(change="x1", found_by="user", cls="data", issue=7)
+        self.assertIn('"kind": "escaped"', e["logged"])
+        with self.assertRaises(t.ToolError):
+            t.metrics_escaped(change="x1", found_by="nobody")
+        log = t.metrics_log(last=2)
+        self.assertEqual(log["total"], 6)
+        self.assertEqual(log["records"][-1]["kind"], "escaped")
+
+    def test_metrics_round_records_who_reviewed_and_who_found_what(self):
+        findings = [
+            {"verdict": "confirmed", "gates": True, "class": "ACC", "found_by": ["opus", "gemini-4-carbon-high"]},
+            {"verdict": "confirmed", "gates": False, "class": "DOC", "found_by": "gemini-4-carbon-high"},
+            {"verdict": "confirmed", "gates": True, "class": "IN", "found_by": "opus"},
+            {"verdict": "rejected", "gates": True, "class": "IN", "found_by": "opus"},
+            {"verdict": "unresolved", "gates": True, "class": "DATA"},
+        ]
+        r = t.metrics_round(change="m1", round=1, findings=findings, role="pr-review", model="opus", effort="high")
+        rec = json.loads(r["logged"].split(": ", 1)[1])
+        self.assertEqual((rec["role"], rec["model"], rec["effort"]), ("pr-review", "opus", "high"))
+        self.assertEqual(rec["by_model"]["opus"], {"found": 3, "confirmed": 2, "gating": 2, "rejected": 1, "only_it": 1})
+        self.assertEqual(rec["by_model"]["gemini-4-carbon-high"],
+                         {"found": 2, "confirmed": 2, "gating": 1, "rejected": 0, "only_it": 1})
+        plain = json.loads(t.metrics_round(change="m2", round=1, gating=0, other=0)["logged"].split(": ", 1)[1])
+        self.assertNotIn("model", plain)  # the old call still works, and logs nothing new
+        self.assertNotIn("by_model", plain)
+        with self.assertRaises(t.ToolError):
+            t.metrics_round(change="m3", round=1, findings=[{"verdict": "confirmed", "found_by": 3}])
+        rep = t.metrics_report(split="2000-01-01")["models"]["after"]
+        self.assertEqual(rep["round: pr-review opus high"]["rounds"], 1)
+        self.assertEqual(rep["round: pr-review opus high"]["gating"], 2)
+        self.assertEqual(rep["finder: gemini-4-carbon-high"]["only_it"], 1)
+        self.assertEqual(rep["finder: opus"]["rejected_share"], 0.33)
+
+    def test_metrics_report_json(self):
+        r = t.metrics_report(split="2026-12-05")
+        self.assertEqual(r["split"], "2026-12-05")
+        self.assertIn("agents", r)
+
+    def test_crlf_files_are_found(self):
+        import subprocess as sp
+        d = Path(tempfile.mkdtemp(prefix="crlf-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        sp.run(["git", "init", "-q", str(d)], check=True)
+        sp.run(["git", "-C", str(d), "config", "core.autocrlf", "false"], check=True)
+        (d / "ok.txt").write_bytes(b"a\nb\n")
+        (d / "bad.txt").write_bytes(b"a\r\nb\r\n")
+        sp.run(["git", "-C", str(d), "add", "-A"], check=True)
+        self.assertEqual(t.crlf_files(d), ["bad.txt"])
+        self.assertEqual(t.crlf_files(d / "not-a-repo"), [])
+
+    def test_heading_slugs_follow_github(self):
+        md = "# Top\n## How it fits together\n### `review_package` (§6)\n## Outcomes, and how they're measured\n" \
+             "## FAQ\n## FAQ\n```\n## Not a heading\n```\n## [Linked](x.md) *heading*\n"
+        self.assertEqual(t.heading_slugs(md), {"top", "how-it-fits-together", "review_package-6",
+                                               "outcomes-and-how-theyre-measured", "faq", "faq-1", "linked-heading"})
+
+    def test_broken_anchors_are_found(self):
+        d = Path(tempfile.mkdtemp(prefix="anchors-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "other.md").write_text("# Other\n## Setup in detail\n", encoding="utf-8")
+        md = d / "README.md"
+        text = ("# Readme\n## Getting started\nSee [a](#getting-started), [b](#gone), [c](other.md#setup-in-detail),\n"
+                "[d](other.md#missing), [e](https://x.example/#y), [f](script.py#L3).\n```\n[g](#in-a-fence)\n```\n")
+        md.write_text(text, encoding="utf-8")
+        with mock.patch.object(t, "PLUGIN_ROOT", d):
+            found = t.broken_anchors(md, text)
+        self.assertEqual(found, ["README.md links to a heading that isn't there: #gone",
+                                 "README.md links to a heading that isn't there: other.md#missing"])
+
+    def test_plugin_check_passes_here(self):
+        r = t.plugin_check()
+        self.assertEqual(r["problems"], [])
+        self.assertTrue(r["ok"])
+        if r["validate"]["ran"]:  # the real CLI: passed, and the only warning is the one we expect
+            self.assertTrue(r["validate"]["passed"])
+            self.assertEqual(r["validate"]["warnings"], [])
+        else:
+            self.assertIn("validate", r["next"])
+            self.assertFalse(t.plugin_check(require_validate=True)["ok"])
+
+    def test_parse_validate_reads_real_output(self):
+        text = (Path(__file__).parent / "fixtures" / "plugin-validate-2.1.335.txt").read_text(encoding="utf-8")
+        p = t.parse_validate(text)
+        self.assertEqual(p["errors"], [])
+        self.assertEqual(len(p["warnings"]), 1)
+        self.assertIn("CLAUDE.md at the plugin root", p["warnings"][0])
+        self.assertEqual(len(p["directory"]), 3)  # license (refused), icon and privacy URL (warnings)
+        self.assertTrue(any("LICENSE_MISSING" in d for d in p["directory"]))
+        self.assertFalse(any("skills:" in x for x in p["warnings"] + p["directory"]))  # "Provides:" isn't a finding
+        legacy = text.replace("❯", ">")  # what a cp1252 console shows
+        self.assertEqual(t.parse_validate(legacy), p)
+        errs = t.parse_validate("✘ Found 2 errors:\n\n  ❯ a\n  ❯ b\n\nProvides:\n  ❯ skills: x\n")
+        self.assertEqual(errs["errors"], ["a", "b"])
+
+    def test_find_claude_cli_prefers_the_env_var(self):
+        fake = Path(self.fx["fix"]["path"]) / "claude.exe"
+        fake.write_text("", encoding="utf-8")
+        old = os.environ.get("RATCHET_CLAUDE_CLI")
+        try:
+            os.environ["RATCHET_CLAUDE_CLI"] = str(fake)
+            self.assertEqual(t.find_claude_cli(), (str(fake), "RATCHET_CLAUDE_CLI"))
+            os.environ["RATCHET_CLAUDE_CLI"] = str(fake) + ".missing"
+            cli, why = t.find_claude_cli()
+            self.assertIsNone(cli)
+            self.assertIn("isn't a file", why)
+            r = t.plugin_check(require_validate=True)
+            self.assertFalse(r["ok"])
+            self.assertTrue(any("didn't run" in x for x in r["problems"]))
+        finally:
+            if old is None:
+                os.environ.pop("RATCHET_CLAUDE_CLI", None)
+            else:
+                os.environ["RATCHET_CLAUDE_CLI"] = old
+            fake.unlink()
+
+    def test_bundled_cli_newest_version_wins(self):
+        appdata = Path(tempfile.mkdtemp(prefix="appdata-"))
+        self.addCleanup(shutil.rmtree, appdata, True)
+        for v in ("2.1.9", "2.1.335", "2.1.40"):  # 2.1.335 is newest, though not last as text
+            d = appdata / "Claude-Data" / "claude_x" / "claude-code" / v / "abc"
+            d.mkdir(parents=True)
+            (d / "claude.exe").write_text("", encoding="utf-8")
+        saved = {k: os.environ.get(k) for k in ("RATCHET_CLAUDE_CLI", "LOCALAPPDATA", "PATH")}
+        try:
+            os.environ.pop("RATCHET_CLAUDE_CLI", None)
+            os.environ["PATH"] = ""
+            os.environ["LOCALAPPDATA"] = str(appdata)
+            cli, why = t.find_claude_cli()
+            self.assertIn(os.path.join("claude-code", "2.1.335"), cli)
+            self.assertIn("bundled", why)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_audit_status_lists_every_candidate(self):
+        r = t.audit_status()
+        ids = [x["id"] for x in r["items"]]
+        self.assertIn("H1", ids)
+        self.assertIn("L7", ids)
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertTrue(all(x["status"] != "unknown" for x in r["items"]), r["items"])
+
+    def test_run_script_refuses_unknown_name(self):
+        with self.assertRaises(t.ToolError):
+            t.run_script("rm", ["-rf"], self.fx["fix"]["path"])
+        r = t.run_script("check-weakened", [self.fx["fix"]["base"]], self.fx["fix"]["path"])
+        self.assertEqual(r["exit"], 0)
+
+    def test_repo_is_required(self):
+        old = os.environ.pop("RATCHET_REPO", None)
+        try:
+            with self.assertRaises(t.ToolError):
+                t.resolve_repo(None)
+        finally:
+            if old:
+                os.environ["RATCHET_REPO"] = old
+
+
+    def test_a_ref_that_looks_like_an_option_is_refused(self):
+        # A caller's ref reaches git; one starting with "-" would be an option (--output=<file> writes a file).
+        f = self.fx["fix"]
+        out = Path(f["path"]) / "written"
+        calls = {
+            "review_package": lambda base, head: t.review_package(base, head, repo=f["path"]),
+            "check_weakened": lambda base, head: t.check_weakened(base, head, repo=f["path"]),
+            "select_tests": lambda base, head: t.select_tests(base, head, repo=f["path"]),
+            "revert_proof": lambda base, head: t.revert_proof(base, head, "true", repo=f["path"]),
+            "self_check": lambda base, head: t.self_check(base, head, repo=f["path"]),
+            "verify_report": lambda base, head: t.verify_report(base, GOOD_REPORT.format(head=head), repo=f["path"]),
+        }
+        for name, call in calls.items():
+            for bad in (f"--output={out}", "-p", "--all", ""):
+                for args in ((bad, f["head"]), (f["base"], bad)):
+                    if name == "verify_report" and args[0] != bad:
+                        continue  # its head comes from the report's sha
+                    with self.subTest(tool=name, args=args):
+                        with self.assertRaises(t.ToolError) as e:
+                            call(*args)
+                        self.assertIn("not a git ref", str(e.exception))
+        for bad in (f"--output={out}", "-p"):
+            with self.subTest(tool="delegate_start", base=bad):
+                with self.assertRaises(t.ToolError) as e:
+                    d.delegate_start("TASK: x", base=bad, branch="ref-guard-test", repo=f["path"])
+                self.assertIn("not a git ref", str(e.exception))
+            for script in ("check-weakened", "review-package"):
+                for args in ([bad, f["head"]], [f["base"], bad]):
+                    with self.subTest(script=script, args=args):
+                        r = t.run_script(script, args, f["path"])
+                        self.assertEqual(r["exit"], 2, r)
+                        self.assertIn("not a git ref", r["stderr"])
+        self.assertFalse(list(Path(f["path"]).glob("written*")))
+
+
+def git_repo(tmp: Path) -> callable:
+    """A throwaway repository in tmp, and a runner for git in it."""
+    import subprocess as sp
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+    def run(*a):
+        return sp.run(["git", *a], cwd=tmp, check=True, capture_output=True, text=True, env=env).stdout.strip()
+    run("init", "-q", "-b", "main")
+    run("config", "core.autocrlf", "false")
+    return run
+
+
+class CheckWeakenedCI(unittest.TestCase):
+    def test_a_ci_line_that_keeps_every_word_is_not_a_removal(self):
+        tmp = Path(tempfile.mkdtemp(prefix="cw-ci-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        run = git_repo(tmp)
+        wf = tmp / ".github" / "workflows" / "check.yml"
+        wf.parent.mkdir(parents=True)
+        def check(before, after):
+            wf.write_text("jobs:\n" + before, encoding="utf-8", newline="\n")
+            run("add", "-A")
+            run("commit", "-q", "--allow-empty", "-m", "base")
+            base = run("rev-parse", "HEAD")
+            wf.write_text("jobs:\n" + after, encoding="utf-8", newline="\n")
+            run("commit", "-q", "--allow-empty", "-am", "head")
+            return t.check_weakened(base, "HEAD", repo=str(tmp))["output"]
+        out = check("      - run: python -m py_compile a.py b.py\n      - run: python tests/test_x.py\n",
+                    "      - run: python -m py_compile a.py b.py c.py\n")
+        self.assertIn("test_x.py", out)  # really removed
+        self.assertNotIn("py_compile a.py b.py\n", out + "\n")  # rewritten with every word kept, and a file added
+        for after in ("      - run: pytest tests/ --ignore=tests/test_pay.py\n",  # a flag that skips tests
+                      "      - run: pytest --collect-only tests/\n",
+                      "      # - run: pytest tests/   (off for now)\n"):  # a comment
+            with self.subTest(after=after):
+                self.assertIn("- run: pytest tests/", check("      - run: pytest tests/\n", after))
+        # One added line can't excuse the same command removed from two jobs.
+        out = check("      - run: python -m unittest discover tests\n      - run: python -m unittest discover tests\n",
+                    "      - run: python -m unittest discover tests extra\n      - run: echo skipped\n")
+        self.assertIn("unittest discover tests", out)
+
+
+class VersionAgainstOrigin(unittest.TestCase):
+    def test_a_version_origin_main_already_has_is_a_problem(self):
+        tmp = Path(tempfile.mkdtemp(prefix="ver-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        run = git_repo(tmp)
+        (tmp / ".claude-plugin").mkdir()
+        manifest = tmp / ".claude-plugin" / "plugin.json"
+        manifest.write_text('{"version": "0.11.0"}', encoding="utf-8")
+        run("add", "-A")
+        run("commit", "-q", "-m", "0.11.0")
+        self.assertIsNone(t.version_against_origin(tmp, "0.11.0"))  # no origin/main
+        run("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertIsNone(t.version_against_origin(tmp, "0.11.0"))  # the same tree: nothing to release
+        (tmp / "x.txt").write_text("change", encoding="utf-8")
+        run("add", "x.txt")
+        self.assertIn("already has version 0.11.0", t.version_against_origin(tmp, "0.11.0"))
+        self.assertIn("already has version 0.11.0", t.version_against_origin(tmp, "0.9.6"))
+        self.assertIsNone(t.version_against_origin(tmp, "0.11.1"))
+        self.assertIsNone(t.version_against_origin(tmp, "0.12.0"))
+        # A clean checkout that is only behind origin/main: a pull, not a problem.
+        run("reset", "-q", "--hard", "HEAD")
+        manifest.write_text('{"version": "0.11.1"}', encoding="utf-8")
+        run("commit", "-q", "-am", "0.11.1")
+        run("update-ref", "refs/remotes/origin/main", "HEAD")
+        run("reset", "-q", "--hard", "HEAD~1")
+        self.assertIsNone(t.version_against_origin(tmp, "0.11.0"))
+
+
+class RefGuard(unittest.TestCase):
+    """Every tool parameter that names a git ref is resolved by _commit (which refuses "-...") before any git call
+    uses it. A static check, so a new tool or a new git call can't skip the guard unnoticed. It goes by line order
+    and by name: a guard in a branch above the use, or the ref passed on under another name, isn't seen, so keep
+    `_commit(r, base)` as the tool's first use of a ref. The runtime test above covers the tools as they are."""
+    REF_PARAMS = {"base", "head", "branch"}
+    # run_script: the shell scripts hand their arguments to git.
+    GIT_CALLS = {"git", "_run_git", "_git_lines", "_branch_exists", "_registered", "_changed", "_added_lines",
+                 "_removed_lines", "run_script", "run", "call", "check_call", "Popen", "check_output"}
+    # delegate_start's branch is a new branch name: _check_branch refuses "-..." and anything check-ref-format won't.
+    CHECKED_ELSEWHERE = {("delegate_start", "branch"): "_check_branch"}
+
+    def test_refs_are_resolved_before_git_sees_them(self):
+        import ratchet_mcp
+        src = Path(ratchet_mcp.__file__).parent
+        seen = 0
+        for py in sorted(src.glob("*.py")):
+            tree = ast.parse(py.read_text(encoding="utf-8"))
+            funcs = (ast.FunctionDef, ast.AsyncFunctionDef)  # nested ones too: server.py defines tools inside build_*
+            for fn in [n for n in ast.walk(tree) if isinstance(n, funcs) and not n.name.startswith("_")]:
+                params = {a.arg for a in fn.args.args + fn.args.kwonlyargs} & self.REF_PARAMS
+                for param in params:
+                    guard = self.CHECKED_ELSEWHERE.get((fn.name, param), "_commit")
+                    guarded = self._guard_lines(fn, param, guard)
+                    for call in ast.walk(fn):
+                        if not (isinstance(call, ast.Call) and self._name(call.func) in self.GIT_CALLS):
+                            continue
+                        passed = call.args + [k.value for k in call.keywords]
+                        if not any(isinstance(x, ast.Name) and x.id == param for a in passed for x in ast.walk(a)):
+                            continue
+                        seen += 1
+                        with self.subTest(file=py.name, function=fn.name, param=param, line=call.lineno):
+                            self.assertTrue(guarded and min(guarded) < call.lineno,
+                                            f"{py.name}:{call.lineno} passes {param} to git before {guard}() checks it")
+        self.assertGreater(seen, 3)  # the walk found the calls it is meant to check
+
+    @staticmethod
+    def _name(func):
+        return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+
+    def _guard_lines(self, fn, param, guard):
+        lines = []
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Call) and self._name(node.func) == guard and any(
+                    isinstance(x, ast.Name) and x.id == param for a in node.args for x in ast.walk(a)):
+                lines.append(node.lineno)
+            # for ref in (base, branch): _commit(r, ref)
+            if isinstance(node, ast.For) and isinstance(node.target, ast.Name) and any(
+                    isinstance(x, ast.Name) and x.id == param for x in ast.walk(node.iter)):
+                for c in ast.walk(node):
+                    if isinstance(c, ast.Call) and self._name(c.func) == guard and any(
+                            isinstance(a, ast.Name) and a.id == node.target.id for a in c.args):
+                        lines.append(c.lineno)
+        return lines
+
+
+class ServerTests(Fixtures):
+    def test_main_and_dev_tool_lists(self):
+        async def go():
+            async with Client(build_main_server()) as c:
+                main = {x.name for x in (await c.list_tools()).tools}
+            async with Client(build_dev_server()) as c:
+                dev = {x.name for x in (await c.list_tools()).tools}
+            return main, dev
+        main, dev = run(go())
+        self.assertEqual(main, WORKFLOW)
+        self.assertEqual(dev, WORKFLOW | DEV_ONLY)
+
+    def test_tool_errors_are_results_not_crashes(self):
+        async def go():
+            async with Client(build_main_server()) as c:
+                r = await c.call_tool("check_weakened", {"base": "nope", "head": "HEAD", "repo": self.fx["fix"]["path"]})
+                self.assertTrue(r.is_error)
+                self.assertIn("no such commit", r.content[0].text)
+                ok = await c.call_tool("select_tests", self.args("fix"))
+                self.assertFalse(ok.is_error)
+                self.assertEqual(ok.structured_content["tests"], ["tests/test_x.py"])
+        run(go())
+
+    def test_annotations_and_schemas(self):
+        async def go():
+            async with Client(build_dev_server()) as c:
+                tools = {x.name: x for x in (await c.list_tools()).tools}
+            self.assertTrue(tools["check_weakened"].annotations.read_only_hint)
+            self.assertFalse(tools["metrics_round"].annotations.read_only_hint)
+            self.assertFalse(tools["delegate_start"].annotations.read_only_hint)
+            self.assertTrue(tools["delegate_start"].annotations.open_world_hint)
+            self.assertTrue(tools["delegate_status"].annotations.read_only_hint)
+            self.assertTrue(tools["delegate_cancel"].annotations.destructive_hint)
+            self.assertIn("base", tools["revert_proof"].input_schema["required"])
+            self.assertTrue(all(x.description for x in tools.values()), [n for n, x in tools.items() if not x.description])
+        run(go())
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class HttpTests(Fixtures):
+    """Both endpoints over real HTTP, served by uvicorn in a thread."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        import uvicorn
+        cls.port = free_port()
+        cls.server = uvicorn.Server(uvicorn.Config(build_app(), host="127.0.0.1", port=cls.port, log_level="warning"))
+        cls.thread = threading.Thread(target=cls.server.run, daemon=True)
+        cls.thread.start()
+        for _ in range(100):
+            if cls.server.started:
+                break
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("uvicorn didn't start")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.should_exit = True
+        cls.thread.join(timeout=10)
+        super().tearDownClass()
+
+    def url(self, path):
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def test_both_endpoints_serve_their_tools(self):
+        async def go():
+            async with Client(self.url(MAIN_PATH)) as c:
+                main = {x.name for x in (await c.list_tools()).tools}
+                r = await c.call_tool("self_check", self.args("fix"))
+                self.assertEqual(len(r.structured_content["template"].splitlines()), 12)
+            async with Client(self.url(DEV_PATH)) as c:
+                dev = {x.name for x in (await c.list_tools()).tools}
+                info = (await c.call_tool("server_info", {})).structured_content
+            return main, dev, info
+        main, dev, info = run(go())
+        self.assertEqual(main, WORKFLOW)
+        self.assertEqual(dev, WORKFLOW | DEV_ONLY)
+        self.assertEqual(set(info["endpoints"]), {MAIN_PATH, DEV_PATH})
+        self.assertEqual(set(info["dev_only"]), DEV_ONLY)
+
+    def test_health_and_unknown_path(self):
+        import urllib.request
+        with urllib.request.urlopen(self.url("/health")) as r:
+            body = json.loads(r.read())
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["endpoints"], [MAIN_PATH, DEV_PATH])
+        try:
+            urllib.request.urlopen(self.url("/mcp/other")).close()
+        except urllib.error.HTTPError as e:
+            e.close()
+            self.assertEqual(e.code, 404)
+        else:
+            self.fail("/mcp/other should be 404")
+
+
+if __name__ == "__main__":
+    unittest.main()

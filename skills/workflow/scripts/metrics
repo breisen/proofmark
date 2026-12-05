@@ -1,0 +1,816 @@
+#!/usr/bin/env python3
+"""Measure whether the Sanguity workflow is working. Standard library only; reads local files and, with --github,
+the GitHub CLI. Writes only the metrics log.
+
+  metrics report [--split DATE] [--since DATE] [--github] [--json] [--by change [--limit N]]
+      Agents' token use and full browser-check runs, from Claude Code's own transcripts (no logging needed); review
+      rounds and escaped bugs from the log; bug issues from GitHub with --github. --split compares before and after a
+      date (the plugin went in on 2026-12-05); without it, by ISO week.
+      --by change: what each change cost, a change being a branch (or the pull request it went into). Every model call
+      is tied to the git branch its transcript line names; a subagent's calls go to the change its lead was on when it
+      started; Antigravity jobs a lead started go to the same change, counted apart (Google's tokens, not Anthropic's).
+      A branch used again after a gap of over a week is a new change. With --github, branches are matched to pull
+      requests and their size (lines added and removed).
+  metrics round --change ID --round N --gating G --other O [--confirmed C --rejected R --unresolved U]
+                [--fix-induced F] [--tests-added T] [--classes DATA,ACC] [--note TEXT]
+                [--role pr-review --model opus --effort high] [--by-model JSON]
+      Log one review round, after its findings are sorted (workflow §6). --role, --model and --effort say who
+      reviewed; --by-model counts findings per model that found them: {"opus": {"found": 4, "confirmed": 3,
+      "gating": 1, "rejected": 1, "only_it": 2}, "gemini-4-carbon-high": {...}}.
+  metrics escaped --change ID --found-by owner|dev|review|ci|user [--class DATA] [--issue N] [--note TEXT]
+      Log a bug found in code that had already been merged.
+
+The log is $RATCHET_METRICS_LOG, or ~/.claude/sanguity-metrics.jsonl. Transcripts are found with
+$RATCHET_TRANSCRIPTS (a glob of project folders), or ~/.claude/projects/-work-sanguity*. --by change reads delegated
+Antigravity jobs from $RATCHET_DELEGATE_DIR, or ~/.cache/ratchet/delegate (the MCP server's setting).
+--github runs $RATCHET_GH_CLI, or gh on PATH.
+"""
+import argparse, bisect, datetime as dt, glob, json, os, re, statistics, subprocess, sys
+
+JOBS = os.path.expanduser(os.environ.get("RATCHET_DELEGATE_DIR", "~/.cache/ratchet/delegate"))
+LOG = os.path.expanduser(os.environ.get("RATCHET_METRICS_LOG", "~/.claude/sanguity-metrics.jsonl"))
+PROJECTS = os.path.expanduser(os.environ.get("RATCHET_TRANSCRIPTS", "~/.claude/projects/-work-sanguity*"))
+FOUND_BY = ("owner", "dev", "review", "ci", "user")
+BY_MODEL = ("found", "confirmed", "gating", "rejected", "only_it")
+REPO = "sanguity/sanguity"
+# A branch's activity more than this many days apart is two changes (a branch name used again later).
+GAP_DAYS = 7
+# A run of the browser check: python, its own flags, then the script, and the arguments up to the end of that command.
+# Reads of the file (grep, sed, an edit) and py_compile don't match.
+# A delegated Antigravity job's id, in delegate_start's result as JSON (escaped or not).
+JOB_ID = re.compile(r'\\?"job\\?"\s*:\s*\\?"(\d{8}-\d{6}-[0-9a-f]{6})')
+# A branch with no pull request and no logged review round counts as a change only from this many fresh tokens:
+# below it, it is a stray (a subagent switching its lead's worktree, a quick look at an old branch).
+MIN_CHANGE_FRESH = 100_000
+# Nothing under this counts as a change, PR or not: a session that only linked a pull request someone else wrote.
+MIN_ANY_CHANGE = 10_000
+# Branches that name no change: a worktree's placeholder, a detached HEAD, the default branch.
+PLACEHOLDER = re.compile(r"^(?:HEAD|main|master|worktree-.*)$")
+BROWSER_RUN = re.compile(r"\bpython3?(?:\s+-[A-Za-z]+)*\s+(?:\S*/)?tests/browser_check\.py\b([^;&|\n]*)")
+
+# Proposed targets (README, Outcomes). A target is a claim to test, not a fact; change it here when the owner does.
+TARGETS = {
+    "share_peak_over_300k": ("share of agents whose context passed 300k tokens", "<=", 0.05),
+    "full_browser_per_agent": ("full browser-check runs per agent", "<=", 0.05),
+    "median_rounds": ("median review rounds per change", "<=", 3),
+    "changes_over_5": ("changes past round 5", "<=", 0),
+    "fix_induced_per_round": ("gating findings in a fix's own code, per round after the first", "<=", 0.5),
+}
+
+
+def die(msg):
+    print(f"metrics: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def day(s):
+    try:
+        t = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        die(f"not a date: {s!r} (use YYYY-MM-DD)")
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+
+def append(rec):
+    rec["at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    with open(LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, sort_keys=True) + "\n")
+    print(f"logged to {LOG}: {json.dumps(rec, sort_keys=True)}")
+
+
+def read_log():
+    out = []
+    if not os.path.exists(LOG):
+        return out
+    with open(LOG, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            if line.strip():
+                try:
+                    out.append(json.loads(line))
+                except json.JSONDecodeError:
+                    die(f"{LOG}:{n} isn't JSON; fix or remove that line")
+    return out
+
+
+# How Claude Code transcripts behave, from real ones (2026-12): --by change depends on each of these.
+# - Every line carries gitBranch, the branch checked out in the session's folder when it was written. A subagent
+#   that switches branches in its lead's worktree changes the lead's later lines too (hence strays).
+# - A session from Remote Control or --worktree starts on a placeholder branch (worktree-..., or HEAD).
+# - pr-link lines (prNumber, prUrl, prRepository) repeat the last-linked pull request on later turns, on whatever
+#   branch the session is on by then; often without gitBranch. Only a number's first appearance means anything.
+# - A resumed or forked session writes a new <session>.jsonl that repeats earlier lines with the same message ids.
+# - Subagents live in <session>/subagents/agent-*.jsonl, workflow agents one level further down, in workflows/<id>/.
+# - Tool results come back on a user line as tool_result items whose tool_use_id names the call.
+def scan_transcript(path):
+    """Usage per model call (deduplicated by message id), the time span and full browser-check runs. For --by change
+    also each call's branch and message id, the pull requests linked in this repository (with their time), and the
+    Antigravity jobs this session started with delegate_start (with theirs)."""
+    calls, first, last, full, parts = {}, None, None, 0, 0
+    prs, jobs, starts = [], {}, set()
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            ts = d.get("timestamp") if isinstance(d.get("timestamp"), str) else None
+            if ts:
+                first = ts if first is None or ts < first else first
+                last = ts if last is None or ts > last else last
+            n = re.fullmatch(r"#?(\d+)", str(d.get("prNumber") or "").strip())
+            if n and ts and d.get("prRepository") in (None, REPO):
+                prs.append((ts, d.get("gitBranch"), int(n.group(1))))
+            m = d.get("message")
+            if not isinstance(m, dict):
+                continue
+            u = m.get("usage")
+            if isinstance(u, dict) and m.get("id"):
+                calls[m["id"]] = (ts, m.get("model"), u, d.get("gitBranch"))
+            content = m.get("content") if isinstance(m.get("content"), list) else []
+            for c in content:
+                if not isinstance(c, dict):
+                    continue
+                if c.get("type") == "tool_use" and str(c.get("name", "")).endswith("delegate_start"):
+                    starts.add(c.get("id"))
+                elif c.get("type") == "tool_result" and c.get("tool_use_id") in starts and ts:
+                    j = JOB_ID.search(json.dumps(c.get("content")))
+                    if j:
+                        jobs.setdefault(j.group(1), ts)
+                if c.get("type") == "tool_use" and c.get("name") == "Bash":
+                    for run in BROWSER_RUN.finditer(str((c.get("input") or {}).get("command", ""))):
+                        args = run.group(1)
+                        if "--parts" in args:
+                            continue
+                        if "--part" in args:
+                            parts += 1
+                        else:
+                            full += 1
+    peak = cum = fresh = out = 0
+    models = {}
+    timeline = []
+    for mid, (ts, model, u, branch) in calls.items():
+        ctx = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        o = int(u.get("output_tokens") or 0)
+        f = int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0) + o
+        peak, cum, out, fresh = max(peak, ctx + o), cum + ctx + o, out + o, fresh + f
+        models[model] = models.get(model, 0) + 1
+        timeline.append((ts or "", branch, f, mid))
+    model = max(models, key=models.get) if models else None
+    return {"start": first, "end": last, "calls": len(calls), "peak": peak, "cumulative": cum, "fresh": fresh, "output": out,
+            "model": model, "full_browser": full, "part_browser": parts,
+            "timeline": sorted(timeline, key=lambda x: x[0]), "prs": prs, "jobs": jobs}
+
+
+def agents():
+    out = []
+    # Agent-tool subagents, and Workflow script agents one folder further down.
+    paths = (glob.glob(os.path.join(PROJECTS, "*", "subagents", "agent-*.jsonl"))
+             + glob.glob(os.path.join(PROJECTS, "*", "subagents", "workflows", "*", "agent-*.jsonl")))
+    for p in paths:
+        a = scan_transcript(p)
+        if not a["start"] or not a["calls"]:
+            continue
+        meta = p[:-len(".jsonl")] + ".meta.json"
+        try:
+            with open(meta, encoding="utf-8") as f:
+                m = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            m = {}
+        a.update(type=m.get("agentType"), description=m.get("description"), path=p)
+        out.append(a)
+    return out
+
+
+def leads():
+    return [dict(scan_transcript(p), path=p) for p in glob.glob(os.path.join(PROJECTS, "*.jsonl"))]
+
+
+def gh():
+    """$RATCHET_GH_CLI (a .py file runs with this Python; tests use a fake), else gh on PATH."""
+    exe = os.environ.get("RATCHET_GH_CLI") or "gh"
+    return [sys.executable, exe] if exe.endswith(".py") else [exe]
+
+
+def github_bugs(since):
+    cmd = gh() + ["issue", "list", "--repo", REPO, "--label", "bug", "--state", "all", "--limit", "1000",
+           "--json", "number,createdAt"]
+    if since:
+        cmd += ["--search", f"created:>={since.date().isoformat()}"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, f"gh didn't run: {e}"
+    if r.returncode:
+        return None, f"gh exit {r.returncode}: {r.stderr.strip()[:200]}"
+    return json.loads(r.stdout), None
+
+
+def period_of(ts, split):
+    t = day(ts)
+    if split:
+        return "before" if t < split else "after"
+    y, w, _ = t.isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def pct(xs, q):
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, int(q * (len(xs) - 1) + 0.5))] if xs else 0
+
+
+def report(a):
+    split = day(a.split) if a.split else None
+    since = day(a.since) if a.since else None
+    keep = lambda ts: ts and (since is None or day(ts) >= since)
+    if a.by == "change":
+        return by_change(a, split, keep)
+    res = {"split": a.split, "since": a.since, "agents": {}, "leads": {}, "rounds": {}, "models": {}, "escaped": {},
+           "github": {}, "notes": []}
+
+    groups = {}
+    for x in agents():
+        if keep(x["start"]):
+            groups.setdefault(period_of(x["start"], split), []).append(x)
+    for k, xs in sorted(groups.items()):
+        peaks = [x["peak"] for x in xs]
+        res["agents"][k] = {
+            "agents": len(xs),
+            "median_peak_k": round(statistics.median(peaks) / 1000),
+            "p90_peak_k": round(pct(peaks, 0.9) / 1000),
+            "share_peak_over_300k": round(sum(p > 300_000 for p in peaks) / len(xs), 2),
+            "median_fresh_k": round(statistics.median(x["fresh"] for x in xs) / 1000),
+            "total_fresh_m": round(sum(x["fresh"] for x in xs) / 1e6, 1),
+            "median_processed_k": round(statistics.median(x["cumulative"] for x in xs) / 1000),
+            "median_output_k": round(statistics.median(x["output"] for x in xs) / 1000, 1),
+            "full_browser_per_agent": round(sum(x["full_browser"] for x in xs) / len(xs), 3),
+        }
+    lg = {}
+    for x in leads():
+        if keep(x["start"]):
+            lg.setdefault(period_of(x["start"], split), []).append(x)
+    for k, xs in sorted(lg.items()):
+        res["leads"][k] = {"sessions": len(xs), "total_fresh_m": round(sum(x["fresh"] for x in xs) / 1e6, 1),
+                           "total_processed_m": round(sum(x["cumulative"] for x in xs) / 1e6, 1)}
+
+    log = [r for r in read_log() if keep(r.get("at"))]
+    changes = {}
+    for r in log:
+        if r.get("kind") == "round":
+            changes.setdefault((period_of(r["at"], split), r["change"]), []).append(r)
+    per = {}
+    for (k, _), rs in changes.items():
+        per.setdefault(k, []).append(rs)
+    for k, cs in sorted(per.items()):
+        rounds = [max(r["round"] for r in rs) for rs in cs]
+        allr = [r for rs in cs for r in rs]
+        later = [r for r in allr if r["round"] > 1]
+        judged = sum(r.get("confirmed", 0) + r.get("rejected", 0) + r.get("unresolved", 0) for r in allr)
+        res["rounds"][k] = {
+            "changes": len(cs),
+            "median_rounds": statistics.median(rounds),
+            "max_rounds": max(rounds),
+            "changes_over_5": sum(n > 5 for n in rounds),
+            "gating": sum(r["gating"] for r in allr),
+            "other": sum(r["other"] for r in allr),
+            "verifier_rejected_share": round(sum(r.get("rejected", 0) for r in allr) / judged, 2) if judged else None,
+            "fix_induced_per_round": round(sum(r.get("fix_induced", 0) for r in later) / len(later), 2) if later else None,
+            "tests_added": sum(r.get("tests_added", 0) for r in allr),
+        }
+    for r in log:
+        if r.get("kind") != "round":
+            continue
+        k = period_of(r["at"], split)
+        if r.get("model"):
+            setup = " ".join(x for x in (r.get("role"), r["model"], r.get("effort")) if x)
+            s = res["models"].setdefault(k, {}).setdefault(f"round: {setup}", {})
+            for f in ("rounds", "gating", "confirmed", "rejected"):
+                s[f] = s.get(f, 0) + (1 if f == "rounds" else r.get(f, 0))
+        for model, c in (r.get("by_model") or {}).items():
+            s = res["models"].setdefault(k, {}).setdefault(f"finder: {model}", {})
+            for f in BY_MODEL:
+                s[f] = s.get(f, 0) + c.get(f, 0)
+    for per in res["models"].values():
+        for s in per.values():
+            judged = s.get("confirmed", 0) + s.get("rejected", 0)
+            s["rejected_share"] = round(s.get("rejected", 0) / judged, 2) if judged else None
+    for r in log:
+        if r.get("kind") == "escaped":
+            e = res["escaped"].setdefault(period_of(r["at"], split), {"bugs": 0, "by": {}})
+            e["bugs"] += 1
+            e["by"][r["found_by"]] = e["by"].get(r["found_by"], 0) + 1
+    if not log:
+        res["notes"].append(f"no review rounds or escaped bugs logged yet ({LOG})")
+
+    if a.github:
+        bugs, err = github_bugs(since)
+        if err:
+            res["notes"].append(f"GitHub not counted: {err}")
+        else:
+            for b in bugs:
+                k = period_of(b["createdAt"], split)
+                res["github"][k] = res["github"].get(k, 0) + 1
+    return res
+
+
+# ------------------------------------------------------------------------------------------------------- by change
+
+def real(branch):
+    return isinstance(branch, str) and bool(branch) and not PLACEHOLDER.match(branch)
+
+
+def epoch(ts):
+    """Seconds since 1970 for an ISO time ("...Z", "+00:00", with or without fractions); None when it isn't one."""
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        t = dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)).timestamp()
+
+
+class Session:
+    """A lead's calls in time order, and the change each belongs to. A call on a real branch belongs to it; a call on
+    a placeholder (a fresh worktree's branch, a detached HEAD, main) to the next real branch the session works on, or
+    the last one before, whichever is within GAP_DAYS (the next first); with neither, None. Anything else at a moment (an agent it started, a pull
+    request it linked, a job it started) belongs where the session's last call at or before that moment does."""
+
+    def __init__(self, timeline):
+        self.calls = sorted(((epoch(ts), b, f, mid) for ts, b, f, mid in timeline if epoch(ts) is not None),
+                            key=lambda c: c[0])
+        n = len(self.calls)
+        self.times = [c[0] for c in self.calls]
+        self.next_real, self.prev_real = [None] * n, [None] * n  # (branch, its call's time)
+        nxt = None
+        for i in range(n - 1, -1, -1):
+            nxt = (self.calls[i][1], self.calls[i][0]) if real(self.calls[i][1]) else nxt
+            self.next_real[i] = nxt
+        prv = None
+        for i in range(n):
+            prv = (self.calls[i][1], self.calls[i][0]) if real(self.calls[i][1]) else prv
+            self.prev_real[i] = prv
+
+    def at_index(self, i):
+        t, reach = self.calls[i][0], GAP_DAYS * 86400
+        nxt, prv = self.next_real[i], self.prev_real[i]
+        if nxt and nxt[1] - t <= reach:
+            return nxt[0]
+        if prv and t - prv[1] <= reach:
+            return prv[0]
+        return None
+
+    def at(self, ts):
+        t = epoch(ts)
+        if t is None or not self.calls:
+            return None
+        return self.at_index(max(0, bisect.bisect_right(self.times, t) - 1))
+
+
+def lead_of(agent_path):
+    """The lead transcript a subagent belongs to: <project>/<session>/subagents/[workflows/<id>/]agent-*.jsonl."""
+    parts = os.path.normpath(agent_path).split(os.sep)
+    if "subagents" not in parts:
+        return None
+    i = len(parts) - 1 - parts[::-1].index("subagents")
+    return os.sep.join(parts[:i]) + ".jsonl"
+
+
+def agy_job(job):
+    """An Antigravity job's minutes and tokens, from its job folder. tokens is None when agy gave no usage (timed out,
+    cancelled, failed); minutes then come from the job's start and end. None when the folder is gone."""
+    d = os.path.join(JOBS, job)
+
+    def read(name):
+        try:
+            with open(os.path.join(d, name), encoding="utf-8") as f:
+                v = json.load(f)
+            return v if isinstance(v, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return None
+    meta, res, cancelled = read("job.json"), read("result.json"), read("cancelled.json")
+    if meta is None and res is None:
+        return None
+    meta, res = meta or {}, res or {}
+    agy = res.get("agy") if isinstance(res.get("agy"), dict) else {}
+    u = agy.get("usage") if isinstance(agy.get("usage"), dict) else None
+    tokens = sum(int(u.get(k) or 0) for k in ("input_tokens", "output_tokens", "thinking_tokens")) if u else None
+    secs = agy.get("duration_seconds")
+    if not isinstance(secs, (int, float)):
+        start, end = meta.get("started"), epoch(res.get("finished_at") or (cancelled or {}).get("at"))
+        secs = end - float(start) if isinstance(start, (int, float)) and end else 0
+    return {"model": meta.get("model"), "kind": meta.get("kind"), "minutes": round(max(0, secs) / 60, 1),
+            "tokens": tokens}
+
+
+def github_prs():
+    cmd = gh() + ["pr", "list", "--repo", REPO, "--state", "all", "--limit", "2000",
+           "--json", "number,headRefName,additions,deletions,mergedAt,closedAt,createdAt"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, f"gh didn't run: {e}"
+    if r.returncode:
+        return None, f"gh exit {r.returncode}: {r.stderr.strip()[:200]}"
+    try:
+        return json.loads(r.stdout), None
+    except json.JSONDecodeError:
+        return None, "gh printed no JSON"
+
+
+def log_target(name):
+    """What a logged round's --change names: ("branch", name) ("claude/x (#1332)" counts as claude/x), ("pr", n) for
+    "#12", "PR 12", "PR #12" or "#12 second pass", or None."""
+    s = str(name or "").strip()
+    m = re.match(r"(?:PR\s*)?#?(\d+)(?:\s|$)", s, re.I)
+    if m:
+        return "pr", int(m.group(1))
+    return ("branch", s.split()[0]) if s else None
+
+
+def by_change(a, split, keep):
+    """Cost per change. Every model call, agent, Antigravity job and pull-request link becomes an event on a branch;
+    a branch's events more than GAP_DAYS apart are separate changes (a name used again later); changes whose pull
+    request is the same are one."""
+    notes = []
+    events = {}     # branch -> [(epoch, kind, value)]
+    loose = []      # (ts, fresh) for calls on no change branch
+    seen_calls, seen_jobs = set(), set()
+
+    def add(branch, ts, kind, value):  # something on no change branch (a PR linked from main) is dropped
+        t = epoch(ts)
+        if t is not None and branch:
+            events.setdefault(branch, []).append((t, kind, value))
+
+    sessions = {}
+    for x in sorted(leads(), key=lambda x: x["start"] or ""):  # a resumed session repeats calls: the first copy counts
+        s = sessions[os.path.normpath(x["path"])] = Session(x["timeline"])
+        for i, (t, _, f, mid) in enumerate(s.calls):
+            if mid in seen_calls:
+                continue
+            seen_calls.add(mid)
+            b = s.at_index(i)
+            if b:
+                events.setdefault(b, []).append((t, "lead", f))
+            else:
+                loose.append((t, f))
+        linked = set()  # Claude Code repeats the last-linked PR on later turns, on whatever branch: only a new one counts
+        for ts, b, n in sorted(x["prs"], key=lambda p: epoch(p[0]) or 0):
+            if n not in linked:
+                linked.add(n)
+                add(b if real(b) else s.at(ts), ts, "pr", n)
+        for job, ts in x["jobs"].items():
+            if job in seen_jobs:
+                continue
+            seen_jobs.add(job)
+            b = s.at(ts)
+            if b:
+                add(b, ts, "job", job)
+            else:
+                notes.append(f"Antigravity job {job} was started on no change branch: not counted")
+    for x in sorted(agents(), key=lambda x: x["start"] or ""):
+        fresh = 0
+        for _, _, f, mid in x["timeline"]:
+            if mid not in seen_calls:
+                seen_calls.add(mid)
+                fresh += f
+        lead = lead_of(x["path"])
+        s = sessions.get(os.path.normpath(lead)) if lead else None
+        b = s.at(x["start"]) if s else None
+        if b is None:  # no lead transcript, or a lead on no change branch: the agent's own branch, if it had one
+            b = Session(x["timeline"]).at(x["start"])
+        if b:
+            add(b, x["start"], "agent", fresh)
+        elif epoch(x["start"]) is not None:
+            loose.append((epoch(x["start"]), fresh))
+
+    gh_by_head = {}
+    if a.github:
+        got, err = github_prs()
+        if err:
+            notes.append(f"pull requests not matched: {err}")
+        else:
+            for p in got or []:
+                gh_by_head.setdefault(p.get("headRefName"), []).append(p)
+
+    # A branch's events, split where they are more than GAP_DAYS apart.
+    segments = []
+    for b, evs in events.items():
+        evs.sort(key=lambda e: e[0])
+        cur = None
+        for e in evs:
+            if cur is None or e[0] - cur["end"] > GAP_DAYS * 86400:
+                cur = {"branch": b, "start": e[0], "end": e[0], "events": []}
+                segments.append(cur)
+            cur["end"] = e[0]
+            cur["events"].append(e)
+    for b in {s["branch"] for s in segments}:
+        mine = sorted((s for s in segments if s["branch"] == b), key=lambda s: s["start"])
+        for k, s in enumerate(mine):
+            s["label"] = b if k == 0 else f"{b} ({iso(s['start'])[:10]})"
+
+    def pr_for(s):
+        linked = [v for _, kind, v in s["events"] if kind == "pr"]  # in time order; the latest is this branch's own
+        cands = gh_by_head.get(s["branch"], [])
+        if cands:
+            hit = [p for n in reversed(linked) for p in cands if p.get("number") == n]
+            if hit:
+                return hit[0]
+
+            def open_during(p):  # created by the segment's end (or soon after), not closed before it started
+                created = epoch(p.get("createdAt"))
+                closed = epoch(p.get("mergedAt") or p.get("closedAt"))
+                return created is not None and created <= s["end"] + GAP_DAYS * 86400 and \
+                    (closed is None or closed >= s["start"] - 86400)
+            ok = sorted((p for p in cands if open_during(p)),
+                        key=lambda p: abs((epoch(p.get("createdAt")) or 0) - s["end"]))
+            if ok:
+                return ok[0]
+        return {"number": linked[-1]} if linked else None
+
+    merged = {}
+    for s in segments:
+        p = pr_for(s)
+        key = f"PR #{p['number']}" if p else s["label"]
+        m = merged.setdefault(key, {"change": key, "pr": p["number"] if p else None, "branches": set(),
+                                    "start": s["start"], "end": s["end"], "lead": 0, "agent": 0, "agents": 0,
+                                    "jobs": [], "segments": []})
+        m["branches"].add(s["branch"])
+        m["segments"].append(s)
+        m["start"], m["end"] = min(m["start"], s["start"]), max(m["end"], s["end"])
+        for _, kind, v in s["events"]:
+            if kind == "lead":
+                m["lead"] += v
+            elif kind == "agent":
+                m["agent"] += v
+                m["agents"] += 1
+            elif kind == "job":
+                m["jobs"].append(v)
+        if p and p.get("headRefName") == s["branch"] and "additions" in p:
+            m["lines"] = int(p.get("additions") or 0) + int(p.get("deletions") or 0)
+            m["merged"] = bool(p.get("mergedAt"))
+
+    # Logged rounds: by pull request, or by branch (the segment the round falls in or follows).
+    by_pr = {m["pr"]: m for m in merged.values() if m["pr"]}
+    owner = {id(s): m for m in merged.values() for s in m["segments"]}
+    unmatched = set()
+    for r in read_log():
+        if r.get("kind") != "round":
+            continue
+        target, m = log_target(r.get("change")), None
+        if target and target[0] == "pr":
+            m = by_pr.get(target[1])
+        elif target:
+            at = epoch(r.get("at"))
+            segs = sorted((s for s in segments if s["branch"] == target[1]), key=lambda s: s["start"])
+            before = [s for s in segs if at is None or s["start"] <= at + 86400]
+            pick = before[-1] if before else (segs[0] if segs else None)
+            m = owner.get(id(pick)) if pick else None
+        if m is None:
+            unmatched.add(str(r.get("change")))
+            continue
+        m["rounds"] = max(m.get("rounds", 0), int(r.get("round") or 0))
+        m["fix_induced"] = m.get("fix_induced", 0) + int(r.get("fix_induced") or 0)
+        m["gating"] = m.get("gating", 0) + int(r.get("gating") or 0)
+    if unmatched:
+        notes.append("logged rounds matching no branch or pull request (log the branch or PR as --change): "
+                     + ", ".join(sorted(unmatched)))
+
+    rows = []
+    for m in merged.values():
+        if not keep(iso(m["start"])):
+            continue
+        total = m["lead"] + m["agent"]
+        row = {"change": m["change"], "branches": sorted(m["branches"]), "start": iso(m["start"])[:16],
+               "period": period_of(iso(m["start"]), split), "total_fresh_k": round(total / 1000),
+               "lead_fresh_k": round(m["lead"] / 1000), "agent_fresh_k": round(m["agent"] / 1000),
+               "agents": m["agents"]}
+        if m["jobs"]:
+            got = [j for j in (agy_job(x) for x in m["jobs"]) if j]
+            known = [j["tokens"] for j in got if j["tokens"] is not None]
+            row.update(agy_jobs=len(m["jobs"]), agy_tokens_k=round(sum(known) / 1000),
+                       agy_minutes=round(sum(j["minutes"] for j in got), 1))
+            if len(known) < len(m["jobs"]):
+                row["agy_jobs_without_tokens"] = len(m["jobs"]) - len(known)
+        for k in ("rounds", "fix_induced", "gating", "lines", "merged"):
+            if k in m:
+                row[k] = m[k]
+        if m.get("lines"):
+            row["fresh_k_per_100_lines"] = round(total / 1000 / m["lines"] * 100, 1)
+        row["counted"] = bool(total >= MIN_ANY_CHANGE and (m["pr"] or "rounds" in m or total >= MIN_CHANGE_FRESH))
+        rows.append(row)
+    rows.sort(key=lambda r: r["start"])
+
+    counted = [r for r in rows if r["counted"]]
+    strays = [r for r in rows if not r["counted"]]
+    if strays:
+        notes.append(f"{len(strays)} change(s) under {MIN_ANY_CHANGE // 1000}k fresh tokens, or with no pull request "
+                     f"and no logged round under {MIN_CHANGE_FRESH // 1000}k "
+                     f"({sum(r['total_fresh_k'] for r in strays)}k in all), are listed but left out of the summary")
+    summary = {}
+    for k in sorted({r["period"] for r in counted}):
+        rs = [r for r in counted if r["period"] == k]
+        tot = [r["total_fresh_k"] for r in rs]
+        s = {"changes": len(rs), "median_fresh_k": round(statistics.median(tot)), "p90_fresh_k": round(pct(tot, 0.9)),
+             "total_fresh_m": round(sum(tot) / 1000, 1), "median_agents": statistics.median(r["agents"] for r in rs)}
+        sized = [r["fresh_k_per_100_lines"] for r in rs if "fresh_k_per_100_lines" in r]
+        if sized:
+            s["sized_changes"] = len(sized)
+            s["median_fresh_k_per_100_lines"] = round(statistics.median(sized), 1)
+        rounds = [r["rounds"] for r in rs if "rounds" in r]
+        if rounds:
+            s["changes_with_rounds"] = len(rounds)
+            s["median_rounds"] = statistics.median(rounds)
+        agy = [r for r in rs if r.get("agy_jobs")]
+        if agy:
+            s["changes_using_antigravity"] = len(agy)
+            s["agy_tokens_m"] = round(sum(r["agy_tokens_k"] for r in agy) / 1000, 1)
+        summary[k] = s
+
+    unattributed = {}
+    for t, f in loose:
+        if keep(iso(t)):
+            k = period_of(iso(t), split)
+            unattributed[k] = unattributed.get(k, 0) + f
+    unattributed = {k: round(v / 1000) for k, v in sorted(unattributed.items())}
+    if unattributed:
+        notes.append("fresh tokens on no change branch (sessions on main, a detached HEAD or a placeholder "
+                     "throughout), left out of the per-change figures: "
+                     + ", ".join(f"{k} {v}k" for k, v in unattributed.items()))
+    shown = rows if a.limit is None else (rows[-a.limit:] if a.limit else [])
+    return {"split": a.split, "since": a.since, "by": "change", "summary": summary, "changes": shown,
+            "change_count": len(rows), "unattributed_k": unattributed, "notes": notes}
+
+
+def iso(t):
+    return dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat()
+
+
+# Per-change figures worth comparing before and after; counts and totals depend on how long each period is.
+COMPARABLE = {"median_fresh_k", "p90_fresh_k", "median_agents", "median_fresh_k_per_100_lines", "median_rounds"}
+
+
+def show_changes(res):
+    head = f"split at {res['split']}" if res["split"] else "by ISO week"
+    print(f"Sanguity workflow cost per change ({head}{', since ' + res['since'] if res['since'] else ''})\n")
+    print("A change is a branch, or the pull request its branches went into. fresh: new input and output tokens, lead\n"
+          "and its Claude Code agents together. agy: Antigravity's own tokens (Google's quota), counted apart.")
+    if not res["summary"]:
+        print("  nothing yet\n")
+    before = res["summary"].get("before") if res["split"] else None
+    for period, vals in res["summary"].items():
+        print(f"  {period}")
+        for k, v in vals.items():
+            delta = change(before, period, k, v) if k in COMPARABLE else ""
+            print(f"    {k:30} {v}{delta}")
+    print()
+    rows = res["changes"]
+    if rows:
+        shown = len(rows)
+        print(f"Changes ({shown} of {res['change_count']}, oldest first)" if shown < res["change_count"]
+              else f"Changes ({shown}, oldest first)")
+        print(f"  {'start':16}  {'fresh_k':>8} {'lead':>6} {'agents':>11} {'rounds':>6} {'lines':>6} {'agy_k':>6}  change")
+        for r in rows:
+            ag = f"{r['agent_fresh_k']}/{r['agents']}"
+            name = r["change"] + ("" if r["counted"] else "  (stray, not in the summary)")
+            print(f"  {r['start']:16}  {r['total_fresh_k']:>8} {r['lead_fresh_k']:>6} {ag:>11} "
+                  f"{r.get('rounds', ''):>6} {r.get('lines', ''):>6} {r.get('agy_tokens_k', ''):>6}  {name}")
+        print("  (agents: their fresh tokens, in thousands / how many)\n")
+    for n in res["notes"]:
+        print(f"note: {n}")
+
+
+def check(name, value):
+    if value is None or name not in TARGETS:
+        return ""
+    _, op, t = TARGETS[name]
+    return "  [meets target]" if value <= t else f"  [target {op} {t}]"
+
+
+def change(before, period, k, v):
+    if period != "after" or not isinstance(before, dict) or not isinstance(v, (int, float)):
+        return ""
+    b = before.get(k)
+    if not isinstance(b, (int, float)) or not b:
+        return ""
+    return f"  ({(v - b) / b:+.0%} vs before)"
+
+
+def show(res):
+    head = f"split at {res['split']}" if res["split"] else "by ISO week"
+    print(f"Sanguity workflow metrics ({head}{', since ' + res['since'] if res['since'] else ''})\n")
+    sections = [
+        ("Agents (from transcripts). Tokens in thousands (_k) or millions (_m). peak: the context at its largest, as an\n"
+         "agent's completion notice reports it. fresh: new input and output, the cost that matters. processed: fresh plus\n"
+         "the cached context re-read on every call.", "agents"),
+        ("Lead sessions (from transcripts)", "leads"),
+        ("Review rounds (from the log)", "rounds"),
+        ("Models (from the log). round: who reviewed, and what its rounds found. finder: findings per model that\n"
+         "found them; only_it counts confirmed findings no other model in that round found.", "models"),
+        ("Bugs found after merge (from the log)", "escaped"),
+    ]
+    for title, key in sections:
+        print(title)
+        if not res[key]:
+            print("  nothing yet\n")
+            continue
+        before = res[key].get("before") if res["split"] else None
+        for period, vals in res[key].items():
+            print(f"  {period}")
+            for k, v in vals.items():
+                if isinstance(v, dict):
+                    v = ", ".join(f"{a} {b}" for a, b in v.items() if b is not None)
+                print(f"    {k:28} {v}{change(before, period, k, v)}{check(k, v)}")
+        print()
+    if res["github"]:
+        print("Issues labelled bug opened on GitHub (a proxy: it counts every bug report, escaped or not)")
+        for period, n in res["github"].items():
+            print(f"  {period:12} {n}")
+        print()
+    for n in res["notes"]:
+        print(f"note: {n}")
+
+
+def nonneg(s):
+    try:
+        v = int(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{s!r} isn't a whole number")
+    if v < 0:
+        raise argparse.ArgumentTypeError(f"{s!r} is negative")
+    return v
+
+
+def by_model(s):
+    try:
+        v = json.loads(s)
+    except json.JSONDecodeError as e:
+        raise argparse.ArgumentTypeError(f"--by-model isn't JSON: {e}")
+    if not isinstance(v, dict) or not all(isinstance(m, str) and m and isinstance(c, dict) for m, c in v.items()):
+        raise argparse.ArgumentTypeError('--by-model is {"model": {"found": N, ...}, ...}')
+    for m, c in v.items():
+        bad = [k for k, n in c.items() if k not in BY_MODEL or not isinstance(n, int) or isinstance(n, bool) or n < 0]
+        if bad:
+            raise argparse.ArgumentTypeError(f"--by-model {m}: {', '.join(bad)}; counts are whole numbers for "
+                                             + ", ".join(BY_MODEL))
+    return v
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="metrics", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("report")
+    r.add_argument("--split")
+    r.add_argument("--since")
+    r.add_argument("--github", action="store_true")
+    r.add_argument("--json", action="store_true")
+    r.add_argument("--by", choices=("change",), help="change: cost per change instead of per agent and period")
+    r.add_argument("--limit", type=nonneg, help="with --by change: list only the latest N changes")
+    o = sub.add_parser("round")
+    o.add_argument("--change", required=True, help="the branch or PR number the round reviewed (so --by change "
+                   "can join it; an issue number can't be told from a PR's)")
+    o.add_argument("--round", required=True, type=nonneg)
+    o.add_argument("--gating", required=True, type=nonneg)
+    o.add_argument("--other", required=True, type=nonneg)
+    for k in ("confirmed", "rejected", "unresolved", "fix-induced", "tests-added"):
+        o.add_argument(f"--{k}", type=nonneg, default=0)
+    o.add_argument("--classes", default="")
+    o.add_argument("--note", default="")
+    o.add_argument("--role", default="")
+    o.add_argument("--model", default="")
+    o.add_argument("--effort", default="")
+    o.add_argument("--by-model", type=by_model, default=None)
+    e = sub.add_parser("escaped")
+    e.add_argument("--change", required=True, help="the change the bug got through, or 'unknown'")
+    e.add_argument("--found-by", required=True, choices=FOUND_BY)
+    e.add_argument("--class", dest="cls", default="")
+    e.add_argument("--issue", type=nonneg)
+    e.add_argument("--note", default="")
+    a = ap.parse_args()
+
+    if a.cmd == "report":
+        if a.limit is not None and a.by != "change":
+            die("--limit goes with --by change")
+        res = report(a)
+        if a.json:
+            print(json.dumps(res, indent=2))
+        else:
+            show_changes(res) if a.by == "change" else show(res)
+    elif a.cmd == "round":
+        if a.round < 1:
+            die("--round starts at 1")
+        append({"kind": "round", "change": str(a.change), "round": a.round, "gating": a.gating, "other": a.other,
+                "confirmed": a.confirmed, "rejected": a.rejected, "unresolved": a.unresolved,
+                "fix_induced": a.fix_induced, "tests_added": a.tests_added,
+                "classes": [c.strip().upper() for c in a.classes.split(",") if c.strip()], "note": a.note,
+                **{k: v for k, v in (("role", a.role), ("model", a.model), ("effort", a.effort),
+                                     ("by_model", a.by_model)) if v}})
+    else:
+        append({"kind": "escaped", "change": str(a.change), "found_by": a.found_by, "class": a.cls.upper(),
+                "issue": a.issue, "note": a.note})
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,10 @@
+{
+  "name": "ratchet",
+  "version": "0.11.1",
+  "description": "How work on Sanguity goes from issue to merge: sizing, firm rules, a Sanguity self-check, tests that bite, review rounds that converge, lean agent briefs and landing.",
+  "author": {
+    "name": "Sanguity"
+  },
+  "repository": "https://github.com/sanguity/ratchet",
+  "skills": "./skills"
+}

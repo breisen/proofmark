@@ -47,6 +47,27 @@ Cheaper only counts if no more bugs get through. proofmark reports each change's
 your own Claude Code transcripts) and the bugs that got past review, before and after the day you adopted it, and
 keeps it on your machine. Keep the steps that pay off and drop the ones that don't: see [Measuring](#measuring).
 
+### With and without it
+
+What happens in a Claude Code session with Superpowers alone, and with proofmark beside it:
+
+| When | Superpowers alone | With proofmark |
+|---|---|---|
+| An agent says a fix is done | Superpowers asks it to watch the test fail first, and to run the tests before claiming success. Nothing checks that it did, or that the test fails without the fix. | The fix is taken back out in a scratch worktree: the test must fail there and pass with the fix, or the fix isn't proved. |
+| A check got weaker on the way | A skipped test, a deleted assertion or `\|\| true` in CI is caught only if a reviewer spots it. | `check_weakened` lists each one, and it blocks until the agent gives a reason. |
+| Choosing tests to run | The whole suite, or the agent's guess. | The tests the change touches, from the project's map; a slow suite in parts. |
+| A subagent is started without a model | It inherits the session's model, usually the most expensive. | The hook fills in the stage's model and keeps reviews on the strong one; implementers and reviewers start lean. |
+| A change touches a risky path | Reviewed like any other. | Reviewed on the strong model with a deep pass; deleted guard lines are listed with the commit that added them. |
+| The final review | One model family. | Optionally a second opinion from Gemini, which misses different things. |
+| A batch of fixes in one branch | Each fix proved by hand: worktree, revert, run, restore. | One `fix_commits` per fix, and all of them in parallel with `revert_proofs`. |
+| The nightly CI failed | You find out when you look. | `ci_status` names it at the start of the next session. |
+| What a change cost | Unknown. | Weighted cost per change, before and after adopting proofmark, beside the bugs that got past review. |
+| Something keeps getting in the agent's way | Forgotten when the session ends. | Recorded in the suggestion box, for you to fix once. |
+
+What it costs you: one committed settings file, which you trust once (again after each change to its commands); about
+7k tokens of tool descriptions in each session that loads the server; and the gates' own run time, mostly the tests
+they run.
+
 A project adopts it by committing one settings file, `.proofmark.toml`, at its repository root. proofmark is built
 for Claude Code with Superpowers; its tools also work over MCP from other agents.
 

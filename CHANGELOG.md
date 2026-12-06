@@ -14,9 +14,11 @@ version is 0.x, a minor version may break them, and the entry says how.
   `hooks/routing.json`). It recognises Superpowers' implementer, task reviewer, re-reviewer and code reviewer, fills in
   the stage's model when a call names none (an omitted model inherits the session's), raises one below the stage's
   floor (task and code reviewers stay on Opus) or below Opus for a review that names a path in `review.risks`, and
-  never lowers a model or picks Fable; other agents are left alone. It changes only `model`, never the permission
-  prompt. Every Agent call is logged with its stage to `~/.claude/proofmark-routing.jsonl` (`PROOFMARK_ROUTING_LOG`),
-  the start of a cost-by-stage report. `PROOFMARK_OFF=routing` turns it off.
+  never lowers a model or picks Fable; other agents are left alone. A review's risk paths are read from its prompt or
+  from a diff file the prompt names. It changes only `model`, never the permission prompt; input is read as UTF-8 on
+  every platform; a failure or a missing script lets the call go ahead unchanged. Each Agent call it reads is logged
+  with its stage to `~/.claude/proofmark-routing.jsonl` (`PROOFMARK_ROUTING_LOG`), the start of a cost-by-stage
+  report. `PROOFMARK_OFF=routing` turns it off.
 
 ## 0.5.0 - 2026-12-06
 

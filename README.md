@@ -174,9 +174,10 @@ flowchart LR
   [hooks/routing.json](hooks/routing.json). It recognises Superpowers' implementer, task reviewer, re-reviewer and
   code reviewer by their descriptions and prompts, fills in the stage's model when the call names none (an omitted
   model inherits the session's, usually the most expensive), raises one below the stage's floor or below Opus for a
-  review whose prompt names a path in the project's `review.risks`, and never lowers a model or picks Fable. Other
-  agents are left alone. It changes only the call's `model`, not its permission prompt, and logs every Agent call with
-  its stage to `~/.claude/proofmark-routing.jsonl`. `PROOFMARK_OFF=routing` turns it off.
+  review that names a path in the project's `review.risks` (in its prompt, or in a diff file the prompt names), and
+  never lowers a model or picks Fable. Other agents are left alone. It changes only the call's `model`, not its
+  permission prompt, and logs each Agent call it reads with its stage to `~/.claude/proofmark-routing.jsonl`. If it
+  fails or is missing, the call goes ahead unchanged. `PROOFMARK_OFF=routing` turns it off.
 
 ### The workflow, step by step
 
@@ -514,7 +515,7 @@ shell can still run anything you let it run.
 | `github_issues`, `metrics_report` with `github` | `gh`, read-only. |
 | `check_weakened`, `review_package` | The plugin's own shell scripts, which run `git`, `grep`, `awk` and Python. |
 | The workflow skill | Your agent runs the project's test, long-check, app-test and deploy commands; from an untrusted file, only with your OK. |
-| The model-routing hook | `python3` (or `python`) on `hooks/route_agent.py`, before every Agent call in Claude Code. It runs no project command; it reads the project's `.proofmark.toml` only to raise a review's model, so an untrusted file can't lower one. |
+| The model-routing hook | `python3` (or `python`) on `hooks/route_agent.py`, before every Agent call in Claude Code. It runs none of the project's commands. To read the project's `.proofmark.toml` (only to raise a review's model, so an untrusted file can't lower one) it runs `git` in the session's folder, and it reads a diff file a review's prompt names. The risk check needs Python 3.11 and is skipped on older ones. |
 
 Because any caller can run commands, who can reach the server matters.
 
@@ -548,7 +549,7 @@ That is a machine setting, never a repository key, and every result reports whic
 | `~/.cache/proofmark/delegate/` | each job's `job.json` (with the full prompt and agy's arguments), `prompt.md` and logs; the models cache | `delegate_start`, `models` |
 | `~/.claude/proofmark-metrics.jsonl` | logged review rounds and escaped bugs | `metrics_round`, `metrics_escaped` |
 | `~/.claude/proofmark-suggestions.db` | post-mortem entries, only where the post-mortem is used | the `suggestion-box` script |
-| `~/.claude/proofmark-routing.jsonl` | each Agent call's stage, description (first 120 characters), model in and out | the model-routing hook |
+| `~/.claude/proofmark-routing.jsonl` | for each Agent call it reads: time, session and agent ids, the session's folder, the agent type, the description (first 120 characters), the stage, the model in and out, the risks found, and any error | the model-routing hook |
 | `~/.proofmark/handoff/<project>/` | handoff notes, when a session ends mid-task and there's no tracking issue or ledger | the agent |
 | The plugin's folder | the `.venv` and `uv.lock` that `uv run` creates | uv |
 | This repository's folder | `.venv`, `.proofmark-mcp/state.json` and `server.log` | `bootstrap.py` |

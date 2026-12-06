@@ -14,7 +14,9 @@ no permission decision, so the call's permission prompts are unchanged. Every Ag
 $PROOFMARK_ROUTING_LOG (default ~/.claude/proofmark-routing.jsonl) with its stage and what was done. PROOFMARK_OFF
 containing `routing` turns it off. Any error leaves the call unchanged.
 
-Standard library only, so it runs on any python3 without the plugin's environment.
+Standard library only, so it runs on the system python3 without the plugin's environment; the risk check reads
+`.proofmark.toml` with tomllib, so it needs Python 3.11 and is skipped on older ones. Reading the settings runs `git`
+in the session's folder (to find the repository root and default branch). Input is read as UTF-8 on every platform.
 """
 from __future__ import annotations
 
@@ -29,7 +31,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TABLE = HERE / "routing.json"
 CONFIG = HERE.parent / "skills" / "workflow" / "scripts" / "proofmark_config.py"
-PATH_TOKEN = re.compile(r"[\w.\-]+(?:/[\w.\-]+)+|[\w\-]+\.[A-Za-z]{1,6}\b")
+PATH_TOKEN = re.compile(r"(?:[A-Za-z]:)?[/\\]?[\w.\-]+(?:[/\\][\w.\-]+)+|[\w\-]+\.[A-Za-z]{1,6}\b")
+DIFF_PATH = re.compile(r"^(?:\+\+\+ b/|--- a/|diff --git a/)(\S+)", re.M)
+MAX_TOKENS, MAX_TOKEN_LEN, MAX_DIFF_BYTES = 300, 300, 2_000_000
 
 
 def log_path() -> Path:
@@ -61,11 +65,36 @@ def norm(model) -> str | None:
 def stage_of(table: dict, call: dict) -> str:
     if call.get("subagent_type", "general-purpose") != "general-purpose":
         return "other"  # typed agents (Explore, plugin agents) carry their own models
-    for name, st in table["stages"].items():
-        for field, pattern in st.get("match", {}).items():
-            if re.search(pattern, str(call.get(field, ""))):
+    # Descriptions first: a stage's own description wins over another stage's words quoted inside a prompt.
+    for field in ("description", "prompt"):
+        for name, st in table["stages"].items():
+            pattern = st.get("match", {}).get(field)
+            if pattern and re.search(pattern, str(call.get(field, ""))):
                 return name
     return "other"
+
+
+def changed_paths(root: Path, prompt: str) -> list[str]:
+    """Repository-relative paths the prompt names, directly or in a diff file it names (Superpowers' reviewers get the
+    change as a diff file). Absolute paths inside the repository, `./x` and `x\\y` are made relative with `/`."""
+    out: list[str] = []
+    for tok in PATH_TOKEN.findall(prompt)[:MAX_TOKENS]:
+        if len(tok) > MAX_TOKEN_LEN:
+            continue
+        p = tok.rstrip(".").replace("\\", "/")
+        f = Path(p)
+        if f.is_absolute():
+            try:
+                if f.is_file() and f.stat().st_size <= MAX_DIFF_BYTES and f.suffix in (".diff", ".patch", ".md", ".txt"):
+                    text = f.read_text(encoding="utf-8", errors="replace")
+                    out += [m for m in DIFF_PATH.findall(text)[:MAX_TOKENS] if len(m) <= MAX_TOKEN_LEN]
+                p = f.resolve().relative_to(root).as_posix()
+            except (OSError, ValueError):
+                continue
+        while p.startswith("./"):
+            p = p[2:]
+        out.append(p)
+    return out
 
 
 def risks_named(cwd: str, prompt: str) -> list[str]:
@@ -75,10 +104,12 @@ def risks_named(cwd: str, prompt: str) -> list[str]:
         spec = importlib.util.spec_from_file_location("proofmark_config_hook", CONFIG)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        risks = mod.load(cwd).get("review.risks") or []
+        cfg = mod.load(cwd)
+        risks = cfg.get("review.risks") or []
+        root = Path(cfg.root).resolve()
     except Exception:  # weakened: no risk found only means no raise; the call keeps its model or the stage default
         return []
-    paths = PATH_TOKEN.findall(prompt)
+    paths = changed_paths(root, prompt)
     hit = []
     for r in risks:
         try:
@@ -114,14 +145,16 @@ def decide(table: dict, call: dict, cwd: str) -> tuple[str, str | None, str, lis
         if want == "fable" or want not in rank:
             return stage, None, "kept", risks
         return stage, want, "filled", risks
-    if floor and have in rank and rank[have] < rank[floor] and floor != "fable":
+    # An unknown value ("inherit", "default") counts as below every floor; with no floor it is left as it is.
+    if floor and floor != "fable" and (have not in rank or rank[have] < rank[floor]):
         return stage, floor, "raised", risks
     return stage, None, "kept", risks
 
 
 def main() -> int:
     try:
-        event = json.loads(sys.stdin.read())
+        # Claude Code sends UTF-8; the locale encoding (cp1252 on Windows) would garble the prompt sent back.
+        event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     except (ValueError, OSError):
         return 0
     if not isinstance(event, dict) or event.get("tool_name") not in ("Agent", "Task"):

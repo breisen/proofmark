@@ -286,7 +286,6 @@ Decided by the owner on 2026-12-06:
 - **Experiments:** all five always on, with no switch (§3).
 - **Kept from the cut list:** the coverage ratchet, metrics_next and metrics_escaped. The HTTP server stays cut.
 - **Gateway:** kept for extra usage from gateway-served models, as the last phase before cutover (§3).
-
 - **Toolchain:** Rust comes with the container's image (§5), which the owner updates.
 
 Open:

@@ -817,7 +817,8 @@ class Config:
     @property
     def trust_command(self) -> str:
         """The command the user runs to review and trust this file."""
-        return f'python "{_SELF}" trust --repo "{self.root}"'
+        import shlex
+        return f"python {shlex.quote(str(_SELF))} trust --repo {shlex.quote(str(self.root))}"
 
     def trust_summary(self) -> dict:
         """trusted, and when it isn't, the commands the file sets and how the user trusts it."""
@@ -1120,7 +1121,7 @@ def trust_listing(cfg: Config) -> list[str]:
     """What a person approves by trusting the file: its path and hash, every command it sets and the settings trust
     approves besides, each value as JSON (so a newline in one can't pass for a line of this listing), and its
     problems. `trust` prints it; the trust_project tool shows it in the client's dialog."""
-    out = [f"{cfg.source}", f"sha256 {cfg.file_hash}"]
+    out = [json.dumps(str(cfg.source))[1:-1], f"sha256 {cfg.file_hash}"]  # the path escaped like the values
     cmds = cfg.commands
     if cmds:
         out.append("It sets these commands, which proofmark's tools and agents will run without asking once it is "

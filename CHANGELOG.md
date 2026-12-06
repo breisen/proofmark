@@ -31,9 +31,10 @@ with instructions, the model-routing hook and the measurement. Install Superpowe
 - **`trust_project`**, a tool on `/mcp`: the person trusts a project's `.proofmark.toml` in their client's own
   dialog (an MCP form elicitation), so an owner working from a phone or a Remote Control session needs no terminal.
   The dialog lists every command and approved setting with the file's hash, as `trust` prints them, and only that
-  hash is recorded; a file that changes while the dialog is open is shown again. The agent can start the question
-  but not answer it. A client without form elicitation gets the `trust_command` for a terminal, and nothing is
-  recorded.
+  hash is recorded; a file that changes while the dialog is open is shown again. An agent that only calls tools
+  can start the question but not answer it (one with a shell could act as its own client: guidance, not a lock). A
+  client without form elicitation, a folder name with control characters, or a listing too long to read whole gets
+  the `trust_command` for a terminal (shell-quoted), and nothing is recorded.
 - **`verify`**: the gates in one call, without touching the working tree: `select_tests` and its tests in a
   temporary worktree at head, `revert_proof` (kind `fix`) or `test_first` (kind `feature`), and `check_weakened`,
   with a pass, fail or incomplete verdict and a one-line summary.

@@ -398,12 +398,30 @@ def check_weakened(base: str, head: str = "HEAD", repo: str | None = None) -> di
     unexcused = [h for h in hits if h not in excused]
     output = res["stdout"].rstrip()
     # The settings file sets the commands and the checks' own patterns, so a change to it is the owner's to review
-    # and merge; no line comment can excuse it.
-    if rc.FILENAME in _changed(r, base, head, "ACMRD"):
-        hit = (f"{rc.FILENAME} changed: it sets the project's commands and the checks' patterns, so the owner reviews "
-               "and merges this change themselves")
-        unexcused.append(hit)
-        output = (output + "\n\n" if output else "") + "Settings file changed (the owner merges it):\n" + hit
+    # and merge; no line comment can excuse it. Every kind of change counts (renames as a delete and an add, a type
+    # change such as a symlink swap, a name differing only in case, which a case-insensitive checkout would use).
+    settings_hits = []
+    names = git(r, "diff", "--name-only", "--no-renames", "-z", base, head).split("\0")
+    if any(n.lower() == rc.FILENAME.lower() for n in names if n):
+        settings_hits.append(f"{rc.FILENAME} changed: it sets the project's commands and the checks' patterns, so the "
+                             "owner reviews and merges this change themselves")
+    # The checks read their patterns from this checkout's file: it must be head's (and head's is base's, or the hit
+    # above fires), or an uncommitted edit, or a checkout at another commit, would loosen them quietly.
+    shown = subprocess.run(["git", "show", f"{_commit(r, head)}:{rc.FILENAME}"], cwd=r, capture_output=True)
+    base_bytes = shown.stdout if shown.returncode == 0 else None
+    try:  # git stores a symlink as its target's path, so a link is compared as one (the range check flags the swap)
+        f = r / rc.FILENAME
+        here = os.readlink(f).encode("utf-8") if f.is_symlink() else f.read_bytes()
+    except OSError:
+        here = None
+    norm = lambda b: b.lstrip(b"\xef\xbb\xbf").replace(b"\r\n", b"\n") if b is not None else None
+    if norm(here) != norm(base_bytes):
+        settings_hits.append(f"this checkout's {rc.FILENAME} differs from {head[:12]}'s: the checks read their "
+                             "patterns from it, so they ran against settings the owner hasn't merged")
+    if settings_hits:
+        unexcused += settings_hits
+        output = (output + "\n\n" if output else "") + "Settings file changed (the owner merges it):\n" + \
+            "\n".join(settings_hits)
     clean = res["exit"] == 0 and not unexcused
     return _noted({
         "exit": res["exit"] if res["exit"] else (0 if clean else 1), "clean": clean, "unexcused": unexcused,
@@ -620,12 +638,27 @@ def _unlink_inside(wt: Path, rel: str) -> None:
 
 def _run_in(cwd: Path, command: str, timeout: int, keep: int = 1500) -> dict[str, Any]:
     """Run a shell command in cwd: its exit code (None when it timed out) and the tail of its output."""
+    # Its own process group (on POSIX), so a timeout stops the command's children too, not just sh.
+    posix = os.name == "posix"
+    p = subprocess.Popen([_sh(), "-c", command], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         encoding="utf-8", errors="replace", start_new_session=posix)
     try:
-        p = subprocess.run([_sh(), "-c", command], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout)
+        out, _ = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        if posix:
+            import signal
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        else:
+            p.kill()
+        try:
+            p.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
         return {"exit": None, "output": f"didn't finish in {timeout}s"}
-    return {"exit": p.returncode, "output": _tail((p.stdout + p.stderr).strip(), keep)}
+    return {"exit": p.returncode, "output": _tail((out or "").strip(), keep)}
 
 
 def test_first(base: str, head: str, test_command: str, repo: str | None = None, timeout: int = 600) -> dict[str, Any]:
@@ -802,6 +835,8 @@ def verify(base: str, head: str = "HEAD", kind: str = "fix", test_command: str |
             parts.append(f"{k} not run ({str(s.get('reason'))[:120]})")
         else:
             parts.append(f"{k} {s['status']}")
+    if verdict == "pass" and steps["tests"]["status"] == "none" and steps["proof"]["status"] == "none":
+        parts.insert(0, "nothing tested (no test file maps to the change)")
     out: dict[str, Any] = {"verdict": verdict, "summary": f"{verdict.upper()}: " + "; ".join(parts), "steps": steps,
                            "base": b, "head": h, "kind": kind, "unmapped": sel["unmapped"]}
     if sel.get("long_check"):

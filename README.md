@@ -111,8 +111,11 @@ than asking an agent to: the point is that a person has read the commands. Any l
 untrusted until you trust it again.
 
 Without a terminal (from a phone, or a Remote Control session), ask the agent to trust it: its `trust_project` tool
-shows you the same listing in your client's own dialog, and records the file only when you answer yes there. The
-agent can start the question but can't answer it.
+shows you the same listing in your client's own dialog, and records the file only when you answer yes there. An
+agent that only calls tools can start the question but can't answer it. An agent with a shell could still act as its
+own MCP client and answer, as it could run the terminal command itself: the dialog makes your yes the normal path, it
+doesn't lock the store. A folder name with control characters, or a listing too long to read whole, gets no dialog:
+you get the terminal command instead.
 
 **Commit it**, so every worktree, clone and agent gets the same settings.
 

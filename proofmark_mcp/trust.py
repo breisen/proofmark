@@ -33,6 +33,21 @@ def _can_ask(ctx: Context | None) -> bool:
     return e is not None and (e.form is not None or e.url is None)
 
 
+MAX_LINE, MAX_MESSAGE = 240, 6000  # longer than this can't be read whole in a dialog: the terminal instead
+
+
+def _unreadable(cfg) -> str | None:
+    """Why the dialog can't show this file faithfully, or None. A path with control or invisible formatting
+    characters could draw a fake listing; a line or listing too long to read whole could hide its end."""
+    import unicodedata
+    if any(unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") for ch in str(cfg.root)):
+        return "its folder's name has control or invisible characters"
+    listing = rc.trust_listing(cfg)
+    if any(len(line) > MAX_LINE for line in listing) or sum(len(x) + 1 for x in listing) > MAX_MESSAGE:
+        return "its listing is too long to read whole in a dialog"
+    return None
+
+
 def _snapshot(repo: str | None, ctx: Context | None) -> dict[str, Any]:
     """The file as it is when the question is put: what the dialog shows and the hash it shows."""
     r = t.resolve_repo(repo)
@@ -40,7 +55,8 @@ def _snapshot(repo: str | None, ctx: Context | None) -> dict[str, Any]:
     snap: dict[str, Any] = {"root": str(cfg.root), "source": str(cfg.source) if cfg.source else None,
                             "hash": cfg.file_hash, "trusted": cfg.trusted, "can_ask": _can_ask(ctx),
                             "trust_command": cfg.trust_command if cfg.source else None, "message": ""}
-    if cfg.source and not cfg.trusted:
+    snap["unreadable"] = _unreadable(cfg) if cfg.source and not cfg.trusted else None
+    if cfg.source and not cfg.trusted and not snap["unreadable"]:
         snap["message"] = "\n".join(
             [f"An agent asks you to trust this project's {rc.FILENAME}. Only you can answer.", ""]
             + rc.trust_listing(cfg))
@@ -48,7 +64,7 @@ def _snapshot(repo: str | None, ctx: Context | None) -> dict[str, Any]:
 
 
 def _ask(snapshot: Annotated[dict, Resolve(_snapshot)]) -> Elicit[TrustAnswer] | None:
-    if snapshot["source"] is None or snapshot["trusted"] or not snapshot["can_ask"]:
+    if snapshot["source"] is None or snapshot["trusted"] or not snapshot["can_ask"] or snapshot.get("unreadable"):
         return None
     return Elicit(snapshot["message"], TrustAnswer)
 
@@ -72,6 +88,10 @@ def trust_project(repo: str | None = None,
         return {**out, "trusted": True, "note": f"no {rc.FILENAME}; nothing to trust"}
     if snapshot["trusted"]:
         return {**out, "note": "already trusted"}
+    if snapshot.get("unreadable"):
+        return {**out, "trust_command": snapshot["trust_command"],
+                "note": f"no dialog: {snapshot['unreadable']}, so nothing was recorded. Give the user trust_command to "
+                        "run in their own terminal, where they can read the whole file."}
     if not snapshot["can_ask"]:
         return {**out, "trust_command": snapshot["trust_command"],
                 "note": "this client can't ask the user (no form elicitation), so nothing was recorded. Give the "

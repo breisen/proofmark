@@ -803,7 +803,8 @@ class CheckWeakenedCI(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="cw-toml2-"))
         self.addCleanup(shutil.rmtree, tmp, True)
         run = git_repo(tmp)
-        (tmp / ".proofmark.toml").write_text('[tests]\nskip_patterns = ["@skip"]\n', encoding="utf-8")
+        (tmp / ".proofmark.toml").write_text('[tests]\nskip_patterns = ["@skip"]\n',  # weakened: fixture text, no skip
+                                             encoding="utf-8")
         (tmp / "tests").mkdir()
         (tmp / "tests" / "test_a.py").write_text("def test_a():\n    assert 1\n", encoding="utf-8")
         run("add", "-A")

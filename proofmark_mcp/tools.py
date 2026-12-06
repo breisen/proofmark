@@ -626,19 +626,31 @@ _WORKTREE_LOCK = threading.Lock()
 
 def _fix_commits(r: Path, cfg: rc.Config, b: str, h: str, fix_commits: list[str]) -> list[tuple[str, str, list[str]]]:
     """Each fix commit, oldest first, as (sha, subject, its non-test files). Each must be a non-merge commit in b..h."""
+    if not isinstance(fix_commits, list) or not all(isinstance(x, str) for x in fix_commits):
+        raise ToolError("fix_commits must be a list of commits")
     in_range = git(r, "rev-list", "--reverse", f"{b}..{h}").split()
     out = []
-    for ref in dict.fromkeys(fix_commits):
+    seen: set[str] = set()
+    for ref in fix_commits:
         c = _commit(r, ref)
+        if c in seen:  # the same commit by two names
+            continue
+        seen.add(c)
         if c not in in_range:
             raise ToolError(f"fix commit {ref} isn't in {b[:12]}..{h[:12]}")
         if len(git(r, "rev-list", "--parents", "-n", "1", c).split()) > 2:
             raise ToolError(f"fix commit {ref} is a merge; name the commits it brings in instead")
-        files = [p for p in git(r, "diff-tree", "--no-commit-id", "-r", "--name-only", "--no-renames", "-z", c)
-                 .split("\0") if p and not _is_test(cfg, p)]
+        names = subprocess.run(["git", "diff-tree", "--no-commit-id", "-r", "--name-only", "--no-renames", "-z", c],
+                               cwd=r, capture_output=True, check=False).stdout
+        try:
+            paths = names.decode("utf-8").split("\0")
+        except UnicodeDecodeError:
+            raise ToolError(f"fix commit {ref} changes a file whose name isn't UTF-8, which can't be reverted "
+                            "reliably; prove the range without fix_commits") from None
+        files = [p for p in paths if p and not _is_test(cfg, p)]
         if not files:
             raise ToolError(f"fix commit {ref} changes no non-test file, so there is nothing of it to revert")
-        out.append((c, git(r, "log", "-1", "--format=%s", c), files))
+        out.append((c, git(r, "log", "-1", "--format=%s", c).strip(), files))
     return sorted(out, key=lambda x: in_range.index(x[0]))
 
 
@@ -685,16 +697,21 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
             # Newest first, each commit's non-test changes taken back out of head. git apply refuses a path beyond a
             # symlink, so nothing outside the worktree is touched.
             for c, subject, files in reversed(fixes):
-                patch = subprocess.run(["git", "diff", "--binary", "--no-renames", f"{c}^", c, "--", *files], cwd=r,
-                                       capture_output=True)
+                # Plumbing with literal paths and fixed prefixes: no file name is read as a pattern (a fix file
+                # named `t*` would take the tests with it), and no diff setting (noprefix, color, an external diff)
+                # changes the patch.
+                patch = subprocess.run(["git", "--literal-pathspecs", "diff-tree", "-p", "--binary", "--no-renames",
+                                        "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
+                                        f"{c}^", c, "--", *files], cwd=r, capture_output=True)
                 if patch.returncode:
                     raise ToolError(f"can't read {c[:12]}'s diff: {patch.stderr.decode('utf-8', 'replace')[:300]}")
-                done = subprocess.run(["git", "apply", "-R", "--whitespace=nowarn"], cwd=wt, input=patch.stdout,
-                                      capture_output=True)
+                done = subprocess.run(["git", "apply", "-R", "-p1", "--whitespace=nowarn"], cwd=wt,
+                                      input=patch.stdout, capture_output=True)
                 if done.returncode:
-                    raise ToolError(f"can't revert {c[:12]} ({subject}) alone: a later commit up to "
-                                    f"{h[:12]} changed the same lines. Name that commit in fix_commits too, or prove "
-                                    f"at an earlier head. git apply: {done.stderr.decode('utf-8', 'replace')[:300]}")
+                    raise ToolError(f"can't revert {c[:12]} ({subject}) alone on top of {h[:12]}: git apply refused "
+                                    "it, most often because a later commit changed the same lines (name that commit "
+                                    "in fix_commits too, or prove at an earlier head). git apply: "
+                                    f"{done.stderr.decode('utf-8', 'replace')[:300]}")
             in_base = {p for p in code if (wt / p).exists() or (wt / p).is_symlink()}
         else:
             in_base = set(git(r, "ls-tree", "-r", "--name-only", b).splitlines())
@@ -703,7 +720,7 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
             for p in [p for p in code if p not in in_base]:
                 _unlink_inside(wt, p)
             for p in [p for p in code if p in in_base]:
-                git(wt, "checkout", b, "--", p)
+                git(wt, "--literal-pathspecs", "checkout", b, "--", p)  # a name is never a pattern
         reverted = run()
         git(wt, "reset", "--hard", h)
         git(wt, "clean", "-fdq")
@@ -763,17 +780,29 @@ def revert_proofs(proofs: list[dict[str, Any]], repo: str | None = None, paralle
         if not isinstance(p, dict) or not {"base", "head", "test_command"} <= set(p) or set(p) - PROOF_KEYS:
             raise ToolError(f"proof {i}: needs base, head and test_command, and may have fix_commits and timeout "
                             f"(got {sorted(p) if isinstance(p, dict) else type(p).__name__})")
+        if not all(isinstance(p[k], str) for k in ("base", "head", "test_command")):
+            raise ToolError(f"proof {i}: base, head and test_command must be text")
+        t_out = p.get("timeout", 600)
+        if isinstance(t_out, bool) or not isinstance(t_out, int) or t_out <= 0:
+            raise ToolError(f"proof {i}: timeout must be a whole number of seconds, more than 0")
+        fc = p.get("fix_commits")
+        if fc is not None and (not isinstance(fc, list) or not all(isinstance(x, str) for x in fc)):
+            raise ToolError(f"proof {i}: fix_commits must be a list of commits")
     cfg = _cfg(r)
-    n = cfg.get("long_check.parallel") if parallel is None else parallel
-    if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_PROOFS:
-        raise ToolError(f"parallel must be a whole number from 1 to {MAX_PROOFS}")
+    if parallel is None:  # the setting may allow more than one call takes
+        n = min(cfg.get("long_check.parallel"), MAX_PROOFS)
+    else:
+        n = parallel
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_PROOFS:
+            raise ToolError(f"parallel must be a whole number from 1 to {MAX_PROOFS}")
 
     def one(p: dict[str, Any]) -> dict[str, Any]:
         try:
             return revert_proof(p["base"], p["head"], p["test_command"], repo=str(r), timeout=p.get("timeout", 600),
                                 fix_commits=p.get("fix_commits"))
-        except ToolError as e:
-            return {"proved": False, "error": str(e), "line": f"REVERT PROOF: not shown ({e})"}
+        except Exception as e:  # weakened: one proof's failure is reported in its own result, never the batch's
+            msg = str(e) if isinstance(e, ToolError) else f"{type(e).__name__}: {e}"
+            return {"proved": False, "error": msg, "line": f"REVERT PROOF: not shown ({msg})"}
 
     with ThreadPoolExecutor(max_workers=n) as pool:
         results = list(pool.map(one, proofs))

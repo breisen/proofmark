@@ -109,7 +109,7 @@ def _optional_repo(repo: str | None) -> Path | None:
 
 
 def _cfg(r: Path) -> rc.Config:
-    """The project's settings for repository r: read per call (cached by path and mtime), never once at startup."""
+    """The project's settings for repository r: read per call (cached by path and content), never once at startup."""
     return rc.load(r)
 
 

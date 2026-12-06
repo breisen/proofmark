@@ -918,15 +918,26 @@ def clear_cache() -> None:
 
 def load(repo: str | os.PathLike | None = None) -> Config:
     """The settings of the repository holding `repo` (default: the current folder): defaults merged with its
-    .proofmark.toml. Cached by (root, the file's mtime), so an edit is seen on the next call. Values worked out from git
-    (DERIVED_KEYS) are worked out again on every call, so a new origin remote or default branch is seen too."""
+    .proofmark.toml. Cached by (root, the file's content hash), so an edit is seen on the next call: not by its mtime,
+    which two quick writes can share (ZFS, and filesystems with coarse timestamps, give them the same mtime_ns). The
+    file is small, so reading it on every call costs little. Values worked out from git (DERIVED_KEYS) are worked out
+    again on every call, so a new origin remote or default branch is seen too."""
     root = find_root(repo)
     path = root / FILENAME
+    raw: bytes | None = None
+    read_error: OSError | None = None
     try:
-        mtime: int | None = path.stat().st_mtime_ns
+        path.stat()
+        exists = True
     except OSError:
-        mtime = None
-    ck = (str(root), mtime)
+        exists = False
+    if exists:
+        try:
+            raw = path.read_bytes()
+        except OSError as e:
+            read_error = e
+    fhash: str | None = _content_hash(raw) if raw is not None else None
+    ck = (str(root), fhash if raw is not None else ("unreadable" if exists else None))
     with _lock:
         hit = _cache.get(ck)
     if hit is not None:
@@ -941,14 +952,13 @@ def load(repo: str | os.PathLike | None = None) -> Config:
     problems: list[str] = []
     data: dict = {}
     source: Path | None = None
-    fhash: str | None = None
-    if mtime is None:
+    if not exists:
         notes.append(NO_FILE_NOTE)
     else:
         source = path
         try:
-            raw = path.read_bytes()
-            fhash = _content_hash(raw)
+            if raw is None:
+                raise read_error or OSError("unreadable")
             if raw.startswith(b"\xef\xbb\xbf"):  # a byte-order mark, as Windows PowerShell 5.1 and some editors write
                 notes.append(f"a byte-order mark at the start of {FILENAME} was ignored")
             data = tomllib.loads(raw.decode("utf-8-sig"))

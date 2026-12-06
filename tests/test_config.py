@@ -412,6 +412,19 @@ class Cache(Base):
         self.assertIsNone(third.source)
         self.assertEqual(third.get("git.open_prs"), "ask")
 
+    def test_an_edit_with_the_same_mtime_is_seen(self):
+        # Two quick writes can share an mtime_ns (ZFS does this), and an edit can keep the size: the cache must
+        # still see the new content.
+        p = self.write('[git]\nopen_prs = "ask"\n')
+        before = os.stat(p).st_mtime_ns
+        self.assertEqual(rc.load(self.repo).problems, [])
+        p.write_text('[git]\nopen_prs = "aut"\n', encoding="utf-8")  # same size, not an allowed value
+        os.utime(p, ns=(before, before))
+        self.assertIn("git.open_prs", " ".join(rc.load(self.repo).problems))
+        p.write_text('[git]\nopen_prs = "ask"\n', encoding="utf-8")
+        os.utime(p, ns=(before, before))
+        self.assertEqual(rc.load(self.repo).problems, [])
+
     def test_one_module_shared(self):
         self.assertIs(sys.modules["proofmark_config"], rc._mod)
         self.assertEqual(Path(rc._mod.__file__).resolve(), SCRIPT.resolve())

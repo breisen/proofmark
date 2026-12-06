@@ -2,7 +2,7 @@
 skills/workflow/scripts/proofmark_config.py (stdlib only, so the skills folder works on its own when it is copied into
 a checkout). Loaded once by path and registered as the module `proofmark_config`, so every importer shares its cache.
 
-Read config per call, from the call's repository: load(repo) is cached by (root, the file's mtime); the values
+Read config per call, from the call's repository: load(repo) is cached by (root, the file's content); the values
 worked out from git (project.name, github_repo, default_branch) are worked out again on every call.
 """
 from __future__ import annotations

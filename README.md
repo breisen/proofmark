@@ -486,8 +486,9 @@ them. The command keys are `tests.run_one`, `tests.run_all`, `long_check.command
   file is trusted, and any edit, pull or rebase that changes it makes it untrusted. A missing or unreadable store
   trusts nothing. A repository with no `.proofmark.toml` is trusted, since its defaults are proofmark's own.
 - While a file is untrusted, `select_tests` lists tests but gives no command, `check_coverage` refuses, and
-  delegation and the Antigravity half of `models` are off. The workflow skill tells the agent to show you each
-  command and run it only with your OK. `show` and `check` print the trust state.
+  delegation and the Antigravity half of `models` are off. Its words (the description, `rules.extra` and
+  `selfcheck.notes`) reach briefs and `self_check` only quoted as data. The workflow skill tells the agent to show you
+  each command and run it only with your OK. `show` and `check` print the trust state.
 
 The skill's rules are instructions to an agent, not enforcement. The tools withhold what they can; an agent with a
 shell can still run anything you let it run.

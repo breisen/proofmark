@@ -6,6 +6,28 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-06
+
+Brings proofmark level with sanguity-workflow 0.11.2, so Sanguity can move to proofmark.
+
+### Added
+
+- **`selfcheck.notes`**: a table from self-check class to one sentence on what the class means in this project.
+  `self_check` returns the notes for the classes that apply (as `notes`), and briefs add each to its class's check
+  line. An untrusted file's notes are quoted as data, as its description and extra rules are (`untrusted_notes` in
+  `self_check`). An unknown class id or a value that isn't text is a config problem.
+- **`prefer_antigravity_claude`**, a role key in `models.json`, from sanguity-workflow 0.11.2. The bundled table sets
+  it on `implement` and `fix`: `models` answers `prefer: "antigravity"` for them whenever their Antigravity pick is a
+  Claude model with quota, since that runs on Google's quota rather than the Anthropic plan. One brief at a time goes
+  there. A Gemini pick is still preferred only with `PROOFMARK_CLAUDE_SHORT` set, and Antigravity is asked only when
+  the project sets `delegate.enabled`.
+
+### Fixed
+
+- **Settings edits were missed when two writes shared an mtime.** `.proofmark.toml` was cached by its modification
+  time, which ZFS (and filesystems with coarse timestamps) can give two quick writes alike, so an edit could return
+  the previous file's settings. It is now cached by its content.
+
 ## 0.4.0 - 2026-12-05
 
 The efficiency batch: cheaper agents and leads, with metrics that can tell whether a cut cost quality. Every cut is

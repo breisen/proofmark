@@ -1649,6 +1649,42 @@ class ServerTests(Fixtures):
         run(go())
 
 
+# What a client reads before its first call: the tools/list JSON (as json.dumps prints each tool's model_dump) plus
+# the server's instructions, in characters. About 10% over the sizes after the trim (/mcp 27,876, /mcp/dev 32,254;
+# about 4 characters a token). A new tool or fact may need more: trim something first, then raise the budget.
+LISTING_BUDGET = {MAIN_PATH: 30_700, DEV_PATH: 35_500}
+
+
+def listing(build) -> tuple[list[dict], str]:
+    async def go():
+        async with Client(build()) as c:
+            tools = [x.model_dump(by_alias=True, mode="json", exclude_none=True) for x in (await c.list_tools()).tools]
+            return tools, c.instructions or ""
+    return run(go())
+
+
+class ListingTests(unittest.TestCase):
+    """MCP test round u4/u7/u9: the listing cost about 8,200 tokens on /mcp before the first call."""
+
+    def test_the_listing_stays_under_its_budget(self):
+        for path, build in ((MAIN_PATH, build_main_server), (DEV_PATH, build_dev_server)):
+            tools, instructions = listing(build)
+            size = len(json.dumps({"tools": tools})) + len(instructions)
+            longest = sorted(((len(x["description"]), x["name"]) for x in tools), reverse=True)[:3]
+            self.assertLessEqual(size, LISTING_BUDGET[path], f"{path}: {size} characters; longest {longest}")
+
+    def test_every_parameter_says_what_it_is(self):
+        tools, _ = listing(build_dev_server)
+        bare = [f"{x['name']}.{k}" for x in tools for k, v in x["inputSchema"].get("properties", {}).items()
+                if not v.get("description")]
+        self.assertEqual(bare, [])
+
+    def test_descriptions_are_one_line(self):
+        # A docstring's indentation went into the listing as it was: four spaces a line.
+        tools, _ = listing(build_dev_server)
+        self.assertEqual([x["name"] for x in tools if "\n" in x["description"] or "  " in x["description"]], [])
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

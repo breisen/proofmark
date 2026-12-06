@@ -33,13 +33,14 @@ class RouteAgent(unittest.TestCase):
     def run_hook(self, tool_input, tool_name="Agent", env=None, raw=None, cwd=None):
         payload = raw if raw is not None else json.dumps({
             "session_id": "s1", "hook_event_name": "PreToolUse", "cwd": cwd or self.repo,
-            "tool_name": tool_name, "tool_input": tool_input})
+            "tool_name": tool_name, "tool_input": tool_input}, ensure_ascii=False)  # raw UTF-8, as Claude Code sends
         e = {k: v for k, v in os.environ.items() if k != "PROOFMARK_OFF"}
         e.update({"PROOFMARK_ROUTING_LOG": self.log, **(env or {})})
-        r = subprocess.run([sys.executable, str(HOOK)], input=payload, capture_output=True, text=True, env=e,
+        r = subprocess.run([sys.executable, str(HOOK)], input=payload.encode("utf-8"), capture_output=True, env=e,
                            timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
-        return json.loads(r.stdout)["hookSpecificOutput"]["updatedInput"] if r.stdout.strip() else None
+        out = r.stdout.decode("utf-8")
+        return json.loads(out)["hookSpecificOutput"]["updatedInput"] if out.strip() else None
 
     def logged(self):
         with open(self.log, encoding="utf-8") as f:
@@ -104,6 +105,48 @@ class RouteAgent(unittest.TestCase):
         self.assertIsNone(self.run_hook(None, raw=json.dumps({"tool_name": "Agent", "tool_input": "x"})))
         Path(self.repo, ".proofmark.toml").write_text("this is [not toml", encoding="utf-8")
         self.assertEqual(self.run_hook(SP_IMPLEMENT)["model"], "sonnet")  # a bad settings file only skips the risk check
+
+    def test_the_prompt_survives_any_locale(self):
+        # Claude Code sends UTF-8; on Windows a pipe's locale encoding is cp1252, which would garble the prompt
+        # that updatedInput sends back.
+        call = dict(SP_IMPLEMENT, prompt="You are implementing Task 3 — café “quoted”")
+        out = self.run_hook(call, env={"PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"})
+        self.assertEqual(out["prompt"], call["prompt"])
+
+    def test_the_hook_command_never_blocks_a_call(self):
+        # Exit 2 from a PreToolUse hook blocks the tool call; a missing script (no CLAUDE_PLUGIN_ROOT, or a plugin
+        # folder removed by an update) must let the call go ahead.
+        hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+        command = hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        for root in ("", "/nonexistent-plugin-root"):
+            env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PLUGIN_ROOT"}
+            if root:
+                env["CLAUDE_PLUGIN_ROOT"] = root
+            r = subprocess.run(["sh", "-c", command], input="{}", capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual((r.returncode, r.stdout), (0, ""), (root, r.stderr))
+
+    def test_a_review_whose_diff_file_touches_a_risk_path(self):
+        # Superpowers' reviewers get the changes in a diff file the prompt names, not as paths in the prompt.
+        Path(self.repo, ".proofmark.toml").write_text(
+            "[[review.risks]]\nname = \"front end\"\npaths = '^www/js/'\n", encoding="utf-8")
+        diff = Path(self.tmp, "task-3.diff")
+        diff.write_text("diff --git a/www/js/app.js b/www/js/app.js\n--- a/www/js/app.js\n+++ b/www/js/app.js\n"
+                        "@@ -1 +1 @@\n-a\n+b\n", encoding="utf-8")
+        out = self.run_hook(dict(SP_RE_REVIEW, prompt=f"Verify each finding. The fix diff is in {diff}."))
+        self.assertEqual(out["model"], "opus")
+        # Absolute, ./ and backslash forms of a path in the repository count as the same path.
+        for form in (f"{self.repo}/www/js/app.js", "./www/js/app.js", "www\\js\\app.js"):
+            out = self.run_hook(dict(SP_RE_REVIEW, prompt=f"Verify the fix to {form}."))
+            self.assertEqual(out["model"], "opus", form)
+
+    def test_a_description_match_beats_another_stages_prompt_match(self):
+        call = {"subagent_type": "general-purpose", "description": "Review Task 3 (spec + quality)",
+                "prompt": "Quoting the implementer: You are implementing Task 3", "model": "haiku"}
+        self.assertEqual(self.run_hook(call)["model"], "opus")
+
+    def test_an_unknown_model_value_still_meets_the_floor(self):
+        self.assertEqual(self.run_hook(dict(SP_REVIEW, model="inherit"))["model"], "opus")
+        self.assertIsNone(self.run_hook(dict(SP_IMPLEMENT, model="inherit")))  # no floor: left as it is
 
     def test_a_folder_outside_git_still_routes(self):
         plain = tempfile.mkdtemp(prefix="proofmark-routing-plain-")

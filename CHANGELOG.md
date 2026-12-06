@@ -32,6 +32,8 @@ From the Sanguity batch 2 session's report (suggestion box #16, #34, #35, #36, #
 - `revert_proof` takes `fix_commits`: only those commits' non-test changes are reverted, on top of head, so one fix
   among interleaved test/fix commits can be proved, with its test as corrected later.
 - `revert_proofs`: several revert proofs in parallel, each in its own worktree, `parallel` at a time.
+- `ci_status`: each scheduled workflow's last run on the default branch, and which failed, for the start of a
+  session; the gates skill calls it first.
 
 ### Changed (contributors)
 

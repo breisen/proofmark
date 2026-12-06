@@ -100,6 +100,55 @@ def _default_base(r: Path, branch: str) -> str:
     return f"origin/{branch}" if p.returncode == 0 else branch
 
 
+def _slug(r: Path, cfg: rc.Config) -> str:
+    """project.github_repo, else what `gh repo view` says; only owner/name passes."""
+    slug = cfg.get("project.github_repo") or gh_json(r, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
+    if not isinstance(slug, str) or not rc.GITHUB_SLUG.match(slug):
+        # It goes into URLs and into the commands this tool suggests, so only owner/name passes.
+        raise ToolError(f"the GitHub repository {slug!r} isn't owner/name; fix project.github_repo")
+    return slug
+
+
+FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
+RUN_LIMIT = 100
+
+
+def ci_status(repo: str | None = None) -> dict[str, Any]:
+    """Scheduled CI on the default branch (project.default_branch), for the start of a session: each workflow's latest
+    finished scheduled run, and in `failing` the ones that failed (failure, timed out, startup failure, action
+    required), with the run, its commit, its URL and the `gh` command that prints the failed steps' log. A run still
+    going is left out until it finishes. It reads GitHub through `gh` and changes nothing."""
+    r = resolve_repo(repo)
+    cfg = _cfg(r)
+    slug = _slug(r, cfg)
+    branch = cfg.get("project.default_branch")
+    runs = gh_json(r, "run", "list", "--repo", slug, "--branch", branch, "--event", "schedule", "--limit",
+                   str(RUN_LIMIT), "--json", "databaseId,workflowName,status,conclusion,createdAt,url,headSha") or []
+    latest: dict[str, dict] = {}
+    for run in sorted(runs, key=lambda x: str(x.get("createdAt", "")), reverse=True):
+        if run.get("status") == "completed" and run.get("workflowName") not in latest:
+            latest[run["workflowName"]] = run
+    failing, passing = [], []
+    for name, run in sorted(latest.items()):
+        if run.get("conclusion") in FAILED:
+            rid = int(run["databaseId"])
+            failing.append({"workflow": name, "run": rid, "conclusion": run["conclusion"],
+                            "created": run.get("createdAt"), "commit": str(run.get("headSha", ""))[:12],
+                            "url": run.get("url"), "log": f"gh run view {rid} --repo {shlex.quote(slug)} --log-failed"})
+        else:
+            passing.append(name)
+    if not latest:
+        line = f"CI: no scheduled runs finished on {branch} in the last {RUN_LIMIT} runs"
+    elif failing:
+        line = (f"CI: {len(failing)} scheduled workflow(s) failing on {branch}: "
+                + ", ".join(f"{f['workflow']} ({f['conclusion']}, {f['created']})" for f in failing)
+                + ". Tell the owner, and read each log before other work.")
+    else:
+        line = f"CI: every scheduled workflow's last run on {branch} passed ({', '.join(passing)})"
+    return _noted({"repo": slug, "branch": branch, "line": line, "failing": failing, "passing": passing,
+                   "shell": SHELL_NOTE}, cfg)
+
+
 def github_issues(pr: int | None = None, branch: str | None = None, base: str | None = None,
                   milestone: str | None = None, repo: str | None = None) -> dict[str, Any]:
     """Which issues a pull request (or, before there is one, a branch's commits) will close, for the workflow's
@@ -118,10 +167,7 @@ def github_issues(pr: int | None = None, branch: str | None = None, base: str | 
     r = resolve_repo(repo)
     cfg = _cfg(r)
     use_ms = bool(cfg.get("github.milestones")) or milestone is not None
-    slug = cfg.get("project.github_repo") or gh_json(r, "repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
-    if not isinstance(slug, str) or not rc.GITHUB_SLUG.match(slug):
-        # It goes into URLs and into the commands this tool suggests, so only owner/name passes.
-        raise ToolError(f"the GitHub repository {slug!r} isn't owner/name; fix project.github_repo")
+    slug = _slug(r, cfg)
     out: dict[str, Any] = {"repo": slug}
     if not use_ms:
         out["milestones"] = "off: the project doesn't set github.milestones, and no milestone was given"

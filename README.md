@@ -223,6 +223,7 @@ proofmark itself.
 | `metrics_report` | Per agent and period, or `by="change"` for what each branch or pull request cost, with a weighted cost column. |
 | `delegate_start`, `delegate_status`, `delegate_cancel` | Hand a review (a second opinion) or a self-contained change to the Antigravity CLI (`agy`), check on it, stop it. Off unless the project sets `delegate.enabled` and the file is trusted. See [Delegation to Antigravity](#delegation-to-antigravity). |
 | `models` | The model and effort for each role, and the `agent_options` to pass into the agent call. `size`, `risk` and `escalate` shift the pick for the job at hand. When delegation is on, it also checks which Antigravity models are available and their quota. |
+| `ci_status` | Each scheduled workflow's last finished run on the default branch, and which failed, with the `gh` command that prints a failed run's log. For the start of a session. It reads GitHub through `gh` and changes nothing. |
 | `github_issues` | For a pull request or branch: which issues it will close, and with `github.milestones` what is left on its milestone. After the merge, the `gh` commands that close the rest. It reads GitHub through `gh` and changes nothing. |
 
 ### On /mcp/dev
@@ -472,7 +473,7 @@ shell can still run anything you let it run.
 | `check_coverage` | `coverage.command`, in the checkout, only when the file is trusted. |
 | `delegate_start` | `agy` in a new worktree, only when delegation is on. |
 | `models` | `agy`, to list models and quota, only when delegation is on. |
-| `github_issues`, `metrics_report` with `github` | `gh`, read-only. |
+| `github_issues`, `ci_status`, `metrics_report` with `github` | `gh`, read-only. |
 | `check_weakened`, `review_package` | The plugin's own shell scripts, which run `git`, `grep`, `awk` and Python. |
 | `verify` | The selected tests' command (from a trusted file, or the `test_command` the caller passes), with `sh -c`, in a temporary worktree; then `revert_proof` or `test_first`. |
 | The gates skill | Your agent runs the project's test, long-check, app-test and deploy commands; from an untrusted file, only with your OK. |

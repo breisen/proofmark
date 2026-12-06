@@ -81,7 +81,8 @@ range), and, when the project sets delegate.enabled, delegate_start with kind "r
 delegate_status when its result is needed (never poll it in a loop); delegate_cancel stops it. trust_project asks
 the user, in the client's own dialog, to trust the project's .proofmark.toml (only they can answer); use it only when
 they ask for the file to be trusted. metrics_report (cost
-and quality per agent, period or change) and metrics_escaped (log a bug that got past review). github_issues lists
+and quality per agent, period or change) and metrics_escaped (log a bug that got past review). ci_status, at a session's start, names
+failed scheduled CI runs on the default branch. github_issues lists
 the issues a branch or pull request will close, and after the merge the commands that close the rest (it reads GitHub
 and changes nothing).
 Every repository tool takes `repo`, the checkout or worktree to work in; without it $PROOFMARK_REPO is used. Each call
@@ -142,6 +143,7 @@ def _register_workflow_tools(server: MCPServer) -> None:
     server.tool(annotations=KILLS_JOB)(d.delegate_cancel)
     server.tool(annotations=NETWORK)(m.models)
     server.tool(annotations=NETWORK)(gh.github_issues)
+    server.tool(annotations=NETWORK)(gh.ci_status)
     from . import trust as tr  # the person trusts a project's file in the client's dialog
     server.tool(annotations=ASKS_USER)(tr.trust_project)
 

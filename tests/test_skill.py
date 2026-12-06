@@ -99,6 +99,23 @@ class MaintainerTooling(unittest.TestCase):
         self.assertEqual(named - have, set())
 
 
+class LeanAgentsAndBatches(unittest.TestCase):
+    def test_the_lead_dispatches_the_lean_agents_from_the_start(self):
+        # The routing hook refuses a general-purpose call for a Superpowers stage (auto mode refuses a call a hook
+        # rewrote), so the skill names the types to pass up front.
+        text = flat(read(SKILL))
+        self.assertIn("proofmark:sp-implementer", text)
+        self.assertIn("proofmark:sp-reviewer", text)
+
+    def test_independent_tasks_land_as_their_own_pull_requests(self):
+        self.assertIn("a pull request per task when the tasks are independent", flat(read(SKILL)))
+
+    def test_the_implementer_keeps_its_branch_and_checks_the_actors(self):
+        text = flat(read(ROOT / "agents" / "sp-implementer.md"))
+        for needle in ("git checkout", "git switch", "git worktree", "git branch --show-current", "review.actors"):
+            self.assertIn(needle, text)
+
+
 class Delegation(unittest.TestCase):
     def test_a_change_jobs_footer_gives_the_report_it_is_checked_against(self):
         # delegate_status checks a change job's REPORT with verify_report; the brief no longer comes from the removed

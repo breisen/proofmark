@@ -184,6 +184,20 @@ class FullFile(Base):
             self.assertEqual(cfg.as_dict()["deploy"]["dev_url"], "http://a")
             self.assertEqual(cfg.overridden, {"deploy.dev_command": "PROOFMARK_DEV_DEPLOY"})
 
+    def test_long_check_parallel_comes_from_the_machine(self):
+        # How many parts this machine runs at once isn't a project rule: no re-trust to change it.
+        self.write('[long_check]\nparallel = 4\n')
+        cfg = rc.load(self.repo)
+        self.assertEqual(cfg.get("long_check.parallel"), 4)
+        with mock.patch.dict(os.environ, {"PROOFMARK_LONG_CHECK_PARALLEL": "7"}):
+            self.assertEqual(cfg.get("long_check.parallel"), 7)
+            self.assertEqual(cfg.get("long_check")["parallel"], 7)
+            self.assertEqual(cfg.overridden, {"long_check.parallel": "PROOFMARK_LONG_CHECK_PARALLEL"})
+        for bad in ("0", "many", "-2"):
+            with mock.patch.dict(os.environ, {"PROOFMARK_LONG_CHECK_PARALLEL": bad}):
+                self.assertEqual(cfg.get("long_check.parallel"), 4, bad)  # ignored, not an error
+                self.assertEqual(cfg.overridden, {}, bad)
+
     def test_transcripts_env_wins_split_on_pathsep(self):
         self.write('[metrics]\ntranscripts = ["/file/glob*"]\n')
         cfg = rc.load(self.repo)

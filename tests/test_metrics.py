@@ -568,6 +568,55 @@ command_pattern = '(script:|npm )'
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
 
+class BroadReRaise(CheckWeakenedSettings):
+    @unittest.skipUnless(shutil.which("sh"), "check-weakened is a POSIX shell script")
+    def test_a_broad_handler_that_re_raises_is_not_flagged(self):
+        repo = git_repo(self.tmp() / "py", None, {"src/a.py": "x = 1\n"})
+        base = git(repo, "rev-parse", "HEAD")
+        self.commit(repo, {"src/a.py": (
+            "def f():\n"
+            "    try:\n"
+            "        take()\n"
+            "    except BaseException:\n"
+            "        give_back()\n"
+            "        # the caller decides\n"
+            "        raise\n"
+            "\n"
+            "def g():\n"
+            "    try:\n"
+            "        take()\n"
+            "    except Exception: give_back(); raise\n")})
+        p = self.run_check(repo, base)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("Broad excepts", p.stdout)
+
+    @unittest.skipUnless(shutil.which("sh"), "check-weakened is a POSIX shell script")
+    def test_a_broad_handler_that_carries_on_is_still_flagged(self):
+        repo = git_repo(self.tmp() / "py", None, {"src/a.py": "x = 1\n"})
+        base = git(repo, "rev-parse", "HEAD")
+        self.commit(repo, {"src/a.py": (
+            "def f():\n"
+            "    try:\n"
+            "        take()\n"
+            "    except Exception:\n"
+            "        if bad():\n"
+            "            raise\n"  # only sometimes: still a broad catch
+            "        log()\n"
+            "    try:\n"
+            "        take()\n"
+            "    except Exception as e:\n"
+            "        raise Wrapped() from e\n"  # not bare: a new exception, judged by a person
+            "    try:\n"
+            "        take()\n"
+            "    except:\n"
+            "        pass\n"
+            "    raise\n")})  # a raise after the handler, at the try's level, isn't the handler's
+        out = self.run_check(repo, base).stdout
+        self.assertIn("src/a.py:     except Exception:", out)
+        self.assertIn("src/a.py:     except Exception as e:", out)
+        self.assertIn("src/a.py:     except:", out)
+
+
 class Efficiency(unittest.TestCase):
     """The efficiency batch's measuring: weighted cost, records that can't be right refused, the [experiments]
     switches on every record and compared in the report, and which model each agent really ran with."""

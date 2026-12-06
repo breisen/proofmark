@@ -40,7 +40,15 @@ class RouteAgent(unittest.TestCase):
                            timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         out = r.stdout.decode("utf-8")
-        return json.loads(out)["hookSpecificOutput"]["updatedInput"] if out.strip() else None
+        if not out.strip():
+            return None
+        hso = json.loads(out)["hookSpecificOutput"]
+        # The hook never rewrites a call (auto mode refuses a call a hook changed after review): it refuses it, naming
+        # the fields to resend. What the caller would resend is the call with those fields set.
+        self.assertNotIn("updatedInput", hso)
+        self.assertEqual(hso["permissionDecision"], "deny")
+        fields = json.loads(hso["permissionDecisionReason"].rsplit("\n", 1)[-1])
+        return {**(tool_input or {}), **fields}
 
     def logged(self):
         with open(self.log, encoding="utf-8") as f:
@@ -50,12 +58,24 @@ class RouteAgent(unittest.TestCase):
         self.assertEqual(self.run_hook(SP_IMPLEMENT)["model"], "sonnet")
         self.assertEqual(self.run_hook(SP_CODE_REVIEW)["model"], "opus")
 
-    def test_the_whole_input_is_kept(self):
-        # updatedInput replaces the tool's input, so every field must be copied, not only the model.
+    def test_a_call_is_refused_with_what_to_resend_never_rewritten(self):
+        # Auto mode reviews a call before hooks run, so a rewritten input is refused as changed after review; a
+        # refusal naming the fields costs the same one round trip and the resend passes unchanged.
         call = dict(SP_IMPLEMENT, run_in_background=True, isolation="worktree")
         out = self.run_hook(call)
-        self.assertEqual({k: v for k, v in out.items() if k not in ("model", "subagent_type")},
-                         {k: v for k, v in call.items() if k != "subagent_type"})
+        self.assertEqual((out["subagent_type"], out["model"]), ("proofmark:sp-implementer", "sonnet"))
+        self.assertIsNone(self.run_hook(out))  # the resend goes ahead as it is
+        self.assertEqual(self.logged()[-1]["action"], "kept")
+        self.assertEqual(self.logged()[-1]["stage"], "sp-implement")
+
+    def test_a_lean_agent_call_is_still_routed(self):
+        # The lead passes the lean agent from the start; its model still meets the stage's floor.
+        typed = dict(SP_REVIEW, subagent_type="proofmark:sp-reviewer", model="sonnet")
+        self.assertEqual(self.run_hook(typed)["model"], "opus")
+        self.assertIsNone(self.run_hook(dict(typed, model="opus")))
+        self.assertEqual(self.run_hook(dict(SP_IMPLEMENT, subagent_type="proofmark:sp-implementer"))["model"], "sonnet")
+        # A lean agent's type on a call that is no stage of its own is left alone.
+        self.assertIsNone(self.run_hook({"subagent_type": "proofmark:sp-reviewer", "description": "Look", "prompt": "?"}))
 
     def test_an_explicit_model_is_kept_unless_under_a_floor(self):
         self.assertEqual(self.run_hook(dict(SP_IMPLEMENT, model="haiku"))["model"], "haiku")  # Superpowers' pick stands
@@ -108,11 +128,10 @@ class RouteAgent(unittest.TestCase):
         self.assertEqual(self.run_hook(SP_IMPLEMENT)["model"], "sonnet")  # a bad settings file only skips the risk check
 
     def test_the_prompt_survives_any_locale(self):
-        # Claude Code sends UTF-8; on Windows a pipe's locale encoding is cp1252, which would garble the prompt
-        # that updatedInput sends back.
+        # Claude Code sends UTF-8; on Windows a pipe's locale encoding is cp1252, which would garble the input.
         call = dict(SP_IMPLEMENT, prompt="You are implementing Task 3 — café “quoted”")
         out = self.run_hook(call, env={"PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"})
-        self.assertEqual(out["prompt"], call["prompt"])
+        self.assertEqual(out["model"], "sonnet")
 
     def test_the_hook_command_never_blocks_a_call(self):
         # Exit 2 from a PreToolUse hook blocks the tool call; a missing script (no CLAUDE_PLUGIN_ROOT, or a plugin

@@ -129,6 +129,13 @@ class Table(unittest.TestCase):
         self.assertTrue(r["antigravity"])
         self.assertFalse([x for x in r["antigravity"] if m.group_of(x) == m.CLAUDE_GROUP])
 
+    def test_the_second_opinion_starts_with_neon(self):
+        # Carbon took 33 minutes and ~96% of a five-hour Gemini quota on one whole-branch package; Neon at medium
+        # found two real Important issues in 6 minutes (Sanguity batch 2, 2026-12-06).
+        r = next(r for r in m.load_roles()["roles"] if r["role"] == "second-opinion")
+        self.assertEqual(r["antigravity"][0], "gemini-4-neon-medium")
+        self.assertIn("gemini-4-hydrogen-high", r["antigravity"])
+
 
 class Parsing(unittest.TestCase):
     def test_models_lines_are_read_and_the_header_skipped(self):
@@ -347,12 +354,28 @@ class Tool(unittest.TestCase):
         one = m.models(role="second-opinion")
         self.assertTrue(one["antigravity"]["cached"])
         self.assertEqual(len(one["roles"]), 1)
-        self.assertEqual(one["roles"][0]["antigravity"]["model"], "gemini-4-carbon-high")
+        # neon-medium isn't in this listing, so the next model in the role's list is taken.
+        self.assertEqual(one["roles"][0]["antigravity"]["model"], "gemini-4-hydrogen-high")
         self.assertEqual(self.asked(), ["models", "usage"])  # not asked again
 
         m.models(refresh=True)
         self.assertEqual(self.asked(), ["models", "usage", "models", "usage"])
         self.assertEqual(m.known_model_ids()[0], "gemini-4-neon-high")
+
+    def test_the_machine_names_its_own_second_opinion(self):
+        with mock.patch.dict(os.environ, {"PROOFMARK_SECOND_OPINION_MODEL": "gemini-4-hydrogen-high"}):
+            one = m.models(role="second-opinion")["roles"][0]
+        self.assertEqual(one["antigravity"]["model"], "gemini-4-hydrogen-high")
+        self.assertIn("PROOFMARK_SECOND_OPINION_MODEL", " ".join(one.get("notes", [])))
+        # A model `agy models` doesn't list is still the owner's pick (agy takes ids it doesn't list), with a note.
+        with mock.patch.dict(os.environ, {"PROOFMARK_SECOND_OPINION_MODEL": "gemini-4-neon-medium"}):
+            one = m.models(role="second-opinion")["roles"][0]
+        self.assertEqual(one["antigravity"]["model"], "gemini-4-neon-medium")
+        self.assertIn("doesn't list", " ".join(one.get("notes", [])))
+        # Other roles are untouched.
+        with mock.patch.dict(os.environ, {"PROOFMARK_SECOND_OPINION_MODEL": "gemini-4-hydrogen-high"}):
+            other = m.models(role="fix")["roles"][0]
+        self.assertNotEqual((other.get("antigravity") or {}).get("model"), "gemini-4-hydrogen-high")
 
     def test_an_old_cache_is_refreshed(self):
         m.models()

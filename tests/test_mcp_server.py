@@ -681,10 +681,53 @@ parallel = 2
         self.addCleanup(lambda: os.path.exists(r["path"]) and os.remove(r["path"]))
         self.assertEqual(r["risks"], [{"risk": "core", "paths": ["src/app.py"]}])
         self.assertEqual([g["line"] for g in r["deleted_guards"]], ["return s.strip()"])
+        # The file says so too: a reviewer reads the file, not the tool's answer.
+        text = Path(r["path"]).read_text(encoding="utf-8")
+        self.assertLess(text.index("## Risks"), text.index("## Diff"))
+        self.assertLess(text.index("## Deleted guards"), text.index("## Diff"))
+        self.assertIn("core: src/app.py", text)
+        self.assertIn("`return s.strip()`", text.split("## Diff")[0])
+        self.assertEqual(r["lines"], len(text.splitlines()))
         plain = configured(self, "fix", "")
         p = t.review_package(plain["base"], plain["head"], repo=plain["path"])
         self.addCleanup(lambda: os.path.exists(p["path"]) and os.remove(p["path"]))
         self.assertEqual((p["risks"], p["deleted_guards"]), ([], []))
+        head = Path(p["path"]).read_text(encoding="utf-8").split("## Diff")[0]
+        self.assertIn("## Risks\n\nnone", head)
+        self.assertIn("## Deleted guards\n\nnone", head)
+
+    @unittest.skipUnless(os.name == "posix", "the test interpreter is a shell shim")
+    def test_the_machines_test_python_runs_every_command(self):
+        # A machine whose test interpreter isn't the python3 on the server's PATH (Playwright only in /opt/venv).
+        shim_dir = Path(tempfile.mkdtemp(prefix="proofmark-py-"))
+        self.addCleanup(shutil.rmtree, shim_dir, True)
+        mark = shim_dir / "ran.txt"
+        shim = shim_dir / "python3"
+        shim.write_text(f'#!/bin/sh\necho "$@" >> "{mark}"\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+        shim.chmod(0o755)
+        f = configured(self, "fix", '[tests]\nrun_one = "python3 {files}"\n')
+        with mock.patch.dict(os.environ, {"PROOFMARK_TEST_PYTHON": str(shim)}):
+            sel = t.select_tests(f["base"], f["head"], repo=f["path"])
+            self.assertEqual(sel["command"], f"{shim} tests/test_app.py")
+            self.assertEqual(sel["commands"], [f"{shim} tests/test_app.py"])
+            r = t.revert_proof(f["base"], f["head"], "python3 tests/test_app.py", repo=f["path"])
+            self.assertTrue(r["proved"], r)
+            self.assertEqual(mark.read_text(encoding="utf-8").count("tests/test_app.py"), 2)  # red and green
+            self.assertEqual(t.with_test_python("cd x && python -m pytest; python3 y.py"),
+                             f"cd x && {shim} -m pytest; {shim} y.py")
+            self.assertEqual(t.with_test_python("pythonista run"), "pythonista run")
+        with mock.patch.dict(os.environ, {"PROOFMARK_TEST_PYTHON": str(shim_dir / "missing")}):
+            with self.assertRaises(t.ToolError):
+                t.revert_proof(f["base"], f["head"], "python3 tests/test_app.py", repo=f["path"])
+        self.assertEqual(t.with_test_python("python3 y.py"), "python3 y.py")  # unset: unchanged
+
+    def test_long_check_parallel_follows_the_machine(self):
+        toml = ("[long_check]\ncommand = \"run-part {part}\"\nlist_parts = \"list-parts\"\nparallel = 4\n"
+                "paths = '^src/'\n")
+        f = configured(self, "fix", toml)
+        self.assertIn("4 at a time", t.select_tests(f["base"], f["head"], repo=f["path"])["long_check"])
+        with mock.patch.dict(os.environ, {"PROOFMARK_LONG_CHECK_PARALLEL": "7"}):
+            self.assertIn("7 at a time", t.select_tests(f["base"], f["head"], repo=f["path"])["long_check"])
 
     def test_one_process_serves_two_projects_each_with_its_own_settings(self):
         a = configured(self, "fix", '[project]\nname = "alpha"\n[tests]\nrun_one = "alpha-test {files}"\n')

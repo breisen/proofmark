@@ -64,6 +64,17 @@ def norm(model) -> str | None:
     return m
 
 
+def agent_model(agent: str) -> str | None:
+    """The model a plugin agent's frontmatter sets (agents/<name>.md), which a call naming it with no model runs on."""
+    try:
+        text = (HERE.parent / "agents" / f"{agent.split(':', 1)[-1]}.md").read_text(encoding="utf-8")
+        front = text.split("---", 2)[1]
+    except (OSError, IndexError):
+        return None
+    m = re.search(r"^model:\s*(\S+)\s*$", front, re.M)
+    return norm(m.group(1)) if m else None
+
+
 def stage_of(table: dict, call: dict) -> str:
     typ = call.get("subagent_type", "general-purpose")
     lean = {st.get("agent") for st in table["stages"].values() if st.get("agent")}
@@ -134,6 +145,8 @@ def decide(table: dict, call: dict, cwd: str) -> tuple[str, str | None, str, lis
         return stage, None, "kept", []
     st = table["stages"][stage]
     have = norm(call.get("model"))
+    if have is None and st.get("agent") and call.get("subagent_type") == st["agent"]:
+        have = agent_model(st["agent"])  # the lean agent runs on its frontmatter's model
     floors = [st.get("floor")]
     risks: list[str] = []
     rf = table.get("risk_floor") or {}

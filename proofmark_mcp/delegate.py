@@ -589,9 +589,9 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
         raise ToolError(f"git still lists a worktree at {wt} though the folder is gone; run "
                         f"`git -C {shell_path(r)} worktree prune`, or pick another branch name")
     if kind == "review":  # a review's TASK and OUTPUT are the same every time: added where the brief has none
-        if "TASK:" not in brief:
+        if not re.search(r"(?m)^\s*TASK:", brief):
             brief = REVIEW_TASK + "\n\n" + brief.lstrip()
-        if "OUTPUT" not in brief:
+        if not re.search(r"(?m)^\s*OUTPUT\b(?!_)", brief):
             brief = brief.rstrip() + "\n\n" + REVIEW_OUTPUT
     prompt = brief.rstrip() + (REVIEW_FOOTER if kind == "review" else FOOTER).format(wt=wt, branch=branch, base=b)
     if len(prompt) > MAX_PROMPT:

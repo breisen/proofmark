@@ -219,8 +219,8 @@ def _sh() -> str:
 
 
 TEST_PYTHON_ENV = "PROOFMARK_TEST_PYTHON"
-# `python` or `python3` as a command word: at the start, or after `&&`, `||`, `;` or `|`.
-_PY_WORD = re.compile(r"(^|&&|\|\||;|\|)(\s*)python3?(?=\s|$)")
+# `python` or `python3` as a word of its own: not part of a longer name, a path, a file name or an assignment's name.
+_PY_WORD = re.compile(r"(?<![\w./=-])python3?(?![\w./-])")
 
 
 def test_python() -> str | None:
@@ -229,10 +229,13 @@ def test_python() -> str | None:
     raw = os.environ.get(TEST_PYTHON_ENV, "").strip()
     if not raw:
         return None
-    p = Path(os.path.expanduser(raw))
-    if not p.is_file():
+    p = os.path.abspath(os.path.expanduser(raw))  # absolute (commands run in temporary worktrees), links kept (a venv)
+    if not os.path.isfile(p):
         raise ToolError(f"{TEST_PYTHON_ENV} is {raw}, which isn't a file; set it to the Python the tests run with")
-    return str(p)
+    if shlex.quote(p) != p:
+        raise ToolError(f"{TEST_PYTHON_ENV} is {raw}: the shell would need it quoted, which can't be done safely "
+                        "inside a quoted command; use a path without spaces or shell characters (a symlink to it)")
+    return p
 
 
 def with_test_python(command: str) -> str:
@@ -240,7 +243,7 @@ def with_test_python(command: str) -> str:
     py = test_python()
     if not py:
         return command
-    return _PY_WORD.sub(lambda m: m.group(1) + m.group(2) + shlex.quote(py), command)
+    return _PY_WORD.sub(lambda m: py, command)
 
 
 def test_env() -> dict[str, str] | None:
@@ -365,8 +368,8 @@ def _check_review_out(out: str, repo: Path) -> Path:
 def _write_risk_sections(path: Path, risks: list[dict], guards: list[dict]) -> int | None:
     """Put the risk lines into the review file, before its diff, where the reviewer reads them. Returns the file's new
     line count, or None when the file has no diff heading (left as it is)."""
-    text = path.read_text(encoding="utf-8")
-    at = text.find("\n## Diff")
+    raw = path.read_bytes()  # the diff may hold any bytes: never decode and re-encode it
+    at = raw.find(b"\n## Diff")
     if at < 0:
         return None
     risk_lines = [f"- {r['risk']}: {', '.join(r['paths'])}" for r in risks] or ["none"]
@@ -376,9 +379,9 @@ def _write_risk_sections(path: Path, risks: list[dict], guards: list[dict]) -> i
         "\n".join(risk_lines) + "\n" + \
         ("\n## Deleted guards\n\nA deleted guard that a fix added is a finding unless the report says why it can go."
          "\n\n" if guards else "\n## Deleted guards\n\n") + "\n".join(guard_lines) + "\n"
-    text = text[:at + 1] + block.lstrip("\n") + "\n" + text[at + 1:]
-    path.write_text(text, encoding="utf-8", newline="\n")
-    return len(text.splitlines())
+    raw = raw[:at + 1] + (block.lstrip("\n") + "\n").encode("utf-8") + raw[at + 1:]
+    path.write_bytes(raw)
+    return raw.count(b"\n")
 
 
 def review_package(base: str, head: str, out: str | None = None, repo: str | None = None) -> dict[str, Any]:

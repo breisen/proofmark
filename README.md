@@ -419,7 +419,7 @@ it after changing one.
 | `PROOFMARK_TRANSCRIPTS` | Globs of the Claude Code project folders metrics reads, separated by `:` (`;` on Windows). | Claude Code's folders for the repository and its worktrees |
 | `PROOFMARK_SUGGESTIONS_DB` | The suggestion box's SQLite database. | `~/.claude/proofmark-suggestions.db` |
 | `PROOFMARK_PYTHON` | The Python 3.11+ that `check-weakened` uses to read `.proofmark.toml`. | `python3`, else `python` |
-| `PROOFMARK_TEST_PYTHON` | The Python this machine's tests run with (one that has their packages, such as Playwright). `select_tests`' commands and the commands `revert_proof`, `test_first`, `verify` and `check_coverage` run use it for `python`/`python3`, with its folder first on `PATH`. A path that isn't a file is refused. | unset: the `python3` on `PATH` |
+| `PROOFMARK_TEST_PYTHON` | The Python this machine's tests run with (one that has their packages, such as Playwright). `select_tests`' commands and the commands `revert_proof`, `test_first`, `verify` and `check_coverage` run use it for `python`/`python3`, with its folder first on `PATH`. A path that isn't a file, or that the shell would need quoted, is refused. | unset: the `python3` on `PATH` |
 | `PROOFMARK_LONG_CHECK_PARALLEL` | How many long-check parts this machine runs at once. Wins over `long_check.parallel` without a re-trust; a value that isn't a whole number of 1 or more is ignored. | `long_check.parallel` |
 | `PROOFMARK_SECOND_OPINION_MODEL` | The agy model id `models` tries first for the `second-opinion` role, picked even when `agy models` doesn't list it, while its group has quota. | the role's list |
 | `PROOFMARK_AGY_CLI` | The Antigravity CLI. | `agy` on PATH, else `~/.local/bin/agy` |

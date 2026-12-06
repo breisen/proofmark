@@ -852,7 +852,7 @@ class Config:
         if SCHEMA[key].startswith("list["):
             return [x.strip() for x in raw.split(os.pathsep) if x.strip()]
         if SCHEMA[key] == "int>=1":
-            return int(raw) if raw.isdigit() and int(raw) >= 1 else None
+            return int(raw) if raw.isascii() and raw.isdigit() and int(raw) >= 1 else None
         return raw
 
     def as_dict(self) -> dict:

@@ -143,38 +143,45 @@ $cont
 "
 fi
 
-# A broad handler whose body ends in a bare `raise` (Python) hides nothing: it cleans up and passes the error on.
-# Each hit comes as "path<TAB>line at head<TAB>text"; the ones that re-raise are dropped.
+# A broad handler whose body ends in a bare `raise` (Python), with no return, continue, break, pass or yield anywhere
+# in it, hides nothing: it cleans up and passes the error on. Each hit comes as "path<TAB>line at head<TAB>text"; the
+# ones that re-raise are dropped. Lines are split on \n only, as git counts them.
 reraise_prog='
 import re, subprocess, sys
 head, files = sys.argv[1], {}
+swallow = re.compile(r"(return|continue|break|pass|yield)\b")
 def reraises(lines, i):
     line = lines[i]
-    m = re.match(r"(\s*)except\b[^:]*:(.*)$", line)
+    m = re.match(r"([ \t]*)except\b[^:]*:(.*)$", line)
     if not m:
         return False
     ind, rest = len(m.group(1)), m.group(2).split("#")[0].strip()
     if rest:  # except X: tidy(); raise
-        return [x.strip() for x in rest.split(";") if x.strip()][-1:] == ["raise"]
+        stmts = [x.strip() for x in rest.split(";") if x.strip()]
+        return stmts[-1:] == ["raise"] and not any(swallow.match(x) for x in stmts)
     level = last = None
     for ln in lines[i + 1:]:
         s = ln.split("#")[0].strip()
         if not s:
             continue
-        li = len(ln) - len(ln.lstrip())
+        li = len(ln) - len(ln.lstrip(" \t"))
         if li <= ind:
             break
+        if any(swallow.match(x.strip()) for x in s.split(";")) or re.search(r"[:=(]\s*yield\b", s):
+            return False
         level = li if level is None else level
         last = (li, s)
     return last == (level, "raise")
-for row in filter(None, sys.stdin.read().splitlines()):
+out = []
+for row in filter(None, sys.stdin.buffer.read().decode("utf-8", "replace").split("\n")):
     path, n, text = row.split("\t", 2)
     if path not in files:
         r = subprocess.run(["git", "show", head + ":" + path], capture_output=True)
-        files[path] = r.stdout.decode("utf-8", "replace").splitlines() if r.returncode == 0 else []
+        files[path] = r.stdout.decode("utf-8", "replace").split("\n") if r.returncode == 0 else []
     i = int(n) - 1
     if not (0 <= i < len(files[path]) and reraises(files[path], i)):
-        print(path + ": " + text)
+        out.append(path + ": " + text.rstrip("\r"))
+sys.stdout.buffer.write("".join(x + "\n" for x in out).encode("utf-8"))
 '
 added_at() {
   re=$1

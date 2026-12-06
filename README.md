@@ -125,9 +125,10 @@ Open Claude Code in the project and work as Superpowers has you work:
 
 > Fix #42.
 
-Superpowers drives the work. At its "verification before completion" and "finishing a development branch" steps,
-the `proofmark:gates` skill has the agent run proofmark's tools, usually one call to `verify`, and report each
-result:
+Superpowers drives the work. At the start, the `proofmark:gates` skill has the agent call `ci_status` and tell you
+about any scheduled CI run failing on the default branch. At Superpowers' "verification before completion" and
+"finishing a development branch" steps, it has the agent run proofmark's tools, usually one call to `verify`, and
+report each result:
 
 ```text
 PASS: tests pass; proof pass; weakened pass
@@ -251,7 +252,8 @@ trusted. Until then `delegate_start` refuses and says why.
 `delegate_start` gives a brief to the Antigravity CLI (`agy -p`) and returns a
 job id straight away. It makes a branch and a worktree for the job in `<checkout>-delegate/` beside the checkout,
 puts the skills and an MCP config there, and runs agy in that worktree for up to `delegate.timeout_minutes` (60 by
-default). A job makes a change (`kind="change"`) or reviews one (`kind="review"`, which must change nothing).
+default). A job makes a change (`kind="change"`) or reviews one (`kind="review"`, which must change nothing; a review brief
+without a TASK or OUTPUT line gets the standard one).
 `read_paths` adds files agy may read, such as the review package; they must be inside the repository, its worktrees,
 the jobs folder or the system temp folder.
 

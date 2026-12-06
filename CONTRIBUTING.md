@@ -75,7 +75,7 @@ Run them with the `.venv` Python from the repository root:
 Tests point `PROOFMARK_TRUST_FILE` at a temporary store and never touch yours. The trust store keys on content, so two
 tests that write the same `.proofmark.toml` text share trust: give a file meant to be untrusted its own content.
 
-The suite runs on Windows today. Linux and macOS are untested until CI runs there; reports of failures on them are
+The suite runs on Linux and on Windows 11. macOS is untested until CI runs there; reports of failures on it are
 welcome.
 
 ## Before a pull request

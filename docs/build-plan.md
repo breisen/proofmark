@@ -76,7 +76,9 @@ regex wrapper with a backtrack limit; processes (timeouts, no console window, de
 identity); the state folder, job slots and ports (design.md §4, Running beside other sessions); logs and caught
 panics; the ledger (WAL, busy timeout, schema version, the cache key with the environment fingerprint, cached passes
 with a time limit, `--force`); the result shape (`verdict`, `failures`, `handle`) and `proofmark_read`; the parameter
-structs that generate both MCP and CLI; `doctor`, `status`, `init`; `PROOFMARK_OFF`.
+structs that generate both MCP and CLI; `doctor`, `status`, `init`; `PROOFMARK_OFF`. Beside the code, a
+measurement from the transcripts: the share of reviewer and fixer tokens spent reading and searching code, which
+decides whether the context pack is built (design.md §3).
 **Tests first:** refs starting with `-` refused; config read by content, two writes in one tick (#23); every setting
 read only from the default branch's copy, a branch edit to a command or a check pattern ignored and shown by `config
 diff`, a stale or unreachable remote reported with its age, a repository without a remote; a cached pass not reused
@@ -115,7 +117,8 @@ second opinion runs and is cancelled on both systems while the Python build's lo
 
 ### 4. Review planning and composites (1,700)
 
-verify_plan (batches of eight by file, artifacts, the audit, back to full past 10%); review_plan (tier from risks,
+verify_plan (batches of eight by file, artifacts, the audit, back to full past 10%); `review.precheck` run first by
+verify_change, failures inline; review_plan (tier from risks,
 slices per reviewer, lanes); verify_change; land_check; round_close (verify_plan, metrics_round, metrics_next).
 **Done when:** one Sanguity change goes through verify_change and land_check with one call each, and a recorded
 round goes through round_close.
@@ -132,7 +135,7 @@ read what Rust writes; a long-check listing typed other ways isn't a full run.
 ### 6. Models and briefs (1,000)
 
 Roles with fallback lists and `min_quota_left`, agy quota as the source, ask-first models never picked (#14), the
-second-opinion role; `proofmark brief` with the stable prefix first.
+second-opinion role, verifier batches and search preferring agy while its quota has room; `proofmark brief` with the stable prefix first.
 **Done when:** for each role whose entry 1.0 doesn't change, models gives Python's pick when quota is plentiful;
 changed and new roles (pr-verifier as the normal verifier, second-opinion per gating round, ui-design, mcp-test) give
 the table's pick; a low choice is skipped with its reason and reset time.
@@ -140,7 +143,9 @@ the table's pick; a low choice is skipped with its reason and reset time.
 ### 7. Server, CLI and skills (900 code; the skills are markdown)
 
 Every tool on stdio MCP and as `proofmark tool <name>`; the skills and role agents rewritten for the new tools: batched
-verifiers, landing per area, second opinion per gating round, mockups, short fixed reports, chaining in one script, and
+verifiers, landing per area, second opinion per gating round, mockups, short fixed reports, chaining in one script, the
+lead's handoff at about 120k and a fresh lead per phase, the round-1 reviewer continued for re-reviews, no
+check-runner (the lead uses the job runner), and
 the checklist from design.md §10 (#3/6, #8, #13, #15, #16, #18, #20), with the tests: skill core budget, checklist
 present, role-agent start-up under about 15k tokens, report templates under budget, no agent with `model: inherit`.
 The agents (design.md §4, Agents): the role agents and app-user-tester updated; the new ui-design-reviewer and its

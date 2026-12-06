@@ -1148,6 +1148,29 @@ class InterleavedProofs(unittest.TestCase):
                                   "fix_commits": [self.fix_a]}], repo=str(self.tmp))
         self.assertEqual(r["parallel"], t.MAX_PROOFS)
 
+    def test_a_refusal_names_the_head_to_prove_at(self):
+        # Third black-box round (m1): "name the later commit too" led into the separate-fixes refusal when a tests-only
+        # commit lay between, and "prove at an earlier head" named no head.
+        (self.tmp / "src" / "a.py").write_text("def f():\n    return 1  # refix\n", encoding="utf-8",
+                                                newline="\n")
+        self.run_git("commit", "-qam", "refix a same line")
+        with self.assertRaises(t.ToolError) as cm:
+            t.revert_proof(self.base, "HEAD", self.cmd("a"), repo=str(self.tmp), fix_commits=[self.fix_a])
+        msg = str(cm.exception)
+        self.assertIn(f"head {self.head[:12]}", msg)  # the commit before the first later change to its files
+        self.assertNotIn("in fix_commits too", msg)  # test b's tests-only commit lies between: naming it can't work
+        self.assertTrue(t.revert_proof(self.base, self.head, self.cmd("a"), repo=str(self.tmp),
+                                       fix_commits=[self.fix_a])["proved"])
+
+    def test_every_range_tool_refuses_a_reversed_range_alike(self):
+        # m3, m4: check_weakened, self_check and review_package refuse it with the others' sentence.
+        want = f"{self.base} isn't built on {self.head} (wrong branch, a reversed range, or rebase it first)"
+        for tool in (t.check_weakened, t.self_check, t.review_package):
+            with self.subTest(tool=tool.__name__):
+                with self.assertRaises(t.ToolError) as cm:
+                    tool(self.head, self.base, repo=str(self.tmp))
+                self.assertEqual(str(cm.exception), want)
+
     def test_several_proofs_run_in_parallel(self):
         proofs = [{"base": self.base, "head": self.head, "test_command": self.cmd("a"), "fix_commits": [self.fix_a]},
                   {"base": self.base, "head": self.head, "test_command": self.cmd("b"), "fix_commits": [self.fix_b]},

@@ -18,7 +18,7 @@ and a Linux container on a TrueNAS, often through Remote Control from a phone. A
 agent for second opinions and delegated work.
 
 **Not in scope for 1.0:** other people's projects, other agent clients (Codex, Gemini CLI, Cursor, Copilot), a shared
-HTTP server, public releases, signed binaries, a gateway. Each can come back later; none shapes the core.
+HTTP server, public releases, signed binaries. Each can come back later; none shapes the core.
 
 What this removes compared with the Python build: `bootstrap.py` and multi-client `connect`, the HTTP transport (and
 with it bearer tokens and DNS-rebinding checks), the `/mcp/dev` endpoint, the portable skill copies, cargo-dist
@@ -65,21 +65,22 @@ tools carry the use, and none of the 0.4.0 efficiency switches has data behind i
 | models | **Keep**, smaller | Used; gains quota-aware fallback (below). |
 | delegate (agy): start, status, cancel | **Keep** | Second opinions find real bugs (#20). The hardest OS code; see §5. |
 | metrics_round and `metrics report` | **Keep** | The only way to tell whether the workflow pays. The report's headline is weighted cost per change (cache reads at 0.1, cache writes and output at their prices), so every saving in §3's token table is measured, not assumed. |
-| metrics_escaped, metrics_next, weighted experiment comparison | **Cut** (later if wanted) | Unused; escapes come back recorded from red CI. |
+| metrics_escaped, metrics_next | **Keep** (owner, 2026-12-06) | metrics_next says what the round limits say to do next; escapes are logged by hand and also recorded from red CI. |
+| Weighted experiment comparison | **Cut** | There are no switches to compare (below). |
 | Model drift | **Keep**, one line of the report | Fixes ran on Opus 387 times in 389 against a Sonnet-first table. The report lists each agent that ran on another model or effort than its role's, from the subagents' metadata. |
 | github_issues | **Keep** as CLI, one GraphQL query | Used at landing; doesn't need to be an MCP tool. |
 | project_config | **CLI only** (`proofmark config`) | Never called as a tool. |
 | status_digest | **Cut**, replaced by the run ledger (§4) | Unused. |
-| verify_plan, review tiers, lane review, cheap_fix, `[experiments]` | **Cut** | No data after a day; the workflow skill keeps the review-round rules in prose. Revisit with metrics. |
+| verify_plan, review tiers, lane review, cheap_fix, role agents | **Keep, always on** (owner, 2026-12-06) | The five 0.4.0 experiments become standard behaviour with no `[experiments]` table and no switch. Without a switch there is no with-and-without comparison: the report compares weighted cost per change and escapes per change before and after 1.0 instead, and a regression there is how one would come back out. verify_plan: verifier batches of at most eight by file, acceptance on an artifact, a 1-in-5 audit of the backlog, back to full verification when the audited rejection rate passes 10%. Review tiers: none, light, standard or deep from the diff's risks, only ever raised. Lane review: one size-capped review and one fix per lane in a batch. cheap_fix: a fixer only for gating findings, starting from the verifier's locations, and the pr-verifier role on a cheaper model. |
 | The five role agents | **Keep** | The biggest token lever (§3, token use). Markdown, with a short tool list each. |
 | brief | **Keep as CLI** (`proofmark brief`) | Renders a role's brief with the stable part first and the task last, so parallel agents share a cached prefix. Not an MCP tool. |
 | verify_report | **Replaced** by reports filled from the ledger | Unused; the ledger makes it unnecessary. |
-| check_coverage, `[coverage]` | **Cut** | Sanguity doesn't set it. |
+| check_coverage, `[coverage]` | **Keep** (owner, 2026-12-06) | The ratchet, as today: fails when coverage falls more than the tolerance below the baseline, raises the baseline only. Off until a project sets coverage.command. |
 | trust store and `trust` | **Replaced** (§6) | #24; one user's own repositories. |
 | HTTP server, tokens, host checks, `/mcp/dev`, `bootstrap.py`, `connect` for 6 clients | **Cut** | stdio from the Claude Code plugin is the only client. |
 | Suggestion box and post-mortem | **Keep** (`proofmark suggest`) | Used (about 40 calls); the owner reviews it. |
 | Workflow skill, app-test, mcp-test, design-review, post-mortem skills | **Keep**, rewritten for the new tools | Markdown; costs no code. |
-| Config keys Sanguity doesn't set (coverage, experiments, models.file, git, changelog, a11y_check) | **Cut** unless the owner wants one | Smaller schema, fewer branches to test. |
+| Config keys Sanguity doesn't set (models.file, git, changelog, a11y_check) | **Cut** unless the owner wants one | Smaller schema, fewer branches to test. `[coverage]` stays; `[experiments]` goes (always on). |
 
 ### The features planned for the rewrite
 
@@ -92,7 +93,7 @@ From rust-port.md, "Efficiency in the architecture", "Context cost" and phase 6:
 | **`proofmark test`** | **Keep** | Select, run in parallel, exit code, failures, log path, one rerun to flag a flaky test; files in `tests.serial` never run beside others (#2). Absorbs `tests.mentions` (#19): tests that name a changed file are selected. |
 | **verify_change** (composite) | **Keep: the main tool** | review_package, check_weakened, selection and tests, revert_proof per fix commit, test_first per feature commit; one verdict, failures inline, ledger ids. |
 | **land_check** (composite) | **Keep** | verify_change at the combined head, changelog, clean tree, CI through ci_wait. |
-| **round_close** (composite) | **Later** | Depends on verify_plan, which is cut. |
+| **round_close** (composite) | **Keep** | verify_plan, then metrics_round with the plan's counts, then metrics_next: the verifier batches and what to do next in one call. |
 | **ci_wait and CI-log triage** | **Keep** | One call instead of polling; first error block per failed job, red on main or not, flaky history. |
 | **Compact results with handles** | **Keep** | Every tool: a one-line verdict and failures inline; the rest behind a handle (`proofmark_read`). Fixes #21: a review package is sliced, never one 1,100-line file. |
 | **Structural CI-YAML diff** in check_weakened | **Keep** | #12 and two more suggestions came from the line-based check. |
@@ -104,8 +105,8 @@ From rust-port.md, "Efficiency in the architecture", "Context cost" and phase 6:
 | **Lazy mode** (four meta-tools) | **Cut** | Claude Code already defers tool definitions; only other clients needed it. |
 | **Scripting client** (typed Python module) | **Later** | Composites and the CLI's JSON cover the known chains first; add it if transcripts show agents struggling to script the CLI. |
 | **Context pack** | **Later** | Unmeasured; regex first, tree-sitter later. |
-| **review_plan** | **Later** | With verify_plan, once rounds have data. |
-| **Gateway adapter** (OmniRoute, OpenAI-compatible) | **Owner**; recommended cut | Only useful if the owner runs a gateway. |
+| **review_plan** | **Keep** | The review tier from the diff's risks, which reviewers get which slices, and (after the round) which findings go to verifiers. The tool form of review tiers and lane review. |
+| **Gateway adapter** (OmniRoute, OpenAI-compatible) | **Keep**, last phase before cutover (owner, 2026-12-06) | For extra usage from models a gateway serves, within each provider's terms: gateway models as fallback choices in models when a role's subscription model is low on quota, a delegation backend (an agent CLI configured for the gateway) for second opinions and search jobs, and the gateway's quota, cost and health in models, metrics and status. As in rust-port.md: machine settings only (`PROOFMARK_GATEWAY*`, never `.proofmark.toml`), a read-only key, no prompts routed through it by proofmark, no pooled accounts or limit rotation. Off until the owner sets it up. |
 | **file_findings, release_bar, land_draft, `proofmark edit`, mined post-mortems** | **Later** | As in rust-port.md. |
 | **Agent-watching label on PRs** (#10) | **Keep**, small | land_check and ci_wait set and clear it. |
 
@@ -119,7 +120,7 @@ per finding (416, rejecting 2%, 20% of non-lead cost); output is 16–18%. The t
 | Feature | 1.0 | Notes |
 |---|---|---|
 | **Lean agent start-up** | **Keep** | Role agents (implementer, fixer, reviewer, verifier, check-runner) each with a short tool list and only the rules their role needs, so they don't load the workflow skill. A budget test starts an idle agent of each role and fails above about 15k tokens, with a breakdown by part (system prompt, tool definitions per MCP server, instruction files, memory, skill list) so the cause is visible. Sanguity's side, done at migration: trim what its instruction files make every subagent read, and keep MCP servers its subagents never use (Playwright, document connectors) out of their tool lists. |
-| **Batched verifiers** | **Keep**: a skill rule | One verifier per batch of at most eight findings, grouped by file, instead of one per finding; a gating, low-confidence security finding still gets its own. No audit machinery (verify_plan stays cut). |
+| **Batched verifiers** | **Keep** | verify_plan (always on) sends findings in batches of at most eight by file instead of one verifier each; a gating, low-confidence security finding still gets its own. |
 | **Model and effort enforced** | **Keep** | Every agent's model and effort come from the models tool into the agent's options; the report's drift line (§3) catches any that didn't. |
 | **Cache-friendly briefs** | **Keep** | `proofmark brief` puts the stable text first (role, rules, project context) and the task last, byte-identical across a stage's agents; the skill starts the first agent of a parallel stage a few seconds ahead so the rest read its cache. |
 | **Short fixed reports** | **Keep** | Agents' reports and review findings follow a fixed short format (verdict, failures with file:line, ledger ids); proofs and test runs are cited by ledger id, not restated, and the lead checks claims against the ledger instead of rerunning them. A test keeps each format's template under a budget. |
@@ -136,7 +137,7 @@ The kept ones reuse the ledger, job runner and models table, or are skill change
 | **CI's jobs run locally first** | **Keep** | `proofmark ci local` reads the project's CI workflow (the same YAML parser as the CI diff), and runs the jobs and steps that can run here through the job runner, skipping steps that need secrets or services and saying which. land_check runs it before the push; ci_wait still judges the real CI. #11 and #19 each cost a CI round a local run would have caught. |
 | Mutation testing on changed lines | Later | Stronger than revert proof per line; needs a mutator per language (cargo-mutants, mutmut). |
 | **A different model family on every gating round** | **Keep** | #20: Gemini found a gating bug three Opus rounds missed. A `second-opinion` role in the models table and a skill rule: every round with a gating finding, and round 1 of a risky change, also goes to the other family through delegation. Quota-aware fallback decides; when its quota is out, it runs on the final package before merge rather than being skipped. Never blocks a round from starting. |
-| Experiments that run themselves | Later | Alternate a switch across changes and compare in the report; once cut features come back. |
+| Experiments that run themselves | Cut | There are no switches (§3: the experiments are always on). |
 | **Land each area as it converges** | **Keep** | #16 (costly, twice): a batch's small fixes waited three rounds on one growing UI change. A skill change: a change to shared behaviour (navigation, history, a guard many pages use) is a feature of its own, never in a batch, and a batch lands one PR per area as each converges, each through land_check. |
 | **Flaky-test quarantine** | **Keep**, small | #2: `proofmark test` already reruns a failure once; a test that fails then passes is recorded in the ledger, and one flagged twice is listed as flaky, rerun automatically, and shown to the owner, never skipped silently. A test the change touched is never treated as flaky. |
 | Diff coverage | Later | Share of changed lines that a test runs, instead of a total ratchet. |
@@ -166,7 +167,7 @@ skill's core keeps its budget test.
 
 ## 5. Platforms and distribution
 
-- **Targets:** Linux x86_64 (the container), Windows x86_64 (the laptop). **Owner:** is macOS needed?
+- **Targets:** Linux x86_64 (the container) and Windows x86_64 (the laptop); no macOS (owner, 2026-12-06).
 - **Distribution:** the Claude Code plugin in this repository, with an `exe/` folder holding the binaries and a tiny
   launcher, published by a GitHub Actions release job on a tag. The MCP server is declared in plugin.json, never in a
   `.mcp.json` at the repository root, which Claude Code would also load as this repository's own config (#26). No separate plugin repository and no installers
@@ -183,11 +184,10 @@ The threat is narrow with one user: a command proofmark runs that the owner didn
 guards against a cloned repository's `.proofmark.toml`; for the owner's own repositories the risk is an agent editing
 the file's commands on a branch.
 
-**Recommended:** proofmark reads the commands a `.proofmark.toml` sets from the **default branch's committed copy**
+**Decided (owner, 2026-12-06):** proofmark reads the commands a `.proofmark.toml` sets from the **default branch's committed copy**
 (`origin/main:.proofmark.toml`), never the working tree. An agent's edit on a branch takes effect only after the owner
 merges it; no trust store, no terminal step, nothing to approve from a phone (#24 disappears). A repository whose
 default branch has no file uses the defaults. `proofmark config diff` shows the branch's pending changes.
-**Owner:** accept this, or keep a trust store?
 
 Everything else in rust-port.md's security notes still holds: refs starting with `-` are refused, paths stay inside the
 repository and the temp folder, text from issues, PRs and logs is data, and the skill's rules are guidance, not
@@ -231,7 +231,8 @@ enforcement.
 8. **Skills and role agents rewritten** for the new tools, with the start-up budget test, batched verifiers and the
    fixed report formats, and with the second opinion per gating round, landing per area and the mockup
    step; Sanguity's config migrated (and its part map written); one real change end to end.
-9. **Cutover**: release job, plugin switches to the binary, Python removed.
+9. **Gateway**: the OmniRoute adapter first (quota, cost, health, fallback models), then the delegation backend.
+10. **Cutover**: release job, plugin switches to the binary, Python removed.
 
 Steps 4, 5 and 7 can run in parallel lanes once the core exists.
 
@@ -274,11 +275,17 @@ fails while any of them is missing.
 **At the end of each phase**, the box is read again: a new entry in an area the phase touched is handled in that
 phase or listed here with its reason.
 
-## 11. Open questions for the owner
+## 11. Decisions and open questions
 
-1. **Security (§6):** read commands from the default branch's committed `.proofmark.toml` instead of a trust store?
-2. **Platforms (§5):** Linux and Windows only, or macOS too?
-3. **Gateway:** do you run one (OmniRoute, LiteLLM, OpenRouter)? If not, it's cut.
-4. **Cut list:** anything in §3's cuts you use and want kept (coverage, experiments, metrics_next, the HTTP server for
-   another client)?
-5. **Toolchain:** OK to install Rust (rustup, minimal profile) on the container?
+Decided by the owner on 2026-12-06:
+
+- **Security:** commands come from the default branch's committed `.proofmark.toml`; no trust store (§6).
+- **Platforms:** Linux and Windows; no macOS (§5).
+- **Experiments:** all five always on, with no switch (§3).
+- **Kept from the cut list:** the coverage ratchet, metrics_next and metrics_escaped. The HTTP server stays cut.
+- **Gateway:** kept for extra usage from gateway-served models, as the last phase before cutover (§3).
+
+Open:
+
+1. **Toolchain:** OK to install Rust (rustup, minimal profile) on the container?
+2. **Size:** with the additions, check 1.0's scope against §1's target with a per-phase build plan before coding.

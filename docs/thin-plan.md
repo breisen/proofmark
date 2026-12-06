@@ -1,6 +1,6 @@
 # Thin proofmark: plan
 
-Status: in progress on branch `thin` (2026-12-06). Merged into `main` only after the Superpowers trial week ends
+Status: slices 1-5 done on branch `thin` (2026-12-06), waiting for the trial's end. Merged into `main` only after the Superpowers trial week ends
 (2026-12-13), so Sanguity's trial runs on 0.6.0 unchanged.
 
 proofmark becomes a thin layer on top of Superpowers (`superpowers@anthropic-plugin-directory`): the deterministic
@@ -53,3 +53,24 @@ still needs its `.agents` setup), and which config keys go with the cut parts.
 5. Docs (README, AGENTS.md, CONTRIBUTING, SECURITY, CHANGELOG), sizes compared, version 0.7.0.
 
 Each slice ends with the full suite green, check-weakened clean, and the README's claims rechecked.
+
+## Status (2026-12-06)
+
+Slices 1 to 5 are done on `thin`; the full suite passes (361 tests, test_delegate.py included) and `claude plugin
+validate` passes. Proofs: test_first for `verify` (6f92209 red, 7de5738 green); revert_proof for the settings-file
+flag (bc3cefd..e546ea5).
+
+check-weakened from origin/main reports three hits, each with its reason: `tests/test_roles.py` and
+`tests/test_planning.py` deleted (they tested the role agents, `brief`, `verify_plan` and `status_digest`, all
+removed), and more assertions removed than added (-438 +73), from those two files, the old workflow skill's tests in
+test_skill.py and the round, next-step and experiment tests whose tools were removed.
+
+Sizes, origin/main to `thin`: skill and agent text that loads into agents' context 1,610 to 280 lines; code 9,131 to
+8,199; tests 7,704 to 6,359.
+
+**Left for after the trial**, decided with its numbers:
+- The HTTP server, the dev endpoint's transport, and `bootstrap.py`'s setup for six clients (about 1,500 lines);
+  agy delegation still needs its `.agents` setup.
+- The metrics script's `round` and `next` subcommands and its experiment-switch reading, now used only for records
+  from before 0.7.0; their direct tests went with the tools.
+- Whether `self_check` earns its place beside Superpowers' reviews.

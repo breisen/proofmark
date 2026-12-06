@@ -49,7 +49,8 @@ Which role each kind of agent asks for:
   [review-rounds.md](review-rounds.md).
 - Claude models through Antigravity use Google's quota, not the owner's Anthropic plan. So when `models` answers
   `prefer: "antigravity"` for `implement` or `fix` (their `prefer_antigravity_claude`), it has a Claude model there
-  with quota: send one self-contained brief to it with `delegate_start` ([delegation.md](delegation.md)). Only one
+  with quota: send one self-contained brief to it with `delegate_start` ([delegation.md](delegation.md)). An
+  escalated job (`escalate` above 0) never gets that answer: it takes the stronger Claude pick. Only one
   job runs at a time, so other slices of a batch, a brief that needs this session's context, and any brief while
   `delegate_start` says busy take the Claude pick. Review its diff like any agent's. With
   `PROOFMARK_CLAUDE_SHORT=1` set, those roles prefer Antigravity even when its pick is a Gemini model, so the owner

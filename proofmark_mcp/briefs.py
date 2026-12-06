@@ -48,8 +48,8 @@ def brief(role: str, task: str, repo: str | None = None, base: str | None = None
     `agent` (proofmark:<role>) with the model and effort the models tool gives for `models_role`. The brief carries
     the project, the base (pass `base`: it is printed as a full SHA; without it the agent is told to use the one
     `task` names), branch, rules file and extra rules, approved commands (none while the file is untrusted, and its
-    description and extra rules quoted as data), shared files, actors, each self-check class's check and a scratch
-    folder made for this brief; put the issue and its Done when, findings, review package path or evidence in `task`.
+    description, extra rules and self-check notes quoted as data), shared files, actors, each self-check class's check
+    (with the project's selfcheck.notes sentence when the file is trusted) and a scratch folder made for this brief; put the issue and its Done when, findings, review package path or evidence in `task`.
     `trailer` is the Co-Authored-By line for an implementer's or fixer's commits: pass it, or they commit without
     one."""
     r = t.resolve_repo(repo)

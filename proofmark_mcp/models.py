@@ -10,7 +10,8 @@ A role's choice can shift with the job: `size="small"` takes its `small` list, `
 `escalate=n` the n-th step of its `escalate` ladder. A model the project lists in `models.ask_first` is never picked,
 only offered: the owner approves it each time. A role's own `ask_first` model the project doesn't list there becomes
 the top step of its ladder instead. Roles marked `prefer_antigravity_claude` prefer Antigravity whenever its pick is
-a Claude model with quota, since that runs on Google's quota. With $PROOFMARK_CLAUDE_SHORT set, roles marked `short`
+a Claude model with quota, since that runs on Google's quota, unless the job is escalated. With
+$PROOFMARK_CLAUDE_SHORT set, roles marked `short`
 prefer Antigravity whatever model it picks.
 
 The settings come from the project's .proofmark.toml (the call's `repo`, else $PROOFMARK_REPO; defaults without either).
@@ -294,7 +295,8 @@ def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, esca
                          "Claude agent")
         else:
             notes.append("PROOFMARK_CLAUDE_SHORT is set, but no Antigravity model is free: use the Claude pick")
-    elif entry.get("prefer_antigravity_claude") and a_pick and group_of(a_pick["model"]) == CLAUDE_GROUP:
+    elif (entry.get("prefer_antigravity_claude") and a_pick and group_of(a_pick["model"]) == CLAUDE_GROUP
+          and not escalate):  # an escalated job takes the stronger Claude pick, not the model that failed
         res["prefer"] = "antigravity"
         notes.append("a Claude model through Antigravity has quota: delegate one self-contained brief to it "
                      "(delegate_start), on Google's quota rather than the owner's Anthropic plan. Only one job at a "

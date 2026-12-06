@@ -19,8 +19,8 @@ Brings proofmark level with sanguity-workflow 0.11.2, so Sanguity can move to pr
 - **`prefer_antigravity_claude`**, a role key in `models.json`, from sanguity-workflow 0.11.2. The bundled table sets
   it on `implement` and `fix`: `models` answers `prefer: "antigravity"` for them whenever their Antigravity pick is a
   Claude model with quota, since that runs on Google's quota rather than the Anthropic plan. One brief at a time goes
-  there. A Gemini pick is still preferred only with `PROOFMARK_CLAUDE_SHORT` set, and Antigravity is asked only when
-  the project sets `delegate.enabled`.
+  there. An escalated job never gets it: it takes the stronger Claude pick. A Gemini pick is still preferred only
+  with `PROOFMARK_CLAUDE_SHORT` set, and Antigravity is asked only when the project sets `delegate.enabled`.
 
 ### Fixed
 

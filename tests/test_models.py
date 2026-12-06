@@ -259,6 +259,12 @@ class Picking(unittest.TestCase):
         self.assertNotIn("prefer", m.pick(self.entry("implement"), ["opus"], {"available": False, "reason": "x"}))
         for role in ("pr-review", "closing-check", "second-opinion", "design-judge", "pr-verifier"):
             self.assertNotIn("prefer", m.pick(self.entry(role), ["opus"], self.AG), role)
+        # An escalated job takes the stronger Claude pick, never the Antigravity model it started on.
+        for role in ("implement", "fix"):
+            for esc in (1, 2):
+                p = m.pick(self.entry(role), ["opus", "sonnet", "haiku"], self.AG, escalate=esc)
+                self.assertNotIn("prefer", p, (role, esc))
+                self.assertFalse(any("Google's quota" in n for n in p.get("notes", [])), (role, esc))
         marked = sorted(r["role"] for r in m.load_roles()["roles"] if r.get("prefer_antigravity_claude"))
         self.assertEqual(marked, ["fix", "implement"])
 

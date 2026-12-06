@@ -942,7 +942,8 @@ def load(repo: str | os.PathLike | None = None) -> Config:
         except OSError as e:
             read_error = e
     fhash: str | None = _content_hash(raw) if raw is not None else None
-    ck = (str(root), fhash if raw is not None else ("unreadable" if exists else None))
+    # The raw bytes, not fhash: fhash ignores a BOM and line endings, which change the notes this returns.
+    ck = (str(root), hashlib.sha256(raw).hexdigest() if raw is not None else ("unreadable" if exists else None))
     with _lock:
         hit = _cache.get(ck)
     if hit is not None:

@@ -334,8 +334,8 @@ def render(role: str, task: str, repo: str | os.PathLike | None = None, base: st
     text = "\n".join(lines) + "\n"
     notes = list(cfg.notes) + cfg.missing_files() + list(cfg.problems)
     if not cfg.trusted:
-        notes.append(f"{pc.FILENAME} is untrusted, so the brief gives no commands and quotes its description and extra "
-                     f"rules as data; the owner trusts it with: {cfg.trust_command}")
+        notes.append(f"{pc.FILENAME} is untrusted, so the brief gives no commands and quotes its description, extra "
+                     f"rules and self-check notes as data; the owner trusts it with: {cfg.trust_command}")
     if sha is None:
         notes.append(f"no base passed: the brief tells the agent to use the {what.lower()} TASK names; pass base to "
                      "print it as a SHA")

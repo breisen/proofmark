@@ -436,6 +436,29 @@ class Cache(Base):
         os.utime(p, ns=(before, before))
         self.assertEqual(rc.load(self.repo).problems, [])
 
+    def test_a_bom_added_or_removed_is_seen(self):
+        # The values don't change, but the note about the byte-order mark must follow the file.
+        p = self.write('[git]\nopen_prs = "ask"\n')
+        before = os.stat(p).st_mtime_ns
+        bom = "a byte-order mark"
+        self.assertFalse(any(bom in n for n in rc.load(self.repo).notes))
+        p.write_bytes(b"\xef\xbb\xbf" + p.read_bytes())
+        os.utime(p, ns=(before, before))
+        self.assertTrue(any(bom in n for n in rc.load(self.repo).notes))
+        p.write_bytes(p.read_bytes()[3:])
+        os.utime(p, ns=(before, before))
+        self.assertFalse(any(bom in n for n in rc.load(self.repo).notes))
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX modes, not root")
+    def test_a_file_that_becomes_unreadable_gives_defaults(self):
+        p = self.write('[git]\nopen_prs = "auto"\n')
+        self.assertEqual(rc.load(self.repo).get("git.open_prs"), "auto")
+        os.chmod(p, 0)
+        self.addCleanup(os.chmod, p, 0o644)
+        cfg = rc.load(self.repo)
+        self.assertEqual(cfg.get("git.open_prs"), "ask")
+        self.assertTrue(any("cannot read" in x for x in cfg.problems), cfg.problems)
+
     def test_one_module_shared(self):
         self.assertIs(sys.modules["proofmark_config"], rc._mod)
         self.assertEqual(Path(rc._mod.__file__).resolve(), SCRIPT.resolve())
@@ -600,7 +623,7 @@ class Trust(Base):
         self.assertIn(str(self.repo), s["trust_command"])
 
     def test_trusting_records_the_hash_and_an_edit_untrusts(self):
-        self.write(self.COMMANDS)
+        trusted_mtime = os.stat(self.write(self.COMMANDS)).st_mtime_ns
         got = rc.trust(self.repo)
         h = rc.file_hash(self.repo)
         self.assertEqual(got["hash"], h)
@@ -612,9 +635,9 @@ class Trust(Base):
         self.assertTrue(cfg.trusted)
         self.assertEqual(cfg.untrusted_commands, {})
         self.assertNotIn("untrusted_commands", cfg.summary())
-        # An edit makes it untrusted again, even a small one.
+        # An edit makes it untrusted again, even a small one, and even with the trusted file's mtime.
         p = self.write(self.COMMANDS.replace("./serve", "./serve --evil"))
-        os.utime(p, ns=(os.stat(p).st_mtime_ns + 10**9,) * 2)
+        os.utime(p, ns=(trusted_mtime, trusted_mtime))
         self.assertFalse(rc.load(self.repo).trusted)
         self.assertFalse(rc.is_trusted(self.repo))
         self.assertEqual(rc.load(self.repo).untrusted_commands["app_test.start"], "./serve --evil")

@@ -24,6 +24,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -611,19 +613,48 @@ def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any
     return _noted(out, cfg)
 
 
-def revert_proof(base: str, head: str, test_command: str, repo: str | None = None, timeout: int = 600) -> dict[str, Any]:
+# Adding and removing worktrees writes the repository's own .git; proofs running side by side take turns at it.
+_WORKTREE_LOCK = threading.Lock()
+
+
+def _fix_commits(r: Path, cfg: rc.Config, b: str, h: str, fix_commits: list[str]) -> list[tuple[str, str, list[str]]]:
+    """Each fix commit, oldest first, as (sha, subject, its non-test files). Each must be a non-merge commit in b..h."""
+    in_range = git(r, "rev-list", "--reverse", f"{b}..{h}").split()
+    out = []
+    for ref in dict.fromkeys(fix_commits):
+        c = _commit(r, ref)
+        if c not in in_range:
+            raise ToolError(f"fix commit {ref} isn't in {b[:12]}..{h[:12]}")
+        if len(git(r, "rev-list", "--parents", "-n", "1", c).split()) > 2:
+            raise ToolError(f"fix commit {ref} is a merge; name the commits it brings in instead")
+        files = [p for p in git(r, "diff-tree", "--no-commit-id", "-r", "--name-only", "--no-renames", "-z", c)
+                 .split("\0") if p and not _is_test(cfg, p)]
+        if not files:
+            raise ToolError(f"fix commit {ref} changes no non-test file, so there is nothing of it to revert")
+        out.append((c, git(r, "log", "-1", "--format=%s", c), files))
+    return sorted(out, key=lambda x: in_range.index(x[0]))
+
+
+def revert_proof(base: str, head: str, test_command: str, repo: str | None = None, timeout: int = 600,
+                 fix_commits: list[str] | None = None) -> dict[str, Any]:
     """Prove a fix's test bites, without touching the working tree. In a temporary worktree at head, every non-test file
     the diff changed is put back to its base version (added files removed) and the test command must fail; then the
     worktree is restored to head and the command must pass. Returns the REVERT PROOF line for the report. Tests are the
-    files under tests.dirs or matching tests.files; the project's tests.run_one shows the usual command form."""
+    files under tests.dirs or matching tests.files; the project's tests.run_one shows the usual command form.
+    fix_commits: when a branch interleaves several tasks' tests and fixes, the commits of the one fix to prove (in
+    base..head). Only their non-test changes are reverted, on top of head, so every test stays as it is at head; pick a
+    head after any later correction to the test. Refused when a later commit changed the same lines (name it too, or
+    prove at an earlier head)."""
     r = resolve_repo(repo)
     b, h = _commit(r, base), _commit(r, head)
     if not test_command.strip():
         raise ToolError("test_command is empty")
     cfg = _cfg(r)
     changed = _changed(r, b, h, "ACMRD")
-    code = [p for p in changed if not _is_test(cfg, p)]
     tests = [p for p in changed if _is_test(cfg, p)]
+    fixes = _fix_commits(r, cfg, b, h, fix_commits) if fix_commits else []
+    code = list(dict.fromkeys(p for _, _, files in fixes for p in files)) if fixes else \
+        [p for p in changed if not _is_test(cfg, p)]
     if not code:
         raise ToolError("the diff changes no non-test file, so there is no fix to revert")
     command, env = with_test_python(test_command), test_env()
@@ -639,22 +670,41 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
             return {"exit": None, "output": f"didn't finish in {timeout}s"}
         return {"exit": p.returncode, "output": _tail((p.stdout + p.stderr).strip(), 1500)}
 
+    in_base: set[str] = set()
     try:
-        git(r, "worktree", "add", "--detach", str(wt), h)
-        in_base = set(git(r, "ls-tree", "-r", "--name-only", b).splitlines())
-        # Files the fix added go first, while head's tree is still in place: once a base path is checked out, a
-        # symlink it restores could lead an unlink out of the worktree. Each removal is checked to stay inside it.
-        for p in [p for p in code if p not in in_base]:
-            _unlink_inside(wt, p)
-        for p in [p for p in code if p in in_base]:
-            git(wt, "checkout", b, "--", p)
+        with _WORKTREE_LOCK:
+            git(r, "worktree", "add", "--detach", str(wt), h)
+        if fixes:
+            # Newest first, each commit's non-test changes taken back out of head. git apply refuses a path beyond a
+            # symlink, so nothing outside the worktree is touched.
+            for c, subject, files in reversed(fixes):
+                patch = subprocess.run(["git", "diff", "--binary", "--no-renames", f"{c}^", c, "--", *files], cwd=r,
+                                       capture_output=True)
+                if patch.returncode:
+                    raise ToolError(f"can't read {c[:12]}'s diff: {patch.stderr.decode('utf-8', 'replace')[:300]}")
+                done = subprocess.run(["git", "apply", "-R", "--whitespace=nowarn"], cwd=wt, input=patch.stdout,
+                                      capture_output=True)
+                if done.returncode:
+                    raise ToolError(f"can't revert {c[:12]} ({subject}) alone: a later commit up to "
+                                    f"{h[:12]} changed the same lines. Name that commit in fix_commits too, or prove "
+                                    f"at an earlier head. git apply: {done.stderr.decode('utf-8', 'replace')[:300]}")
+            in_base = {p for p in code if (wt / p).exists() or (wt / p).is_symlink()}
+        else:
+            in_base = set(git(r, "ls-tree", "-r", "--name-only", b).splitlines())
+            # Files the fix added go first, while head's tree is still in place: once a base path is checked out, a
+            # symlink it restores could lead an unlink out of the worktree. Each removal is checked to stay inside it.
+            for p in [p for p in code if p not in in_base]:
+                _unlink_inside(wt, p)
+            for p in [p for p in code if p in in_base]:
+                git(wt, "checkout", b, "--", p)
         reverted = run()
         git(wt, "reset", "--hard", h)
         git(wt, "clean", "-fdq")
         restored = run()
     finally:
-        subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=r, capture_output=True)
-        subprocess.run(["git", "worktree", "prune"], cwd=r, capture_output=True)
+        with _WORKTREE_LOCK:
+            subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=r, capture_output=True)
+            subprocess.run(["git", "worktree", "prune"], cwd=r, capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)
 
     red = reverted["exit"] not in (0, None)
@@ -675,11 +725,55 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
     if not tests:
         caveats.append("no test file changed in this diff; the proof uses an existing test")
     short = ", ".join(Path(p).name for p in code[:4]) + (" …" if len(code) > 4 else "")
+    if fixes:
+        short += " (only " + "; ".join(f"{c[:9]} {s}" for c, s, _ in fixes) + ")"
     line = (f"REVERT PROOF: `{command}` red with {short} reverted (exit {reverted['exit']}), green restored "
             f"(exit {restored['exit']}); main tree untouched") if proved else \
            f"REVERT PROOF: not shown ({'; '.join(problems)})"
-    return _noted({"proved": proved, "line": line, "reverted": reverted, "restored": restored, "reverted_files": code,
-                   "test_files_kept": tests, "problems": problems, "caveats": caveats}, cfg)
+    out = {"proved": proved, "line": line, "reverted": reverted, "restored": restored, "reverted_files": code,
+           "test_files_kept": tests, "problems": problems, "caveats": caveats}
+    if fixes:
+        out["fix_commits"] = [c for c, _, _ in fixes]
+    return _noted(out, cfg)
+
+
+PROOF_KEYS = {"base", "head", "test_command", "fix_commits", "timeout"}
+MAX_PROOFS = 20
+
+
+def revert_proofs(proofs: list[dict[str, Any]], repo: str | None = None, parallel: int | None = None) -> dict[str, Any]:
+    """Several revert_proof runs at once, each in its own temporary worktree: one per fix of a batch, when each test is
+    slow (a browser check). Each proof is {base, head, test_command, fix_commits?, timeout?}, as revert_proof takes
+    them; up to 20. parallel: how many run at the same time (default the project's long_check.parallel, which
+    PROOFMARK_LONG_CHECK_PARALLEL sets for this machine). One proof's error doesn't stop the others: it is reported in
+    its result. Returns each result in the order given, its REVERT PROOF line in `lines`, and proved_all."""
+    r = resolve_repo(repo)
+    if not isinstance(proofs, list) or not proofs:
+        raise ToolError("proofs is empty: give one {base, head, test_command, fix_commits?} per fix")
+    if len(proofs) > MAX_PROOFS:
+        raise ToolError(f"{len(proofs)} proofs; at most {MAX_PROOFS} at once")
+    for i, p in enumerate(proofs):
+        if not isinstance(p, dict) or not {"base", "head", "test_command"} <= set(p) or set(p) - PROOF_KEYS:
+            raise ToolError(f"proof {i}: needs base, head and test_command, and may have fix_commits and timeout "
+                            f"(got {sorted(p) if isinstance(p, dict) else type(p).__name__})")
+    cfg = _cfg(r)
+    n = cfg.get("long_check.parallel") if parallel is None else parallel
+    if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_PROOFS:
+        raise ToolError(f"parallel must be a whole number from 1 to {MAX_PROOFS}")
+
+    def one(p: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return revert_proof(p["base"], p["head"], p["test_command"], repo=str(r), timeout=p.get("timeout", 600),
+                                fix_commits=p.get("fix_commits"))
+        except ToolError as e:
+            return {"proved": False, "error": str(e), "line": f"REVERT PROOF: not shown ({e})"}
+
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        results = list(pool.map(one, proofs))
+    for res in results:
+        res.pop("config", None)
+    return _noted({"proved_all": all(x["proved"] for x in results), "parallel": n,
+                   "lines": [x["line"] for x in results], "results": results}, cfg)
 
 
 def _inside(path: str | os.PathLike, root: str | os.PathLike) -> bool:
@@ -1430,14 +1524,15 @@ def version_against_origin(root: Path, mine: str | None) -> str | None:
             f"plugin.json says {mine}: git fetch, rebase onto origin/main, and bump past its version")
 
 
-def plugin_check(validate: bool = True, require_validate: bool = False) -> dict[str, Any]:
+def plugin_check(validate: bool = True, require_validate: bool = False, release: bool = False) -> dict[str, Any]:
     """Check this plugin's own files before a commit: the three versions agree and, when the tree differs from
     origin/main, are past its version (another session may have released first), every skill and agent file has its
     frontmatter (name, description) and each agent a body, every relative link in the markdown resolves, the shell scripts
     parse (`sh -n`), the Python compiles, and .mcp.json parses. Then, unless validate is false, runs `claude plugin
     validate` with the CLI on PATH or the copy the Claude desktop app bundles: a failed validation or a warning not known
     to be expected is a problem. Findings that only matter for the public plugin directory are listed, not counted. When
-    no CLI is found the check says so; require_validate makes that a problem."""
+    no CLI is found the check says so; require_validate makes that a problem. A version not past origin/main's is
+    returned as `release` (it is bumped at release, CONTRIBUTING.md); with release=True it is a problem."""
     problems: list[str] = []
     try:
         m = manifests()
@@ -1456,7 +1551,7 @@ def plugin_check(validate: bool = True, require_validate: bool = False) -> dict[
         if not m or m.group(1) != plugin.get("version"):
             problems.append(f"pyproject.toml version {m.group(1) if m else 'missing'} isn't plugin.json's {plugin.get('version')}")
     behind = version_against_origin(PLUGIN_ROOT, plugin.get("version"))
-    if behind:
+    if behind and release:
         problems.append(behind)
     skills =sorted((PLUGIN_ROOT / "skills").glob("*/SKILL.md"))
     agents = sorted((PLUGIN_ROOT / "agents").glob("*.md")) if (PLUGIN_ROOT / "agents").is_dir() else []
@@ -1514,6 +1609,8 @@ def plugin_check(validate: bool = True, require_validate: bool = False) -> dict[
         except json.JSONDecodeError as e:
             problems.append(f".mcp.json isn't JSON: {e}")
     result: dict[str, Any] = {"version": plugin.get("version"), "name": plugin.get("name")}
+    if behind and not release:
+        result["release"] = behind
     if validate:
         v = run_validate()
         result["validate"] = v

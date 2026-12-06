@@ -29,6 +29,14 @@ From the Sanguity batch 2 session's report (suggestion box #16, #34, #35, #36, #
 - `PROOFMARK_SECOND_OPINION_MODEL`: this machine's second-opinion model.
 - `review_package` writes its risks and deleted guards into the review file, before the diff.
 - `delegate_start` with `kind="review"` adds a standard TASK or OUTPUT line when the brief has none.
+- `revert_proof` takes `fix_commits`: only those commits' non-test changes are reverted, on top of head, so one fix
+  among interleaved test/fix commits can be proved, with its test as corrected later.
+- `revert_proofs`: several revert proofs in parallel, each in its own worktree, `parallel` at a time.
+
+### Changed (contributors)
+
+- `plugin_check` reports a version not past origin/main's under `release`, not as a problem; `release=True` at
+  release time makes it one. The suite is green on a branch again.
 
 ### Fixed
 

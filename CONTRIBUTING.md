@@ -86,8 +86,9 @@ welcome.
    runs `claude plugin validate` with `PROOFMARK_CLAUDE_CLI`, else the `claude` on PATH, else the newest copy the
    Claude desktop app bundles. If it finds no CLI it says so; run `claude plugin validate .` by hand. Findings that
    only matter for the public plugin directory are listed, not counted.
-3. Leave the version alone. `plugin_check` also reports when the version isn't past origin/main's; in a pull request
-   that one is expected, since the version is bumped at release.
+3. Leave the version alone. `plugin_check` says under `release` when the version isn't past origin/main's; in a pull
+   request that is expected, since the version is bumped at release. At release, `plugin_check` with `release=True`
+   makes it a problem.
 4. A new setting goes in `DEFAULTS` and `SCHEMA` in `proofmark_config.py` and in `templates/proofmark.toml`, with its
    default and a line on what it does. A key whose value is run as a command also goes in `COMMAND_KEYS`, so it is
    withheld until the file is trusted. A machine-specific value is a `PROOFMARK_*` variable instead, listed in the
@@ -122,7 +123,7 @@ Maintainers release; contributors don't need to.
 1. `git fetch`, then bump `version` in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` and
    `pyproject.toml` together, past origin/main's. `plugin_check` checks they agree and are past it.
 2. Move CHANGELOG.md's "Unreleased" lines under the new version, with the date.
-3. Run the tests and `plugin_check`, commit, push, and tag `vX.Y.Z`.
+3. Run the tests and `plugin_check` with `release=True`, commit, push, and tag `vX.Y.Z`.
 4. Wherever the plugin is installed: `claude plugin marketplace update proofmark`, then
    `claude plugin update proofmark@proofmark`, then restart Claude Code. Where the HTTP server runs:
    `python bootstrap.py install`, then `stop` and `start`. Where other agents work in a checkout:

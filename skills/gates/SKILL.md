@@ -36,7 +36,8 @@ by one only to look closer at a step.
    piped into `tail` or `grep`. Unmapped paths are reported as not run, with the reason.
 2. A bug fix: `revert_proof` (the test fails with the fix reverted, passes restored). A feature: `test_first` with
    the branch point as `base` (the test was committed alone first and failed there). Copy the tool's proof line into
-   your report.
+   your report. When tasks' tests and fixes interleave, pass `revert_proof` the fix's `fix_commits`; prove a batch's
+   fixes with one `revert_proofs` call, which runs them in parallel.
 3. `check_weakened` from the branch point. An unexcused hit blocks: fix it, or give its reason on the line as
    `weakened: <reason>` and in the report.
 4. Where the project sets `coverage.command`: `check_coverage`.

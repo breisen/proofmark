@@ -73,7 +73,7 @@ optional features, trust, and any problems in the file). At verification before 
 in one call (select_tests and its tests, revert_proof or test_first, check_weakened) with a one-line verdict; each
 is also a tool of its own: select_tests (which test
 files a diff touches, and the command to run them), revert_proof (a fix's test fails with the fix reverted, in a
-temporary worktree), test_first (a feature's test was committed alone first and fails there, passes at head),
+temporary worktree; fix_commits picks one fix among interleaved commits), revert_proofs (several at once, in parallel), test_first (a feature's test was committed alone first and fails there, passes at head),
 check_weakened (nothing quietly weakened), check_coverage (the coverage ratchet, when the project sets
 coverage.command), self_check (a line per self-check class the project enables). For a second opinion from another
 model family: models (which model takes which job, from models.json's roles), review_package (the review file for a
@@ -130,6 +130,7 @@ def _register_workflow_tools(server: MCPServer) -> None:
     server.tool(annotations=READ)(t.check_weakened)
     server.tool(annotations=READ)(t.select_tests)
     server.tool(annotations=WRITES_TMP)(t.revert_proof)
+    server.tool(annotations=WRITES_TMP)(t.revert_proofs)
     server.tool(annotations=WRITES_TMP)(t.test_first)
     server.tool(annotations=RUNS_PROJECT)(t.verify)
     server.tool(annotations=RUNS_PROJECT)(t.check_coverage)

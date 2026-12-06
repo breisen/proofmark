@@ -65,7 +65,7 @@ tools carry the use, and none of the 0.4.0 efficiency switches has data behind i
 | test_first | **Keep** | Unused as a tool, but it is revert_proof's twin for features; runs inside verify_change. |
 | models | **Keep** | Used. Everything it does today stays: roles with `size`, `risk` and the `escalate` ladder, `ask_first` (never picked), `prefer_antigravity_claude`, `PROOFMARK_CLAUDE_SHORT`, and the agy model list. It gains quota-aware fallback (below) and the ui-design and mcp-test roles; pr-verifier becomes the normal PR verifier. The project's own `models.file` goes (one bundled table). |
 | delegate (agy): start, status, cancel | **Keep** | Second opinions find real bugs (#20). The hardest OS code; see §5. |
-| metrics_round and `metrics report` | **Keep** | The only way to tell whether the workflow pays. The report's headline is weighted cost per change (cache reads at 0.1, cache writes and output at their prices), so every saving in §3's token table is measured, not assumed. |
+| metrics_round and `metrics report` | **Keep** | The only way to tell whether the workflow pays. The report's headline is weighted cost per change (cache reads at 0.1, cache writes and output at their prices), with tokens per issue fixed, issues fixed per day and the CI failure rate beside it (build-plan.md, Baseline), so every saving in §3's token table is measured, not assumed. |
 | metrics_escaped, metrics_next | **Keep** (owner, 2026-12-06) | metrics_next says what the round limits say to do next; escapes are logged by hand and also recorded from red CI. |
 | Weighted experiment comparison | **Cut** | There are no switches to compare (below). |
 | Model drift | **Keep**, one line of the report | Fixes ran on Opus 387 times in 389 against a Sonnet-first table. The report lists each agent that ran on another model or effort than its role's, from the subagents' metadata. |
@@ -151,8 +151,10 @@ per finding (416, rejecting 2%, 20% of non-lead cost); output is 16–18%. The t
 | **Context pack** | **Measure first** | Phase 1 measures, from transcripts, the share of reviewer and fixer tokens spent on reading and searching code. It is built (changed functions, their callers and mapped tests, within a budget) only if that share is large; otherwise it stays later. Possible: 3–8%. |
 
 **Expected total** against today's Python workflow: about 50–60% fewer weighted tokens per change (the levers
-overlap, so their sum overstates it); against working without the plugin, about 1.3–2× the tokens, for proven tests,
-review and a second opinion. Measured from 1.0's first changes (weighted cost per change).
+overlap, so their sum overstates it). Against the owner's own plain-Claude work on Sanguity (measured, build-plan.md
+Baseline: about 5.0M weighted tokens per issue fixed, agent-heavy and all on Opus), that is about 2–3M per issue:
+cheaper than working without the plugin, not dearer, with proven tests, review and a second opinion. Measured two
+weeks after cutover, the same way.
 
 ### Added in the design phase
 

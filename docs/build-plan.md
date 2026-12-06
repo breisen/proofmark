@@ -126,11 +126,13 @@ round goes through round_close.
 ### 5. Metrics and suggestions (2,500) — lanes: metrics; suggestion box
 
 The incremental transcript index; metrics_round, metrics_escaped (by hand and from red CI, with fingerprints),
-metrics_next; the report with weighted cost per change, the drift line, and before/after-1.0 comparison; the
+metrics_next; the report with weighted cost per change, the drift line, the baseline's numbers (tokens per issue
+fixed, issues fixed per day, the CI failure rate, from transcripts and GitHub), and the before/after-1.0 comparison; the
 suggestion box (`proofmark suggest`) on the same database.
 **Tests first:** the metrics log only gains fields; the suggestion box's schema stays 2 and Python's script can still
 read what Rust writes; a long-check listing typed other ways isn't a full run.
-**Done when:** the report's numbers match Python's for the same log and transcripts, within rounding.
+**Done when:** the report's numbers match Python's for the same log and transcripts, within rounding, and its
+baseline numbers match `docs/baseline/`'s scripts for 11-17 – 12-06.
 
 ### 6. Models and briefs (1,000)
 
@@ -187,6 +189,33 @@ The server, CLI and skills (7) need all of them. Each lane is its own workflow r
 once, so the wall-clock path is 0 → 1 → 6 → 3 → 4 → 7 → 8. Two things don't speed up with more agents: the owner's
 checks on the Windows laptop (phases 0, 3 and 7) and phase 8's real Sanguity change.
 
+## Baseline and the after measurement
+
+The "before" for 1.0 is how the owner worked on Sanguity on this machine, measured on 2026-12-06 from Claude Code
+transcripts and GitHub with [docs/baseline/](baseline/) (`tokens_per_day.py`, `github_per_day.sh`). Weighted tokens
+are Opus input-token equivalents (cache read 0.1, cache write 1.25, output 5; Sonnet 0.6 and Haiku 0.2 of Opus).
+
+| | Plain Claude, no workflow (11-17 – 12-01, 15 days) | Python workflow (12-04 – 12-06, about 2.5 days) |
+|---|---|---|
+| Weighted tokens | 3,040M | 324M |
+| Issues closed by a merged PR | 603 | 77 |
+| Tokens per issue fixed | about 5.0M | about 4.2M |
+| Issues fixed per day | about 40 | about 26 |
+| `check` CI runs failed | 123 of 381 (32%) | 6 of 33 (18%) |
+| Spend in subagents / on Opus | mostly over 90% / 100% | 20–80% / 97–100% |
+
+The plain-Claude period already ran agents heavily, all on Opus, so it is not a lean single-agent baseline. The
+workflow sample is small, its first day merged nothing, work straddles 12-04, and the issue mix differs (the plain
+period fixed many bugs; the workflow period closed mostly polish from a closing check). The laptop's sessions aren't
+included.
+
+**After:** two weeks after cutover, the same three numbers on the same machine, computed the same way (by 1.0's
+metrics report, which gains them in phase 5; the scripts until then): tokens per issue fixed, issues fixed per day,
+and the `check` failure rate, plus escapes per issue from 1.0's recorded escapes. **Expected:** about 2–3M tokens per
+issue (against 5.0M plain and 4.2M with the Python workflow), a failure rate below 18%, and issues per day back
+toward the plain period's as part maps and fewer CI round trips shorten each change. If tokens per issue come out
+above 4.2M, `PROOFMARK_OFF` is used one behaviour at a time to find the lever that isn't paying.
+
 ## Risks
 
 - **Delegation and processes on Windows** (phase 3): the most code that only fails on one system. Its own lane,
@@ -196,6 +225,7 @@ checks on the Windows laptop (phases 0, 3 and 7) and phase 8's real Sanguity cha
   runs past its estimate by half again stops for the owner before it continues.
 - **Sanguity during the rebuild:** Python gets fixes only; anything Sanguity needs urgently goes into both builds
   and onto this plan.
-- **A thin baseline:** the before/after comparison has 14 Python review rounds behind it, and escapes were never
-  logged by hand, so escapes are compared from 1.0's first recorded ones onward, never against Python's zero. A
+- **A thin baseline:** the token and CI baseline (above) covers 15 days of plain Claude but only 2.5 of the Python
+  workflow, and the metrics log holds 14 review rounds; escapes were never logged by hand, so escapes are compared from
+  1.0's first recorded ones onward, never against Python's zero. A
   regression in cost or escapes is traced with `PROOFMARK_OFF`, one behaviour at a time.

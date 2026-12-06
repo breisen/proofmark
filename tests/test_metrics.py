@@ -450,6 +450,12 @@ class Transcripts(unittest.TestCase):
         ])
         agents = next(iter(self.report(repo)["agents"].values()))
         self.assertEqual((agents["agents"], agents["full_long_check_per_agent"]), (1, 1.0))
+        # A list_parts that pipes its output is cut where a run's arguments are, so the check still fires.
+        (repo / ".proofmark.toml").write_text((repo / ".proofmark.toml").read_text(encoding="utf-8").replace(
+            'list_parts = "python3 tests/ui_check.py --parts"', 'list_parts = "python3 tests/ui_check.py --parts | sort"'),
+            encoding="utf-8")
+        agents = next(iter(self.report(repo)["agents"].values()))
+        self.assertEqual((agents["agents"], agents["full_long_check_per_agent"]), (1, 1.0))
 
 
 class CheckWeakenedSettings(unittest.TestCase):

@@ -226,7 +226,7 @@ def setup(repo, all_projects=False):
     # A run pattern can match more ways of typing the command than list_parts spells out (python3 -I, an absolute
     # path): a listing is then known by the words list_parts puts after the pattern, as a part run is by its flag.
     m = LONG_RUN.search(listing) if (LONG_RUN and listing.strip()) else None
-    LIST_ARGS = listing[m.end():].split() if m else []
+    LIST_ARGS = re.split(r"[;&|\n]", listing[m.end():], 1)[0].split() if m else []  # cut as a run's args are
 
 
 def long_check_run(command):

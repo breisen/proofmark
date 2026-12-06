@@ -298,7 +298,8 @@ is good: review it like any agent's work. `delegate_cancel` stops a job and keep
 on a machine, because two agy processes at once can lose its sign-in.
 
 Claude models through Antigravity run on Google's quota, not the Anthropic plan. With delegation on, `models` answers
-`prefer: "antigravity"` for `implement` and `fix` whenever its Antigravity pick is a Claude model with quota, so one
+`prefer: "antigravity"` for `implement` and `fix` whenever its Antigravity pick is a Claude model with quota and the
+job isn't escalated, so one
 self-contained brief at a time goes there; other slices, and briefs that need the session's context, take the Claude
 pick.
 

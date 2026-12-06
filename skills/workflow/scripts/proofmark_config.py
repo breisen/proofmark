@@ -912,7 +912,7 @@ class Config:
                 **self.trust_summary(), "values": self.as_dict()}
 
 
-_cache: dict[tuple[str, int | None], Config] = {}
+_cache: dict[tuple[str, str | None], Config] = {}
 _lock = threading.Lock()
 
 
@@ -923,7 +923,8 @@ def clear_cache() -> None:
 
 def load(repo: str | os.PathLike | None = None) -> Config:
     """The settings of the repository holding `repo` (default: the current folder): defaults merged with its
-    .proofmark.toml. Cached by (root, the file's content hash), so an edit is seen on the next call: not by its mtime,
+    .proofmark.toml. Cached by (root, the SHA-256 of the file's raw bytes), so an edit is seen on the next call: not by
+    _content_hash, which ignores a byte-order mark and line endings, and not by its mtime,
     which two quick writes can share (ZFS, and filesystems with coarse timestamps, give them the same mtime_ns). The
     file is small, so reading it on every call costs little. Values worked out from git (DERIVED_KEYS) are worked out
     again on every call, so a new origin remote or default branch is seen too."""

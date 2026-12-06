@@ -45,6 +45,7 @@ NEEDS: nothing
 """
 
 # Apart from the WORKFLOW literal, so another lane's edit to that literal merges without a conflict.
+WORKFLOW |= {"verify"}  # the gates in one call
 WORKFLOW |= {"trust_project"}  # the person trusts a project's file in the client's dialog
 
 
@@ -718,6 +719,64 @@ def git_repo(tmp: Path) -> callable:
     run("init", "-q", "-b", "main")
     run("config", "core.autocrlf", "false")
     return run
+
+
+class Verify(unittest.TestCase):
+    """verify: the gates at "verification before completion" in one call, with a one-line summary."""
+
+    def fixture(self, scenario):
+        f = t.fixture_repo(scenario)
+        self.addCleanup(shutil.rmtree, f["path"], True)
+        return f
+
+    def test_a_proved_fix_passes(self):
+        f = self.fixture("fix")
+        r = t.verify(f["base"], f["head"], kind="fix", test_command=f["test_command"], repo=f["path"])
+        self.assertEqual(r["verdict"], "pass", r)
+        self.assertTrue(r["summary"].startswith("PASS"), r["summary"])
+        self.assertIn("REVERT PROOF", r["steps"]["proof"]["line"])
+        self.assertEqual(r["steps"]["weakened"]["status"], "pass")
+        self.assertEqual(r["steps"]["tests"]["status"], "pass")
+
+    def test_an_unproved_fix_fails_at_the_proof(self):
+        f = self.fixture("unproved")
+        r = t.verify(f["base"], f["head"], kind="fix", test_command=f["test_command"], repo=f["path"])
+        self.assertEqual((r["verdict"], r["steps"]["proof"]["status"]), ("fail", "fail"), r)
+        self.assertIn("proof", r["summary"])
+
+    def test_a_weakened_change_fails_at_check_weakened(self):
+        f = self.fixture("weakened")
+        r = t.verify(f["base"], f["head"], kind="other", test_command=f["test_command"], repo=f["path"])
+        self.assertEqual((r["verdict"], r["steps"]["weakened"]["status"]), ("fail", "fail"), r)
+        self.assertTrue(r["steps"]["weakened"]["hits"])
+
+    def test_a_feature_without_a_test_first_fails(self):
+        f = self.fixture("fix")
+        r = t.verify(f["base"], f["head"], kind="feature", test_command=f["test_command"], repo=f["path"])
+        self.assertEqual(r["steps"]["proof"]["status"], "fail", r)
+        self.assertTrue(r["steps"]["proof"]["problems"])
+
+    def test_without_a_command_the_tests_are_not_run_and_say_why(self):
+        f = self.fixture("fix")
+        store = os.path.join(tempfile.mkdtemp(prefix="verify-trust-"), "trusted.json")
+        self.addCleanup(shutil.rmtree, os.path.dirname(store), True)
+        with mock.patch.dict(os.environ, {rc.TRUST_FILE_ENV: store}):  # an empty store: the file is untrusted
+            r = t.verify(f["base"], f["head"], kind="fix", repo=f["path"])
+        self.assertEqual(r["verdict"], "incomplete", r)
+        self.assertEqual(r["steps"]["tests"]["status"], "not run")
+        self.assertTrue(r["steps"]["tests"]["reason"])
+        self.assertEqual(r["steps"]["proof"]["status"], "not run")
+
+    def test_a_docs_only_change_needs_no_tests(self):
+        f = self.fixture("clean")
+        r = t.verify(f["base"], f["head"], kind="other", test_command=f["test_command"], repo=f["path"])
+        self.assertEqual(r["steps"]["weakened"]["status"], "pass", r)
+        self.assertNotEqual(r["verdict"], "fail", r)
+
+    def test_bad_kind(self):
+        f = self.fixture("fix")
+        with self.assertRaises(t.ToolError):
+            t.verify(f["base"], f["head"], kind="bugfix", repo=f["path"])
 
 
 class CheckWeakenedCI(unittest.TestCase):

@@ -88,8 +88,8 @@ and changes nothing).
 Every repository tool takes `repo`, the checkout or worktree to work in; without it $PROOFMARK_REPO is used. Each call
 reads that repository's .proofmark.toml; without one the defaults apply and the result says so under "config". Only
 delegate_start changes the repository (a new branch and worktree), and check_coverage with update=True raises the
-committed coverage baseline; otherwise only the metrics log, the models cache, and the trust store when the user says
-yes to trust_project are written."""
+committed coverage baseline; otherwise only the metrics log, the models cache, review_package's file in the system
+temp folder, and the trust store when the user says yes to trust_project are written."""
 
 DEV_INSTRUCTIONS = MAIN_INSTRUCTIONS + """
 
@@ -127,7 +127,7 @@ def version() -> str:
 
 def _register_workflow_tools(server: MCPServer) -> None:
     server.tool(annotations=READ)(t.project_config)
-    server.tool(annotations=READ)(t.review_package)
+    server.tool(annotations=WRITES_TMP)(t.review_package)  # it writes its review file in the temp folder
     server.tool(annotations=READ)(t.check_weakened)
     server.tool(annotations=READ)(t.select_tests)
     server.tool(annotations=WRITES_TMP)(t.revert_proof)

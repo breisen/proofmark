@@ -109,6 +109,7 @@ def _slug(r: Path, cfg: rc.Config) -> str:
     return slug
 
 
+NO_REMOTE = re.compile(r"no git remotes found|none of the git remotes configured", re.I)
 FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
 RUN_LIMIT = 100
 
@@ -117,11 +118,20 @@ def ci_status(repo: str | None = None) -> dict[str, Any]:
     """Scheduled CI on the default branch (project.default_branch), for the start of a session: each workflow's latest
     finished scheduled run, and in `failing` the ones that failed (failure, timed out, startup failure, action
     required), with the run, its commit, its URL and the `gh` command that prints the failed steps' log. A run still
-    going is left out until it finishes. It reads GitHub through `gh` and changes nothing."""
+    going is left out until it finishes. A project with no GitHub remote (and no project.github_repo) gets a normal
+    result whose line says so. It reads GitHub through `gh` and changes nothing."""
     r = resolve_repo(repo)
     cfg = _cfg(r)
-    slug = _slug(r, cfg)
     branch = cfg.get("project.default_branch")
+    try:
+        slug = _slug(r, cfg)
+    except ToolError as e:
+        # gh's words for a checkout with no remote, or none on GitHub: nothing scheduled to check, not an error.
+        if cfg.get("project.github_repo") or not NO_REMOTE.search(str(e)):
+            raise
+        return _noted({"repo": None, "branch": branch, "failing": [], "passing": [],
+                       "line": "CI: no GitHub remote (and no project.github_repo), so there is no scheduled CI to "
+                               "check"}, cfg)
     runs = gh_json(r, "run", "list", "--repo", slug, "--branch", branch, "--event", "schedule", "--limit",
                    str(RUN_LIMIT), "--json", "databaseId,workflowName,status,conclusion,createdAt,url,headSha") or []
     latest: dict[str, dict] = {}

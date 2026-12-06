@@ -47,6 +47,35 @@ From the Sanguity batch 2 session's report (suggestion box #16, #34, #35, #36, #
 
 - `check_weakened` no longer flags a broad `except` whose body ends in a bare `raise`.
 
+From an MCP test round on the server:
+
+- **`verify` runs every selected test.** It ran `select_tests`' `command`, every test in one `tests.run_one` call, so
+  with a runner that takes one file (`python3 {files}`) only the first test ran and a broken second one passed. It
+  now runs each of `commands` and reports each failure. `select_tests`' description and the template say what
+  `command` and `commands` are, and the gates skill says to run each of `commands`.
+- **`verify` takes `fix_commits`**, passed to `revert_proof`. Without it, a `fix` range that interleaves tasks (a
+  tests-only commit after a code commit) gives the proof `incomplete`, pointing to `fix_commits` or `revert_proofs`,
+  instead of a PASS that reverted every fix at once.
+- A changed path with a space in its name kept git's trailing TAB, so `review_package`'s `added_by` was empty and
+  `tests.line_rules` never matched it. A removed line starting with `-- ` is no longer taken for a file header.
+- `review_package` calls at the same time on one `out` no longer insert their sections into one file: each writes its
+  own file beside `out` and puts it in place. An `out` in a folder that doesn't exist is refused, naming the folder.
+  A deleted guard line holding backticks stays intact in the file. Its `read_in_parts` sentence is whole again. It
+  is no longer marked read-only.
+- `revert_proof`: a timeout stops the test's child processes too, not only `sh`; a head not built on the base is
+  refused; a `fix_commits` refusal says "the same or adjacent lines" and names the later commits to those files.
+- `revert_proof`, `test_first`, `verify` and `check_coverage` refuse a `timeout` that isn't a whole number of seconds
+  above 0.
+- `revert_proofs`: every line in `lines` names its test command, "not shown" ones too, and results no longer repeat
+  their line. Its description says a malformed proof refuses the whole call.
+- `PROOFMARK_TEST_PYTHON` replaces `python`/`python3` only where it is the command (after `;`, `&&`, `|`, `(`,
+  assignments, `env`, `timeout <n>`, `xvfb-run`, `nice`, `nohup`, `time`, `exec`), never in an argument such as
+  `echo python` or inside quotes.
+- An empty `repo` ("") is refused by every tool instead of falling back to `PROOFMARK_REPO`.
+- `ci_status` in a project with no GitHub remote returns a line saying so, not a tool error.
+- `models`: a role whose picks are all null (second-opinion with delegation off) gets a note saying what to do.
+  `delegate_start` says to read `delegate_status` once you need the result, not to poll it.
+
 ## 0.8.0 - 2026-12-06
 
 ### Added

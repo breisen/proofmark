@@ -543,7 +543,7 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
                    effort: str | None = None, timeout_minutes: float | None = None, kind: str = "change",
                    read_paths: list[str] | None = None) -> dict[str, Any]:
     """Start agy (Antigravity CLI) on a brief in a new git worktree on a new branch from base, and return at once;
-    poll delegate_status for the result. kind "change" (a lean brief: agy commits its work and ends with a REPORT) or
+    read delegate_status once you need the result. kind "change" (a lean brief: agy commits its work and ends with a REPORT) or
     "review" (a review-round prompt: base is the commit under review, agy changes nothing and ends with its findings;
     use it for the second-opinion role; a review brief without a TASK or OUTPUT line gets the standard ones). The worktree gets the proofmark skills and MCP tools. agy runs headless;
     it gets --dangerously-skip-permissions (acts without asking) only when the user has set
@@ -650,7 +650,7 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
     return {"job": job, "kind": kind, "branch": branch, "worktree": str(wt), "base": b, "pid": runner["pid"], "dir": str(d),
             "timeout_minutes": timeout_minutes, "warnings": warnings,
             "permissions": "skipped (PROOFMARK_AGY_SKIP_PERMISSIONS=1)" if skip else "agy's own prompts",
-            "next": f"poll delegate_status(job={job!r}) every few minutes; delegate_cancel stops it"}
+            "next": f"read delegate_status(job={job!r}) once you need the result; delegate_cancel stops it"}
 
 
 # ----------------------------------------------------------------------------------------------------- status
@@ -810,7 +810,7 @@ def delegate_status(job: str | None = None) -> dict[str, Any]:
     commits = _git_lines(repo, "log", "--oneline", f"{base}..{ref}")
     if state == "running":
         out["commits_so_far"] = commits
-        out["next"] = "still running: poll again in a few minutes, or delegate_cancel"
+        out["next"] = "still running: read delegate_status again once you need the result, or delegate_cancel"
         return out
     agy = (res or {}).get("agy") or {}
     response = agy.get("response")

@@ -65,7 +65,9 @@
 #dirs = ["tests/"]
 # Which changed files are runnable tests (a regex on the repo-relative path).
 #files = '^tests/(.*/)?test_[^/]*\.py$'
-# Runs some test files; {files} becomes the space-separated paths.
+# Runs the test files select_tests picks. {files} becomes all their paths, space-separated, in select_tests'
+# `command`, and one path per command in its `commands` (verify runs each of those). A runner that takes one file
+# (python {files}) runs only the first path in `command`.
 #run_one = "python -m pytest {files}"
 # Runs the whole suite.
 #run_all = "python -m pytest"

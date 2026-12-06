@@ -89,8 +89,12 @@ def metrics_log_path() -> str:
 
 
 def resolve_repo(repo: str | None) -> Path:
-    """The checkout a tool works in: the argument, else $PROOFMARK_REPO. Must be inside a git work tree."""
-    raw = repo or os.environ.get("PROOFMARK_REPO")
+    """The checkout a tool works in: the argument, else (only when it is omitted) $PROOFMARK_REPO. Must be inside a
+    git work tree. An empty `repo` is refused: it is a caller's mistake, never a request for the default."""
+    if repo is not None and (not isinstance(repo, str) or not repo.strip()):
+        raise ToolError("repo is empty: pass a checkout or worktree of the project, or leave repo out to use "
+                        "PROOFMARK_REPO")
+    raw = repo if repo is not None else os.environ.get("PROOFMARK_REPO")
     if not raw:
         raise ToolError("no repository: pass `repo` (a checkout or worktree of the project) or set PROOFMARK_REPO")
     p = Path(os.path.expanduser(raw))
@@ -105,7 +109,7 @@ def resolve_repo(repo: str | None) -> Path:
 def _optional_repo(repo: str | None) -> Path | None:
     """The repository for a tool that also works without one (the metrics tools): None when neither `repo` nor
     $PROOFMARK_REPO names one."""
-    if not repo and not os.environ.get("PROOFMARK_REPO"):
+    if repo is None and not os.environ.get("PROOFMARK_REPO"):
         return None
     return resolve_repo(repo)
 
@@ -221,8 +225,17 @@ def _sh() -> str:
 
 
 TEST_PYTHON_ENV = "PROOFMARK_TEST_PYTHON"
-# `python` or `python3` as a word of its own: not part of a longer name, a path, a file name or an assignment's name.
-_PY_WORD = re.compile(r"(?<![\w./=-])python3?(?![\w./-])")
+# with_test_python's pieces. A shell word: quoted parts and plain characters, up to a space or an operator.
+_WORD = r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"';|&()])+"""
+_ASSIGN = re.compile(r"[A-Za-z_]\w*=(?:" + _WORD + r")?(?=\s)")
+# The commands that run the next word as a command, each with the options it takes before it.
+_WRAPPER = re.compile(
+    r"(?:env(?:\s+-[i0]+|\s+-u\s+\S+|\s+--\S+)*"  # env [-i] [-u NAME]; its NAME=value pairs come next
+    r"|timeout(?:\s+(?:-[sk]\s+\S+|-\S+))*\s+\d+(?:\.\d+)?[smhd]?"  # timeout [-s SIG] [-k N] DURATION
+    r"|xvfb-run(?:\s+(?:-[nsfepw]\s+" + _WORD + r"|-" + _WORD + r"))*"  # xvfb-run [-a] [-s "args"] …
+    r"|nice(?:\s+(?:-n\s+\S+|-\S+))*|nohup|time(?:\s+-p)?|exec(?:\s+-[cl]+|\s+-a\s+\S+)*)(?=\s)")
+_PY_CMD = re.compile(r"python3?(?=$|[\s;|&)])")
+_SEPARATORS = ";|&(\n"
 
 
 def test_python() -> str | None:
@@ -240,12 +253,57 @@ def test_python() -> str | None:
     return p
 
 
+def _command_word(s: str, i: int) -> int:
+    """Where the command word starts in the simple command at s[i:]: past spaces, NAME=value assignments and the
+    wrappers that run the next word (env, timeout <n>, xvfb-run [options], nice, nohup, time, exec)."""
+    while True:
+        while i < len(s) and s[i] in " \t":
+            i += 1
+        m = _ASSIGN.match(s, i) or _WRAPPER.match(s, i)
+        if not m:
+            return i
+        i = m.end()
+
+
 def with_test_python(command: str) -> str:
-    """The command with each `python`/`python3` command word replaced by $PROOFMARK_TEST_PYTHON, when it is set."""
+    """The command with `python`/`python3` replaced by $PROOFMARK_TEST_PYTHON, when it is set, wherever it is the
+    command: at the start, after ; && || | & ( or a newline, past assignments and wrappers (see _command_word). Never
+    as an argument (`echo python`, `grep -r python3 src`) or inside quotes."""
     py = test_python()
     if not py:
         return command
-    return _PY_WORD.sub(lambda m: py, command)
+    out: list[str] = []
+    i, n, at_command = 0, len(command), True
+    while i < n:
+        if at_command:
+            j = _command_word(command, i)
+            out.append(command[i:j])
+            m = _PY_CMD.match(command, j)
+            if m:
+                out.append(py)
+                j = m.end()
+            i, at_command = j, False
+            continue
+        c = command[i]
+        if c in "'\"":  # a quoted string, kept whole: its ; or python is text
+            j = i + 1
+            while j < n and command[j] != c:
+                j += 2 if c == '"' and command[j] == "\\" else 1
+            out.append(command[i:j + 1])
+            i = j + 1
+        elif c == "\\":
+            out.append(command[i:i + 2])
+            i += 2
+        elif c in _SEPARATORS:
+            j = i
+            while j < n and command[j] in _SEPARATORS:
+                j += 1
+            out.append(command[i:j])
+            i, at_command = j, True
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
 
 
 def test_env() -> dict[str, str] | None:
@@ -306,36 +364,89 @@ def project_config(repo: str | None = None) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------------------------------------- §6 step 1
 
 def _changed(repo: Path, base: str, head: str, filt: str = "ACMR") -> list[str]:
-    return [p for p in git(repo, "diff", "--name-only", f"--diff-filter={filt}", base, head).splitlines() if p]
+    """The paths base..head changes, as git stores them (-z: never quoted, a space or newline kept)."""
+    return [p for p in git(repo, "diff", "--name-only", "-z", f"--diff-filter={filt}", base, head).split("\0") if p]
+
+
+_C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def _diff_name(raw: str, prefix: str) -> str | None:
+    """A file name from a ---/+++ line: None for /dev/null. git ends a name holding a space with a TAB, and C-quotes
+    one holding a quote, a backslash or a control character; both are undone, then the a/ or b/ prefix dropped."""
+    if raw.endswith("\t"):
+        raw = raw[:-1]
+    if raw == "/dev/null":
+        return None
+    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
+        out, i, s = bytearray(), 0, raw[1:-1]
+        while i < len(s):
+            if s[i] == "\\" and i + 1 < len(s):
+                if s[i + 1] in _C_ESCAPES:
+                    out.append(_C_ESCAPES[s[i + 1]])
+                    i += 2
+                    continue
+                if s[i + 1:i + 4].isdigit():
+                    out.append(int(s[i + 1:i + 4], 8) & 0xFF)
+                    i += 4
+                    continue
+            out += s[i].encode("utf-8")
+            i += 1
+        raw = out.decode("utf-8", "replace")
+    return raw[len(prefix):] if raw.startswith(prefix) else raw
+
+
+def _diff_lines(repo: Path, base: str, head: str, path: str | None = None) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Added and removed lines per file in base..head (each file's name as _changed gives it). A hunk's lines are read
+    as lines, so a removed "-- comment" is never taken for a file header. The names come from the ---/+++ lines, each
+    checked against git's own -z list; should one not match, every file is read on its own, under its listed name."""
+    fixed = ["--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"]  # the user's diff config aside
+    names = set(_changed(repo, base, head, "ACDMRTUXB"))
+
+    def parse(text: str, only: str | None = None) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+        added: dict[str, list[str]] = {}
+        removed: dict[str, list[str]] = {}
+        name, old, in_hunk = None, None, False
+        for line in text.split("\n"):
+            line = line[:-1] if line.endswith("\r") else line
+            if line.startswith("diff --git "):
+                name, old, in_hunk = None, None, False
+            elif not in_hunk:
+                if line.startswith("--- "):
+                    old = _diff_name(line[4:], "a/")
+                elif line.startswith("+++ "):
+                    name = only or _diff_name(line[4:], "b/") or old
+                    added.setdefault(name, [])
+                    removed.setdefault(name, [])
+                elif line.startswith("@@") and name is not None:
+                    in_hunk = True
+            elif line.startswith("+"):
+                added[name].append(line[1:])
+            elif line.startswith("-"):
+                removed[name].append(line[1:])
+        return added, removed
+
+    added, removed = parse(git(repo, "--literal-pathspecs", "diff", "-U0", *fixed, base, head, "--",
+                               *([path] if path else [])))
+    if set(added) <= names:
+        return added, removed
+    added, removed = {}, {}
+    for p in sorted(names):
+        if path is None or p == path:
+            a, r = parse(git(repo, "--literal-pathspecs", "diff", "-U0", *fixed, base, head, "--", p), only=p)
+            added.update(a)
+            removed.update(r)
+    return added, removed
 
 
 def _added_lines(repo: Path, base: str, head: str, path: str | None = None) -> dict[str, list[str]]:
     """Added lines per file in base..head."""
-    args = ["diff", "-U0", base, head, "--"] + ([path] if path else [])
-    out: dict[str, list[str]] = {}
-    cur = None
-    for line in git(repo, *args).splitlines():
-        if line.startswith("+++ "):
-            cur = line[6:] if line.startswith("+++ b/") else line[4:]
-            out.setdefault(cur, [])
-        elif line.startswith("+") and not line.startswith("+++") and cur is not None:
-            out[cur].append(line[1:])
-    return out
+    return _diff_lines(repo, base, head, path)[0]
 
 
 def _removed_lines(repo: Path, base: str, head: str) -> dict[str, list[str]]:
-    out: dict[str, list[str]] = {}
-    cur = None
-    for line in git(repo, "diff", "-U0", base, head).splitlines():
-        if line.startswith("--- "):
-            cur = line[6:] if line.startswith("--- a/") else line[4:]
-        elif line.startswith("+++ "):
-            if line.startswith("+++ b/"):
-                cur = line[6:]
-            out.setdefault(cur, [])
-        elif line.startswith("-") and not line.startswith("---") and cur is not None:
-            out.setdefault(cur, []).append(line[1:])
-    return out
+    """Removed lines per file in base..head."""
+    return _diff_lines(repo, base, head)[1]
 
 
 REVIEW_FILE = re.compile(r"^review-.*\.md$", re.I)
@@ -361,6 +472,8 @@ def _check_review_out(out: str, repo: Path) -> Path:
         raise ToolError(f"out must be outside the repository: {out}")
     if p.suffix.lower() != ".md":
         raise ToolError(f"out must be a .md file: {out}")
+    if not p.parent.is_dir():
+        raise ToolError(f"out's folder doesn't exist: {p.parent} (create it, or leave out unset for the default)")
     if os.path.lexists(raw) or p.exists():
         if not p.is_file() or not REVIEW_FILE.match(p.name):
             raise ToolError(f"out exists and isn't an earlier review file (review-*.md); not overwriting it: {out}")
@@ -371,6 +484,14 @@ def _check_review_out(out: str, repo: Path) -> Path:
 READ_IN_PARTS = 800
 
 
+def _inline_code(text: str) -> str:
+    """text as Markdown inline code: a fence one backtick longer than its longest run of backticks, so a backtick in
+    it can't end the code early (padded with spaces, which Markdown takes off again, when it holds any)."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * (longest + 1)
+    return f"{fence}{text}{fence}" if not longest else f"{fence} {text} {fence}"
+
+
 def _write_risk_sections(path: Path, risks: list[dict], guards: list[dict]) -> int | None:
     """Put the risk lines into the review file, before its diff, where the reviewer reads them. Returns the file's new
     line count, or None when the file has no diff heading (left as it is)."""
@@ -379,8 +500,8 @@ def _write_risk_sections(path: Path, risks: list[dict], guards: list[dict]) -> i
     if at < 0:
         return None
     risk_lines = [f"- {r['risk']}: {', '.join(r['paths'])}" for r in risks] or ["none"]
-    guard_lines = [f"- {g['path']}: `{g['line']}`" + (f" (added by {'; '.join(g['added_by'])})" if g["added_by"] else "")
-                   for g in guards] or ["none"]
+    guard_lines = [f"- {g['path']}: {_inline_code(g['line'])}" +
+                   (f" (added by {'; '.join(g['added_by'])})" if g["added_by"] else "") for g in guards] or ["none"]
     block = ("\n## Risks\n\nEach risk listed gets the deep pass.\n\n" if risks else "\n## Risks\n\n") + \
         "\n".join(risk_lines) + "\n" + \
         ("\n## Deleted guards\n\nA deleted guard that a fix added is a finding unless the report says why it can go."
@@ -396,7 +517,8 @@ def review_package(base: str, head: str, out: str | None = None, repo: str | Non
     (the project's review.risks), and every deleted guard line (review.guard_pattern) with the commits that added it
     (`git log -S`). Refuses an unknown commit,
     a head not built on the base, or an empty range. `out` must be a .md file under the system temp folder and outside
-    the repository, new or an earlier review-*.md (default: review-<base>-<head>.md there)."""
+    the repository, in a folder that exists, new or an earlier review-*.md (default: review-<base>-<head>.md there).
+    The file is written whole and then put in place, so calls at the same time never mix their output."""
     r = resolve_repo(repo)
     b, h = _commit(r, base), _commit(r, head)
     cfg = _cfg(r)
@@ -404,32 +526,43 @@ def review_package(base: str, head: str, out: str | None = None, repo: str | Non
     if not out:
         # The script's own default is $TMPDIR, which under an MSYS shell is a path only that shell can open.
         out = str(Path(tempfile.gettempdir()) / f"review-{b[:7]}-{h[:7]}.md")
-    out = str(_check_review_out(out, r))
-    res = run_script("review-package", [base, head, Path(out).as_posix()], str(r))
-    if res["exit"]:
-        raise ToolError((res["stderr"] or res["stdout"]).strip() or f"review-package exited {res['exit']}")
-    m = re.match(r"(.*) \((\d+) lines\)\s*$", res["stdout"].strip(), re.S)
-    path, lines = (m.group(1), int(m.group(2))) if m else (res["stdout"].strip(), None)
-    files = _changed(r, base, head, "ACMRD")
-    risks = []
-    for risk in cfg.get("review.risks"):
-        rx = re.compile(risk["paths"])
-        hit = [p for p in files if rx.search(p)]
-        if hit:
-            risks.append({"risk": risk["name"], "paths": hit})
-    guards = []
-    for path_, lines_ in _removed_lines(r, base, head).items():
-        for line in lines_:
-            if guard and guard.match(line) and len(guards) < 20:
-                needle = line.strip()
-                log = git(r, "log", "-S", needle, "--format=%h %s", "-n", "5", base, "--", path_, check=False)
-                guards.append({"path": path_, "line": needle, "added_by": [x for x in log.splitlines() if x]})
-    lines = _write_risk_sections(Path(out if m else path), risks, guards) or lines
+    final = _check_review_out(out, r)
+    out = str(final)
+    # The script writes a file of this call's own beside `out`; the sections go into it, and it then replaces `out` in
+    # one step. Writing `out` itself let calls at the same time each insert their sections into one file.
+    fd, part = tempfile.mkstemp(dir=final.parent, prefix=f"review-{final.stem}-", suffix=".partial.md")
+    os.close(fd)
+    try:
+        res = run_script("review-package", [base, head, Path(part).as_posix()], str(r))
+        if res["exit"]:
+            raise ToolError((res["stderr"] or res["stdout"]).strip() or f"review-package exited {res['exit']}")
+        m = re.match(r"(.*) \((\d+) lines\)\s*$", res["stdout"].strip(), re.S)
+        lines = int(m.group(2)) if m else None
+        files = _changed(r, b, h, "ACMRD")
+        risks = []
+        for risk in cfg.get("review.risks"):
+            rx = re.compile(risk["paths"])
+            hit = [p for p in files if rx.search(p)]
+            if hit:
+                risks.append({"risk": risk["name"], "paths": hit})
+        guards = []
+        for path_, lines_ in _removed_lines(r, b, h).items():
+            for line in lines_:
+                if guard and guard.match(line) and len(guards) < 20:
+                    needle = line.strip()
+                    log = git(r, "--literal-pathspecs", "log", "-S", needle, "--format=%h %s", "-n", "5", b, "--",
+                              path_, check=False)
+                    guards.append({"path": path_, "line": needle, "added_by": [x for x in log.splitlines() if x]})
+        lines = _write_risk_sections(Path(part), risks, guards) or lines
+        os.replace(part, final)
+    finally:
+        if os.path.exists(part):
+            os.unlink(part)
     parts = {"read_in_parts": f"the file is {lines} lines, more than one read takes: read it in parts of "
-                              f"{READ_IN_PARTS} lines (offset and limit) to the end, and tell a reviewer to"} \
-        if lines and lines > READ_IN_PARTS else {}
+                              f"{READ_IN_PARTS} lines (offset and limit) to the end, and tell a reviewer to do the "
+                              "same"} if lines and lines > READ_IN_PARTS else {}
     return _noted({**parts,
-        "path": out if m else path, "lines": lines, "base": b, "head": h,
+        "path": out, "lines": lines, "base": b, "head": h,
         "commits": [x for x in git(r, "log", "--reverse", "--format=%h %s", f"{base}..{head}").splitlines() if x],
         "files": files, "risks": risks, "deleted_guards": guards,
         "note": "Depth follows risk: each risk listed gets the deep pass. A deleted guard that a fix added is a finding "
@@ -533,7 +666,9 @@ def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any
     runs itself; tests.map turns a source path into test files (by default src/x.py or x.py gives tests/**/test_x*.py);
     tests.rules name tests for matching paths, and tests.line_rules for matching paths with a matching added line; with
     tests.mentions (on by default) a test file that names a changed file, by its path or its file name as a whole word,
-    is listed too. Only files that exist at head are listed. `command` runs them all with tests.run_one. Paths that long_check.paths
+    is listed too. Only files that exist at head are listed. `command` is one tests.run_one call with every test in
+    {files}; `commands` has one tests.run_one call per test file. A run_one that takes one file (`python {files}`)
+    runs only the first test in `command`, so run each of `commands` (verify does). Paths that long_check.paths
     covers get a `long_check` note instead of counting as unmapped. CI judges the full suite. When the project's
     .proofmark.toml is not trusted, the tests are still listed but `command` is None and `commands` empty, and `trust`
     says why and how the user trusts it."""
@@ -624,6 +759,17 @@ def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any
 _WORKTREE_LOCK = threading.Lock()
 
 
+def _check_timeout(timeout: Any) -> None:
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
+        raise ToolError("timeout must be a whole number of seconds, more than 0")
+
+
+def _built_on(r: Path, b: str, h: str, base: str, head: str) -> None:
+    """Refuse a range whose head isn't built on its base (a reversed range, another branch), as review_package does."""
+    if subprocess.run(["git", "merge-base", "--is-ancestor", b, h], cwd=r, capture_output=True).returncode:
+        raise ToolError(f"{head} isn't built on {base} (wrong branch, a reversed range, or rebase it first)")
+
+
 def _fix_commits(r: Path, cfg: rc.Config, b: str, h: str, fix_commits: list[str]) -> list[tuple[str, str, list[str]]]:
     """Each fix commit, oldest first, as (sha, subject, its non-test files). Each must be a non-merge commit in b..h."""
     if not isinstance(fix_commits, list) or not all(isinstance(x, str) for x in fix_commits):
@@ -662,12 +808,15 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
     files under tests.dirs or matching tests.files; the project's tests.run_one shows the usual command form.
     fix_commits: when a branch interleaves several tasks' tests and fixes, the commits of the one fix to prove (in
     base..head). Only their non-test changes are reverted, on top of head, so every test stays as it is at head; pick a
-    head after any later correction to the test. Refused when a later commit changed the same lines (name it too, or
-    prove at an earlier head)."""
+    head after any later correction to the test. Refused when a later commit changed the same or adjacent lines (the
+    refusal names the later commits to those files: name the one that did in fix_commits too, or prove at an earlier
+    head). Refuses a head not built on the base."""
     r = resolve_repo(repo)
     b, h = _commit(r, base), _commit(r, head)
-    if not test_command.strip():
+    if not isinstance(test_command, str) or not test_command.strip():
         raise ToolError("test_command is empty")
+    _check_timeout(timeout)
+    _built_on(r, b, h, base, head)
     cfg = _cfg(r)
     changed = _changed(r, b, h, "ACMRD")
     tests = [p for p in changed if _is_test(cfg, p)]
@@ -676,18 +825,13 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
         [p for p in changed if not _is_test(cfg, p)]
     if not code:
         raise ToolError("the diff changes no non-test file, so there is no fix to revert")
-    command, env = with_test_python(test_command), test_env()
+    command = with_test_python(test_command)  # the line shows what ran; _run_in rewrites it the same way
     tmp = Path(tempfile.mkdtemp(prefix="revert-proof-"))
     wt = tmp / "wt"
-    sh = _sh()
 
     def run() -> dict[str, Any]:
-        try:
-            p = subprocess.run([sh, "-c", command], cwd=wt, capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=timeout, env=env)
-        except subprocess.TimeoutExpired:
-            return {"exit": None, "output": f"didn't finish in {timeout}s"}
-        return {"exit": p.returncode, "output": _tail((p.stdout + p.stderr).strip(), 1500)}
+        # In its own process group (_run_in), so a timeout stops the test's children too, not only sh.
+        return _run_in(wt, test_command, timeout)
 
     in_base: set[str] = set()
     try:
@@ -708,9 +852,13 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
                 done = subprocess.run(["git", "apply", "-R", "-p1", "--whitespace=nowarn"], cwd=wt,
                                       input=patch.stdout, capture_output=True)
                 if done.returncode:
+                    later = [x for x in git(r, "--literal-pathspecs", "log", "--format=%h %s", f"{c}..{h}", "--",
+                                            *files).splitlines() if x]
+                    named = ("; ".join(later[:10]) + (" …" if len(later) > 10 else "")) if later else "none found"
                     raise ToolError(f"can't revert {c[:12]} ({subject}) alone on top of {h[:12]}: git apply refused "
-                                    "it, most often because a later commit changed the same lines (name that commit "
-                                    "in fix_commits too, or prove at an earlier head). git apply: "
+                                    "it, most often because a later commit changed the same or adjacent lines. Later "
+                                    f"commits to its files: {named}. Name the one that did in fix_commits too, or "
+                                    "prove at an earlier head. git apply: "
                                     f"{done.stderr.decode('utf-8', 'replace')[:300]}")
             in_base = {p for p in code if (wt / p).exists() or (wt / p).is_symlink()}
         else:
@@ -753,7 +901,7 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
         short += " (only " + "; ".join(f"{c[:9]} {s}" for c, s, _ in fixes) + ")"
     line = (f"REVERT PROOF: `{command}` red with {short} reverted (exit {reverted['exit']}), green restored "
             f"(exit {restored['exit']}); main tree untouched") if proved else \
-           f"REVERT PROOF: not shown ({'; '.join(problems)})"
+           f"REVERT PROOF: not shown for `{command}` ({'; '.join(problems)})"
     out = {"proved": proved, "line": line, "reverted": reverted, "restored": restored, "reverted_files": code,
            "test_files_kept": tests, "problems": problems, "caveats": caveats}
     if fixes:
@@ -769,8 +917,11 @@ def revert_proofs(proofs: list[dict[str, Any]], repo: str | None = None, paralle
     """Several revert_proof runs at once, each in its own temporary worktree: one per fix of a batch, when each test is
     slow (a browser check). Each proof is {base, head, test_command, fix_commits?, timeout?}, as revert_proof takes
     them; up to 20. parallel: how many run at the same time (default the project's long_check.parallel, which
-    PROOFMARK_LONG_CHECK_PARALLEL sets for this machine). One proof's error doesn't stop the others: it is reported in
-    its result. Returns each result in the order given, its REVERT PROOF line in `lines`, and proved_all."""
+    PROOFMARK_LONG_CHECK_PARALLEL sets for this machine). A malformed proof (a key missing or unknown, a field of the
+    wrong type, a timeout that isn't a whole number of seconds above 0) refuses the whole call before any runs; an
+    error while running one (an unknown commit, a refused fix_commits) is reported in its own result and doesn't stop
+    the others. Returns `lines`, each proof's REVERT PROOF line naming its test command, in the order given;
+    `results`, each proof's details in the same order; and proved_all."""
     r = resolve_repo(repo)
     if not isinstance(proofs, list) or not proofs:
         raise ToolError("proofs is empty: give one {base, head, test_command, fix_commits?} per fix")
@@ -802,14 +953,17 @@ def revert_proofs(proofs: list[dict[str, Any]], repo: str | None = None, paralle
                                 fix_commits=p.get("fix_commits"))
         except Exception as e:  # weakened: one proof's failure is reported in its own result, never the batch's
             msg = str(e) if isinstance(e, ToolError) else f"{type(e).__name__}: {e}"
-            return {"proved": False, "error": msg, "line": f"REVERT PROOF: not shown ({msg})"}
+            return {"proved": False, "error": msg,
+                    "line": f"REVERT PROOF: not shown for `{p['test_command']}` ({msg})"}
 
     with ThreadPoolExecutor(max_workers=n) as pool:
         results = list(pool.map(one, proofs))
+    lines = []
     for res in results:
         res.pop("config", None)
-    return _noted({"proved_all": all(x["proved"] for x in results), "parallel": n,
-                   "lines": [x["line"] for x in results], "results": results}, cfg)
+        lines.append(res.pop("line"))  # once, in `lines`
+    return _noted({"proved_all": all(x["proved"] for x in results), "parallel": n, "lines": lines,
+                   "results": results}, cfg)
 
 
 def _inside(path: str | os.PathLike, root: str | os.PathLike) -> bool:
@@ -867,6 +1021,7 @@ def test_first(base: str, head: str, test_command: str, repo: str | None = None,
     b, h = _commit(r, base), _commit(r, head)
     if not test_command.strip():
         raise ToolError("test_command is empty")
+    _check_timeout(timeout)
     if subprocess.run(["git", "merge-base", "--is-ancestor", b, h], cwd=r, capture_output=True).returncode:
         raise ToolError(f"{base} is not an ancestor of {head}")
     cfg = _cfg(r)
@@ -959,53 +1114,91 @@ def _read_baseline(path: Path) -> dict[str, Any] | None:
     return data
 
 
-def _run_at(r: Path, commit: str, command: str, timeout: int) -> dict[str, Any]:
-    """Run a shell command in a temporary detached worktree at commit, so the working tree is never touched."""
+def _run_at(r: Path, commit: str, commands: list[str], timeout: int) -> list[dict[str, Any]]:
+    """Run shell commands, one after another, in a temporary detached worktree at commit, so the working tree is never
+    touched. Each has its own timeout."""
     tmp = Path(tempfile.mkdtemp(prefix="proofmark-verify-"))
     wt = tmp / "wt"
     try:
         git(r, "worktree", "add", "--detach", str(wt), commit)
-        return _run_in(wt, command, timeout)
+        return [_run_in(wt, c, timeout) for c in commands]
     finally:
         git(r, "worktree", "remove", "--force", str(wt), check=False)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _interleaved(r: Path, cfg: rc.Config, b: str, h: str) -> tuple[str, str] | None:
+    """(a commit that changes code, a later one that changes only tests) when b..h interleaves tasks' tests and fixes,
+    else None."""
+    code_c = None
+    for c in git(r, "rev-list", "--reverse", "--no-merges", f"{b}..{h}").split():
+        files = [p for p in git(r, "diff-tree", "--no-commit-id", "-r", "--name-only", "--no-renames", "-z",
+                                c).split("\0") if p]
+        if files and all(_is_test(cfg, p) for p in files):
+            if code_c:
+                return code_c, c
+        elif any(_is_code(cfg, p) for p in files):
+            code_c = code_c or c
+    return None
+
+
 def verify(base: str, head: str = "HEAD", kind: str = "fix", test_command: str | None = None,
-           repo: str | None = None, timeout: int = 600) -> dict[str, Any]:
+           repo: str | None = None, timeout: int = 600, fix_commits: list[str] | None = None) -> dict[str, Any]:
     """The gates at Superpowers' "verification before completion", in one call, without touching the working tree:
-    select_tests for base..head and a run of its command; the proof for `kind` ("fix": revert_proof, the test fails
-    with the fix reverted; "feature": test_first with base as the branch point; "other": no proof, the tests' run is
-    the check); and check_weakened. test_command overrides select_tests' command (needed while the project's
-    .proofmark.toml is untrusted, with the user's OK). Returns `verdict` (pass, fail, or incomplete when a step could
-    not run), a one-line `summary`, and `steps` with each step's status (pass, fail, not run, none) and its failures
-    or proof line. self_check's classes and the long-check parts (`long_check`) are still yours to do."""
+    select_tests for base..head and a run of each of its `commands` (every selected test, one command per file); the
+    proof for `kind` ("fix": revert_proof, the test fails with the fix reverted; "feature": test_first with base as
+    the branch point; "other": no proof, the tests' run is the check); and check_weakened. test_command overrides
+    select_tests' commands (needed while the project's .proofmark.toml is untrusted, with the user's OK).
+    fix_commits goes to revert_proof: the commits of the one fix to prove when tasks' tests and fixes interleave.
+    Without it, a kind "fix" range where a tests-only commit comes after a code commit leaves the proof "incomplete":
+    reverting every fix at once proves no single one. Returns `verdict` (pass, fail, or incomplete when a step could
+    not run), a one-line `summary`, and `steps` with each step's status (pass, fail, incomplete, not run, none) and its
+    failures or proof line. self_check's classes and the long-check parts (`long_check`) are still yours to do.
+    timeout is per command run."""
     if kind not in ("fix", "feature", "other"):
         raise ToolError("kind must be fix, feature or other")
+    if fix_commits and kind != "fix":
+        raise ToolError("fix_commits goes with kind fix")
+    _check_timeout(timeout)
     r = resolve_repo(repo)
     b, h = _commit(r, base), _commit(r, head)
     sel = select_tests(b, h, repo=str(r))
-    command = (test_command or "").strip() or sel.get("command")
+    given = (test_command or "").strip()
+    commands = [given] if given else list(sel.get("commands") or [])
+    # The proof runs every selected test in one command: red when any fails with the fix reverted.
+    command = given or (commands[0] if len(commands) == 1 else " && ".join(f"( {c} )" for c in commands))
     steps: dict[str, dict[str, Any]] = {}
     # Tests
-    if not sel["tests"] and not test_command:
+    if not sel["tests"] and not given:
         steps["tests"] = {"status": "none", "reason": "no test file maps to the change" +
                           (f"; unmapped: {', '.join(sel['unmapped'][:10])}" if sel["unmapped"] else "")}
-    elif not command:
+    elif not commands:
         steps["tests"] = {"status": "not run", "reason": sel.get("trust") or "no test command"}
     else:
-        run = _run_at(r, h, command, timeout)
-        steps["tests"] = {"status": "pass" if run["exit"] == 0 else "fail", "exit": run["exit"], "command": command,
-                          "files": sel["tests"], **({"failures": run["output"]} if run["exit"] != 0 else {})}
+        runs = _run_at(r, h, commands, timeout)
+        failed = [{"command": c, "exit": x["exit"], "output": x["output"]} for c, x in zip(commands, runs)
+                  if x["exit"] != 0]
+        steps["tests"] = {"status": "fail" if failed else "pass", "commands": commands, "files": sel["tests"]}
+        if failed:
+            steps["tests"]["failures"] = failed
+            steps["tests"]["problems"] = [f"`{f['command']}` " + ("timed out" if f["exit"] is None else
+                                                                  f"exit {f['exit']}") for f in failed]
     # Proof
+    mixed = _interleaved(r, _cfg(r), b, h) if kind == "fix" and not fix_commits and command else None
     if kind == "other":
         steps["proof"] = {"status": "none", "reason": "kind other: no revert proof or test-first"}
     elif not command:
         steps["proof"] = {"status": "not run", "reason": "no test command (see tests)"}
+    elif mixed:
+        subject = lambda c: git(r, "log", "-1", "--format=%h %s", c).strip()  # noqa: E731
+        steps["proof"] = {"status": "incomplete", "reason": (
+            f"the range interleaves tasks: {subject(mixed[1])} changes only tests after {subject(mixed[0])} changed "
+            "code, so reverting every fix at once proves no single fix. Pass fix_commits per fix (verify or "
+            "revert_proof), or prove each fix with revert_proofs")}
     else:
         try:
-            p = revert_proof(b, h, command, repo=str(r), timeout=timeout) if kind == "fix" else \
-                test_first(b, h, command, repo=str(r), timeout=timeout)
+            p = revert_proof(b, h, command, repo=str(r), timeout=timeout, fix_commits=fix_commits) \
+                if kind == "fix" else test_first(b, h, command, repo=str(r), timeout=timeout)
             steps["proof"] = {"status": "pass" if p["proved"] else "fail", "line": p.get("line", ""),
                               "problems": p.get("problems", [])}
         except ToolError as e:
@@ -1015,15 +1208,15 @@ def verify(base: str, head: str = "HEAD", kind: str = "fix", test_command: str |
     steps["weakened"] = {"status": "pass" if not cw["unexcused"] else "fail", "hits": cw["unexcused"],
                          "excused": len(cw["excused"])}
     failed = [k for k, s in steps.items() if s["status"] == "fail"]
-    not_run = [k for k, s in steps.items() if s["status"] == "not run"]
+    not_run = [k for k, s in steps.items() if s["status"] in ("not run", "incomplete")]
     verdict = "fail" if failed else ("incomplete" if not_run else "pass")
     parts = []
     for k, s in steps.items():
         if s["status"] == "fail":
-            detail = (s.get("problems") or s.get("hits") or [f"exit {s.get('exit')}"])[0]
-            parts.append(f"{k} failed ({str(detail)[:160]})")
-        elif s["status"] == "not run":
-            parts.append(f"{k} not run ({str(s.get('reason'))[:120]})")
+            detail = "; ".join(s.get("problems") or s.get("hits") or [f"exit {s.get('exit')}"])
+            parts.append(f"{k} failed ({str(detail)[:240]})")
+        elif s["status"] in ("not run", "incomplete"):
+            parts.append(f"{k} {s['status']} ({str(s.get('reason'))[:400]})")
         else:
             parts.append(f"{k} {s['status']}")
     if verdict == "pass" and steps["tests"]["status"] == "none" and steps["proof"]["status"] == "none":
@@ -1042,6 +1235,7 @@ def check_coverage(repo: str | None = None, update: bool = False, timeout: int =
     percentage points fails, with both numbers. update=True raises the baseline when the run passes and is higher,
     writing {"percent", "commit", "updated"}; it never lowers it (commit the file with the change). Off, and quiet,
     while coverage.command is "". Refused while the project's .proofmark.toml is untrusted: the user trusts it first."""
+    _check_timeout(timeout)
     r = resolve_repo(repo)
     cfg = _cfg(r)
     if not cfg.feature("coverage"):

@@ -211,10 +211,10 @@ proofmark itself.
 | `project_config` | The project's settings as the tools read them: every value and where it came from, any problems in the file, notes for a missing `rules.file` or `changelog.file`, and the trust state (`trusted`; when false, `untrusted_commands`, `untrusted_settings` and the `trust_command` to run). |
 | `review_package` | Writes the review file for `base..head` and returns risk lines (`review.risks`) and deleted guard lines (`review.guard_pattern`), which the file also lists before its diff. Past 800 lines it says to read the file in parts. `out` must be a `.md` file under the system temp folder, outside the repository, and new or an earlier `review-*.md`. |
 | `check_weakened` | What can turn a check green without fixing anything: deleted tests, removed assertions, new skips, dropped CI steps, a loosened coverage ratchet (the baseline lowered, deleted or moved, the tolerance raised, the command or pattern changed), and any change to `.proofmark.toml` (the owner merges those). A hit with `weakened: <reason>` beside it is excused, except a settings-file change. |
-| `select_tests` | Which test files a diff touches, from `tests.map`, `tests.rules` and `tests.line_rules`, plus every test file that names a changed file by its path or file name (`tests.mentions`), with the `tests.run_one` command to run them. It always says `trusted`; while the file is untrusted, `command` is empty and a `trust` note says why. |
-| `verify` | The gates at "verification before completion" in one call, without touching the working tree: `select_tests` and a run of its command (in a temporary worktree at head), the proof for `kind` (`fix`: `revert_proof`; `feature`: `test_first`; `other`: none) and `check_weakened`. Returns `pass`, `fail` or `incomplete` with a one-line summary and each step's failures. `test_command` overrides the selected command. |
+| `select_tests` | Which test files a diff touches, from `tests.map`, `tests.rules` and `tests.line_rules`, plus every test file that names a changed file by its path or file name (`tests.mentions`), with the `tests.run_one` commands to run them: `command` runs them all in one call, `commands` one per file (the form for a runner that takes one file, such as `python {files}`). It always says `trusted`; while the file is untrusted, `command` is empty and a `trust` note says why. |
+| `verify` | The gates at "verification before completion" in one call, without touching the working tree: `select_tests` and a run of each of its `commands` (in a temporary worktree at head), the proof for `kind` (`fix`: `revert_proof`; `feature`: `test_first`; `other`: none) and `check_weakened`. Returns `pass`, `fail` or `incomplete` with a one-line summary and each step's failures. `test_command` overrides the selected commands. `fix_commits` goes to `revert_proof`; without it, a `fix` range that interleaves tasks (a tests-only commit after a code commit) leaves the proof `incomplete`. |
 | `revert_proof` | In a temporary worktree, reverts a fix's non-test files and runs the test command you give: it must fail, then pass with the fix restored. `fix_commits` names the commits of one fix when a branch interleaves several tasks' tests and fixes: only their non-test changes are reverted, on top of head, so each test stays as it is at head. With `PROOFMARK_TEST_PYTHON` set, `python`/`python3` in the test commands every tool builds or runs is that interpreter. |
-| `revert_proofs` | Several `revert_proof` runs at once, each in its own temporary worktree, `parallel` at a time (default `long_check.parallel`, or `PROOFMARK_LONG_CHECK_PARALLEL`). For a batch whose tests are slow. |
+| `revert_proofs` | Several `revert_proof` runs at once, each in its own temporary worktree, `parallel` at a time (default `long_check.parallel`, or `PROOFMARK_LONG_CHECK_PARALLEL`). For a batch whose tests are slow. A malformed proof refuses the call; an error while running one is reported in its result. Each line in `lines` names its test command. |
 | `test_first` | With `base` the feature's branch point, finds the first commit in `base..head` that changes code (merges skipped), checks that the commit before it changed only tests, and runs the test command there (it must fail) and at head (it must pass), in a temporary worktree. A test file that lost lines after the code fails the proof. |
 | `check_coverage` | The coverage ratchet. Runs `coverage.command`, reads the total, and fails when it falls more than `coverage.tolerance` below the baseline. With `update=True` it raises the baseline in `coverage.baseline_file`, never lowers it. Off while `coverage.command` is empty; refused while the file is untrusted. |
 | `self_check` | One line per class in `selfcheck.classes`, with N/A filled in where the diff can't touch a class. |
@@ -223,7 +223,7 @@ proofmark itself.
 | `metrics_report` | Per agent and period, or `by="change"` for what each branch or pull request cost, with a weighted cost column. |
 | `delegate_start`, `delegate_status`, `delegate_cancel` | Hand a review (a second opinion) or a self-contained change to the Antigravity CLI (`agy`), check on it, stop it. Off unless the project sets `delegate.enabled` and the file is trusted. See [Delegation to Antigravity](#delegation-to-antigravity). |
 | `models` | The model and effort for each role, and the `agent_options` to pass into the agent call. `size`, `risk` and `escalate` shift the pick for the job at hand. When delegation is on, it also checks which Antigravity models are available and their quota. |
-| `ci_status` | Each scheduled workflow's last finished run on the default branch, and which failed, with the `gh` command that prints a failed run's log. For the start of a session. It reads GitHub through `gh` and changes nothing. |
+| `ci_status` | Each scheduled workflow's last finished run on the default branch, and which failed, with the `gh` command that prints a failed run's log. For the start of a session; a project with no GitHub remote gets a line saying so. It reads GitHub through `gh` and changes nothing. |
 | `github_issues` | For a pull request or branch: which issues it will close, and with `github.milestones` what is left on its milestone. After the merge, the `gh` commands that close the rest. It reads GitHub through `gh` and changes nothing. |
 
 ### On /mcp/dev
@@ -235,7 +235,7 @@ configuration it sees). These are for working on proofmark; see [CONTRIBUTING.md
 ### How the tools behave
 
 - Every repository tool takes `repo`, the checkout or worktree to work in. Without it, a tool uses `PROOFMARK_REPO`,
-  and refuses when neither is set.
+  and refuses when neither is set. An empty `repo` is refused, never taken for `PROOFMARK_REPO`.
 - Every call reads that repository's `.proofmark.toml`, cached until the file changes. Without a file the defaults
   apply and the result says so under `config`. Problems in the file come back under `config_problems`, and the tool
   still runs.
@@ -475,7 +475,7 @@ shell can still run anything you let it run.
 | `models` | `agy`, to list models and quota, only when delegation is on. |
 | `github_issues`, `ci_status`, `metrics_report` with `github` | `gh`, read-only. |
 | `check_weakened`, `review_package` | The plugin's own shell scripts, which run `git`, `grep`, `awk` and Python. |
-| `verify` | The selected tests' command (from a trusted file, or the `test_command` the caller passes), with `sh -c`, in a temporary worktree; then `revert_proof` or `test_first`. |
+| `verify` | The selected tests' commands (from a trusted file, or the `test_command` the caller passes), with `sh -c`, in a temporary worktree; then `revert_proof` or `test_first`. |
 | The gates skill | Your agent runs the project's test, long-check, app-test and deploy commands; from an untrusted file, only with your OK. |
 | The model-routing hook | `python3` (or `python`) on `hooks/route_agent.py`, before every Agent call in Claude Code. It can refuse a Superpowers call, naming the fields to resend, and never changes one. It runs none of the project's commands. To read the project's `.proofmark.toml` (only to raise a review's model, so an untrusted file can't lower one) it runs `git` in the session's folder, and it reads a diff file a review's prompt names. The risk check needs Python 3.11 and is skipped on older ones. |
 
@@ -506,7 +506,7 @@ That is a machine setting, never a repository key, and every result reports whic
 | The project checkout | `.proofmark.toml` (by `init`, never over one); the coverage baseline file (`check_coverage` with `update=True`); a branch per delegated job | you, the tools |
 | Untracked files in the checkout, listed in `.git/info/exclude` | the skill copies and MCP configs for agents other than Claude Code | `bootstrap.py skills` and `connect` |
 | `<checkout>-delegate/` | delegated jobs' worktrees | `delegate_start` |
-| The system temp folder | review files; the temporary worktrees of `revert_proof`, `test_first` and `verify` (`proofmark-verify-*`), removed afterwards | the tools |
+| The system temp folder | review files (each written beside its path first, then put in place); the temporary worktrees of `revert_proof`, `test_first` and `verify` (`proofmark-verify-*`), removed afterwards | the tools |
 | `~/.config/proofmark/trusted.json` | the trust store | `trust`, and `trust_project` when you say yes |
 | `~/.cache/proofmark/delegate/` | each job's `job.json` (with the full prompt and agy's arguments), `prompt.md` and logs; the models cache | `delegate_start`, `models` |
 | `~/.claude/proofmark-metrics.jsonl` | escaped bugs, and review rounds logged with `metrics round` (the app tester's, and the old workflow's before 0.7.0) | `metrics_escaped`, the `metrics` script |

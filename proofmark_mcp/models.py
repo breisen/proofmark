@@ -53,8 +53,9 @@ def claude_short() -> bool:
 
 
 def project_config(repo: str | None = None) -> rc.Config | None:
-    """The project's settings: `repo`, else $PROOFMARK_REPO. None when neither names one (the defaults apply)."""
-    if not repo and not os.environ.get("PROOFMARK_REPO"):
+    """The project's settings: `repo`, else $PROOFMARK_REPO. None when neither names one (the defaults apply). An
+    empty `repo` is refused (resolve_repo), never read as "no repository"."""
+    if repo is None and not os.environ.get("PROOFMARK_REPO"):
         return None
     return rc.load(resolve_repo(repo))
 
@@ -326,6 +327,11 @@ def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, esca
                      "the Claude pick")
     if ask:
         res["ask_first"] = ask
+    if not c_pick and not a_pick:
+        # Every pick is null: say what to do instead of leaving the caller to read passed_over.
+        notes.append("no model is available for this role here (see passed_over): "
+                     + ("skip the second opinion and say so in the report" if entry["role"] == "second-opinion"
+                        else "ask the owner which model to use" + (" (ask_first offers one)" if ask else "")))
     if notes:
         res["notes"] = notes
     return res
@@ -345,7 +351,9 @@ def models(role: str | None = None, refresh: bool = False, size: str | None = No
     the role's ladder. A model in the project's models.ask_first is offered, never picked: ask the owner before using
     it. repo: the project whose .proofmark.toml applies (default $PROOFMARK_REPO; defaults without either).
     Each role has `model` and `effort` (the Claude pick) and `agent_options` ({"model", "effort"}): pass those into the
-    agent or workflow stage's options, never letting an agent inherit the session's model.
+    agent or workflow stage's options, never letting an agent inherit the session's model. They are null for a role
+    with no Claude pick (second-opinion is another family's); when its Antigravity pick is null too, a note says what
+    to do (for second-opinion: skip it and say so in the report).
     A `role` the project's own table lacks but the bundled table has (pr-verifier, for a table from before 0.4.0)
     comes from the bundled table, with a note saying so."""
     cfg = project_config(repo)

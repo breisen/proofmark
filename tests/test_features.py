@@ -216,7 +216,12 @@ class WeakenedBaseline(Repo):
         self.base = self.commit("start")
 
     def check(self):
-        return t.check_weakened(self.base, "HEAD", repo=str(self.path))
+        """check_weakened with its settings-file flag set aside (these tests change .proofmark.toml on purpose; the
+        flag has its own test), so each judges only the coverage ratchet."""
+        r = t.check_weakened(self.base, "HEAD", repo=str(self.path))
+        r["unexcused"] = [h for h in r["unexcused"] if not h.startswith(".proofmark.toml changed")]
+        r["clean"] = not r["unexcused"] and not r["excused"]
+        return r
 
     def test_lowered_baseline_is_a_hit(self):
         self.write(".proofmark-coverage.json", self.BASE.replace("85.0", "80.5"))

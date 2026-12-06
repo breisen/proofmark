@@ -535,7 +535,8 @@ class ConfigTests(unittest.TestCase):
         s = t.self_check(base="HEAD~1", head="HEAD", repo=f["path"])
         self.assertEqual(s["applies"], {}, s["applies"])
         self.assertEqual(t.select_tests(base="HEAD~1", head="HEAD", repo=f["path"])["unmapped"], [])
-        self.assertTrue(t.check_weakened(base="HEAD~1", head="HEAD", repo=f["path"])["clean"])
+        cw = t.check_weakened(base="HEAD~1", head="HEAD", repo=f["path"])
+        self.assertEqual([h.split(":")[0] for h in cw["unexcused"]], [".proofmark.toml changed"])  # adopting is the owner's
 
     def test_without_a_file_the_defaults_apply_and_the_result_says_so(self):
         f = configured(self, "fix", None)

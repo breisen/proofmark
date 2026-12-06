@@ -14,7 +14,9 @@ worktree) to every tool.
 
 `project_config` once: the project's firm rules (`rules.file`, `rules.extra`), its test commands, and whether its
 `.proofmark.toml` is trusted. While it is untrusted, show the user each command it sets and run it only with their OK.
-Never trust the file yourself.
+Never trust the file yourself. When the user asks for it to be trusted, call `trust_project`: their client shows them
+every command and asks them, and only their yes there records it; if it returns `trust_command` instead (the client
+can't ask), give them that to run.
 
 ## At "verification before completion"
 

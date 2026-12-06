@@ -394,10 +394,19 @@ def check_weakened(base: str, head: str = "HEAD", repo: str | None = None) -> di
             if re.search(r"weakened:\s*\S", ln) and not section.startswith("Coverage ratchet loosened"):
                 excused.append(ln)
     unexcused = [h for h in hits if h not in excused]
+    output = res["stdout"].rstrip()
+    # The settings file sets the commands and the checks' own patterns, so a change to it is the owner's to review
+    # and merge; no line comment can excuse it.
+    if rc.FILENAME in _changed(r, base, head, "ACMRD"):
+        hit = (f"{rc.FILENAME} changed: it sets the project's commands and the checks' patterns, so the owner reviews "
+               "and merges this change themselves")
+        unexcused.append(hit)
+        output = (output + "\n\n" if output else "") + "Settings file changed (the owner merges it):\n" + hit
+    clean = res["exit"] == 0 and not unexcused
     return _noted({
-        "exit": res["exit"], "clean": res["exit"] == 0, "unexcused": unexcused, "excused": excused,
-        "output": res["stdout"].rstrip(),
-        "verdict": "clean" if res["exit"] == 0 else ("all hits excused" if not unexcused else f"{len(unexcused)} hit(s) need a reason"),
+        "exit": res["exit"] if res["exit"] else (0 if clean else 1), "clean": clean, "unexcused": unexcused,
+        "excused": excused, "output": output,
+        "verdict": "clean" if clean else ("all hits excused" if not unexcused else f"{len(unexcused)} hit(s) need a reason"),
     }, _cfg(r))
 
 

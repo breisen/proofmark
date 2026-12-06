@@ -173,8 +173,10 @@ skill's core keeps its budget test.
   `.mcp.json` at the repository root, which Claude Code would also load as this repository's own config (#26). No separate plugin repository and no installers
   while there is one user. (rust-port.md's `bin/` vs `exe/` question: `exe/` works on claude.ai and Cowork too.)
 - **Phase 0 spike first:** a one-tool rmcp server shipped as the plugin, started by Claude Code on the laptop (the
-  extensionless launcher path on Windows) and the container. This needs a Rust toolchain on the container, which
-  needs the owner's OK (the rustup install was blocked by the permission check).
+  extensionless launcher path on Windows) and the container. The container gets its Rust toolchain from its image
+  (owner, 2026-12-06): rustup with the minimal profile plus clippy and rustfmt, installed for the `claude` user (or
+  under `/opt/rust` if the home folder is a mounted volume), on the PATH. Debian 12's gcc and linker are already
+  there. The laptop gets rustup's Windows installer.
 - **Delegation on Windows** is the riskiest code: detached processes, kill tree, the one-job lock. It gets its own
   slice and tests on both systems.
 
@@ -285,7 +287,8 @@ Decided by the owner on 2026-12-06:
 - **Kept from the cut list:** the coverage ratchet, metrics_next and metrics_escaped. The HTTP server stays cut.
 - **Gateway:** kept for extra usage from gateway-served models, as the last phase before cutover (§3).
 
+- **Toolchain:** Rust comes with the container's image (§5), which the owner updates.
+
 Open:
 
-1. **Toolchain:** OK to install Rust (rustup, minimal profile) on the container?
-2. **Size:** with the additions, check 1.0's scope against §1's target with a per-phase build plan before coding.
+1. **Size:** with the additions, check 1.0's scope against §1's target with a per-phase build plan before coding.

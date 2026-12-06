@@ -434,6 +434,23 @@ class Transcripts(unittest.TestCase):
         agents = next(iter(self.report(repo)["agents"].values()))
         self.assertEqual((agents["agents"], agents["full_long_check_per_agent"]), (2, 1.0))
 
+    def test_a_listing_typed_another_way_is_not_a_full_run(self):
+        # run_pattern matches python or python3, flags and a path before tests/; list_parts spells out one form.
+        repo = git_repo(self.tmp / "app", '[long_check]\ncommand = "python3 tests/ui_check.py --part {part}"\n'
+                                          'list_parts = "python3 tests/ui_check.py --parts"\n'
+                                          "run_pattern = '\\bpython3?(?:\\s+-[A-Za-z]+)*\\s+(?:\\S*/)?tests/ui_check\\.py\\b'\n")
+        lead = self.tmp / "claude" / "projects" / encode(repo) / "s1"
+        write(lead / "subagents" / "agent-a.jsonl", [
+            call("a1", "2026-12-01T10:00:00Z", "claude/a", 1000),
+            bash("2026-12-01T10:01:00Z", "claude/a", "t1", "python tests/ui_check.py --parts", "a2"),
+            bash("2026-12-01T10:02:00Z", "claude/a", "t2", "python3 -I tests/ui_check.py --parts", "a3"),
+            bash("2026-12-01T10:03:00Z", "claude/a", "t3", "cd /x && python3 /x/tests/ui_check.py --parts | head", "a4"),
+            bash("2026-12-01T10:04:00Z", "claude/a", "t4", "python3 -I tests/ui_check.py --part views", "a5"),
+            bash("2026-12-01T10:05:00Z", "claude/a", "t5", "python3 tests/ui_check.py", "a6"),  # the one full run
+        ])
+        agents = next(iter(self.report(repo)["agents"].values()))
+        self.assertEqual((agents["agents"], agents["full_long_check_per_agent"]), (1, 1.0))
+
 
 class CheckWeakenedSettings(unittest.TestCase):
     """check-weakened reads tests.dirs, tests.assert_pattern, tests.skip_patterns, code.paths, ci.paths and

@@ -179,6 +179,7 @@ LONG_RUN = None
 PART_FLAG = None        # the flag before {part} in long_check.command ("--part"), or "" when {part} stands alone
 PART_WORDS = 0          # the words long_check.command has after its first two, {part} left out
 LIST_RUN = None         # long_check.list_parts as a regex: a run that only lists the parts
+LIST_ARGS = []          # list_parts' words after the run pattern ("--parts"): a run with these lists the parts
 EXPERIMENTS = {}        # [experiments]: switch -> on, stored on every record
 MODELS_FILE = ""        # models.file, resolved; "" = the bundled models.json beside this script's folder
 
@@ -192,7 +193,7 @@ transcript_globs = proofmark_config.transcript_globs
 def setup(repo, all_projects=False):
     """Read the project's settings into the module's globals."""
     global CFG, PROJECT, ALL_PROJECTS, REPO, BUG_LABEL, TRANSCRIPTS, TARGETS, PEAK, MAX_ROUNDS, PLACEHOLDER
-    global LONG_RUN, PART_FLAG, PART_WORDS, LIST_RUN, EXPERIMENTS, MODELS_FILE
+    global LONG_RUN, PART_FLAG, PART_WORDS, LIST_RUN, LIST_ARGS, EXPERIMENTS, MODELS_FILE
     CFG = cfg = proofmark_config.load(repo)
     EXPERIMENTS = {k: bool(cfg.get(f"experiments.{k}")) for k in SWITCHES}
     f = cfg.get("models.file")
@@ -222,6 +223,10 @@ def setup(repo, all_projects=False):
             PART_FLAG, PART_WORDS = "", max(0, len(words) - 3)
     LIST_RUN = re.compile(r"\s+".join(re.escape(w) for w in listing.split()) + r"(?![^\s;&|])") \
         if listing.strip() else None
+    # A run pattern can match more ways of typing the command than list_parts spells out (python3 -I, an absolute
+    # path): a listing is then known by the words list_parts puts after the pattern, as a part run is by its flag.
+    m = LONG_RUN.search(listing) if (LONG_RUN and listing.strip()) else None
+    LIST_ARGS = listing[m.end():].split() if m else []
 
 
 def long_check_run(command):
@@ -231,9 +236,10 @@ def long_check_run(command):
     if LONG_RUN is None:
         return 0, 0
     for run in LONG_RUN.finditer(command):
-        if LIST_RUN and LIST_RUN.match(command, run.start()):
-            continue
         args = re.split(r"[;&|\n]", command[run.end():], 1)[0]
+        if (LIST_RUN and LIST_RUN.match(command, run.start())) or \
+                (LIST_ARGS and args.split()[:len(LIST_ARGS)] == LIST_ARGS):
+            continue
         if PART_FLAG:
             part = re.search(r"(?:^|\s)" + re.escape(PART_FLAG) + ("" if PART_FLAG.endswith("=") else r"(?:\s|=|$)"),
                              args)

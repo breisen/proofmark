@@ -27,6 +27,10 @@ Brings proofmark level with sanguity-workflow 0.11.2, so Sanguity can move to pr
 - **Settings edits were missed when two writes shared an mtime.** `.proofmark.toml` was cached by its modification
   time, which ZFS (and filesystems with coarse timestamps) can give two quick writes alike, so an edit could return
   the previous file's settings. It is now cached by its content.
+- **A long-check listing typed another way counted as a full run.** `metrics` knew a listing only when it was typed
+  exactly as `long_check.list_parts`, so `python ... --parts`, `python3 -I ... --parts` or an absolute path each
+  counted as a full run wherever `long_check.run_pattern` matches those forms. A run whose arguments start with the
+  words `list_parts` puts after the run pattern is now a listing too.
 
 ## 0.4.0 - 2026-12-05
 

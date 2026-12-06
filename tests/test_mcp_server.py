@@ -28,9 +28,8 @@ from proofmark_mcp.server import (DEFAULT_PORT, DEV_PATH, MAIN_INSTRUCTIONS, MAI
 DEV_ONLY = {"fixture_repo", "run_script", "plugin_check", "metrics_log", "server_info"}
 WORKFLOW = {"project_config", "review_package", "check_weakened", "select_tests", "revert_proof", "test_first",
             "check_coverage", "self_check",
-            "verify_report", "metrics_round", "metrics_escaped", "metrics_report", "metrics_next",
-            "delegate_start", "delegate_status", "delegate_cancel", "models", "github_issues",
-            "verify_plan", "status_digest"}
+            "metrics_escaped", "metrics_report",
+            "delegate_start", "delegate_status", "delegate_cancel", "models", "github_issues"}
 
 # Answers the ten classes a project without ui.paths enables (no A11Y or DESIGN).
 GOOD_REPORT = """STATUS: done
@@ -239,72 +238,15 @@ class ToolTests(Fixtures):
 
     def test_the_instructions_name_every_tool_and_never_say_poll(self):
         self.assertNotIn("poll delegate_status", MAIN_INSTRUCTIONS)
-        for name in ("verify_plan", "status_digest", "brief"):
+        for name in WORKFLOW:
             self.assertRegex(MAIN_INSTRUCTIONS, rf"\b{name}\b")
-        self.assertIn("scratch folder brief makes", MAIN_INSTRUCTIONS)
+        self.assertIn("proofmark:gates", MAIN_INSTRUCTIONS)
 
     def in_repo(self, scenario="fix"):
         """PROOFMARK_REPO names a fixture for the rest of the test: metrics records need a project."""
         env = mock.patch.dict(os.environ, {"PROOFMARK_REPO": self.fx[scenario]["path"]})
         env.start()
         self.addCleanup(env.stop)
-
-    def test_metrics_round_next_and_log(self):
-        self.in_repo()
-        self.assertIn("No round logged", t.metrics_next("x1")["next"][0])
-        findings = [
-            {"verdict": "confirmed", "gates": True, "class": "ACC", "fix_induced": False},
-            {"verdict": "confirmed", "gates": False, "class": "DOC"},
-            {"verdict": "rejected", "gates": True, "class": "IN"},
-            {"verdict": "unresolved", "gates": True, "class": "DATA"},
-        ]
-        r = t.metrics_round(change="x1", round=1, findings=findings)
-        rec = json.loads(r["logged"].split(": ", 1)[1])
-        self.assertEqual((rec["gating"], rec["other"], rec["confirmed"], rec["rejected"], rec["unresolved"]), (1, 1, 2, 1, 1))
-        self.assertEqual(rec["classes"], ["ACC"])
-        self.assertIn("round 2", r["next"][0])
-        t.metrics_round(change="x1", round=2, gating=1, other=0, classes="ACC")
-        nxt = t.metrics_next("x1")["next"]
-        self.assertTrue(any("ACC" in x and "two" not in x for x in nxt) or any("rounds 1 and 2" in x for x in nxt), nxt)
-        t.metrics_round(change="x1", round=3, gating=2, other=0)
-        self.assertTrue(any("remove-surface" in x for x in t.metrics_next("x1")["next"]))
-        t.metrics_round(change="x1", round=5, gating=1, other=0)
-        self.assertTrue(any("tell the owner" in x for x in t.metrics_next("x1")["next"]))
-        t.metrics_round(change="x1", round=6, gating=0, other=3)
-        self.assertIn("Stop", t.metrics_next("x1")["next"][0])
-        e = t.metrics_escaped(change="x1", found_by="user", cls="data", issue=7)
-        self.assertIn('"kind": "escaped"', e["logged"])
-        with self.assertRaises(t.ToolError):
-            t.metrics_escaped(change="x1", found_by="nobody")
-        log = t.metrics_log(last=2)
-        self.assertEqual(log["total"], 6)
-        self.assertEqual(log["records"][-1]["kind"], "escaped")
-
-    def test_metrics_round_records_who_reviewed_and_who_found_what(self):
-        self.in_repo()
-        findings = [
-            {"verdict": "confirmed", "gates": True, "class": "ACC", "found_by": ["opus", "gemini-4-carbon-high"]},
-            {"verdict": "confirmed", "gates": False, "class": "DOC", "found_by": "gemini-4-carbon-high"},
-            {"verdict": "confirmed", "gates": True, "class": "IN", "found_by": "opus"},
-            {"verdict": "rejected", "gates": True, "class": "IN", "found_by": "opus"},
-            {"verdict": "unresolved", "gates": True, "class": "DATA"},
-        ]
-        r = t.metrics_round(change="m1", round=1, findings=findings, role="pr-review", model="opus", effort="high")
-        rec = json.loads(r["logged"].split(": ", 1)[1])
-        self.assertEqual((rec["role"], rec["model"], rec["effort"]), ("pr-review", "opus", "high"))
-        self.assertEqual(rec["by_model"]["opus"], {"found": 3, "confirmed": 2, "gating": 2, "rejected": 1, "only_it": 1})
-        self.assertEqual(rec["by_model"]["gemini-4-carbon-high"],
-                         {"found": 2, "confirmed": 2, "gating": 1, "rejected": 0, "only_it": 1})
-        plain = json.loads(t.metrics_round(change="m2", round=1, gating=0, other=0)["logged"].split(": ", 1)[1])
-        self.assertNotIn("model", plain)  # the old call still works, and logs nothing new
-        self.assertNotIn("by_model", plain)
-        with self.assertRaises(t.ToolError):
-            t.metrics_round(change="m3", round=1, findings=[{"verdict": "confirmed", "found_by": 3}])
-        rep = t.metrics_report(split="2000-01-01")["models"]["after"]
-        self.assertEqual(rep["round: pr-review opus high"]["rounds"], 1)
-        self.assertEqual(rep["round: pr-review opus high"]["gating"], 2)
-        self.assertEqual(rep["finder: gemini-4-carbon-high"]["only_it"], 1)
-        self.assertEqual(rep["finder: opus"]["rejected_share"], 0.33)
 
     def test_metrics_without_a_repository_never_guess_the_project(self):
         log = os.path.join(tempfile.mkdtemp(prefix="metrics-norepo-"), "log.jsonl")
@@ -313,42 +255,16 @@ class ToolTests(Fixtures):
             old = os.environ.pop("PROOFMARK_REPO", None)
             try:
                 with self.assertRaises(t.ToolError) as cm:
-                    t.metrics_round(change="42", round=1, gating=1, other=0)
-                self.assertIn("no repository", str(cm.exception))
-                with self.assertRaises(t.ToolError):
                     t.metrics_escaped(change="42", found_by="user")
+                self.assertIn("no repository", str(cm.exception))
                 with self.assertRaises(t.ToolError):
                     t.run_script("metrics", ["round", "--change", "42", "--round", "1"])
                 self.assertFalse(os.path.exists(log))  # nothing filed under the plugin folder's name
                 r = t.metrics_report(split="2000-01-01")
                 self.assertIn("every project", r["scope"])
-                self.assertIn("every project", t.metrics_next("42")["scope"])
             finally:
                 if old:
                     os.environ["PROOFMARK_REPO"] = old
-
-    def test_metrics_next_follows_the_projects_round_limits(self):
-        f = configured(self, "fix", "[review]\nremove_surface_round = 2\ntell_owner_round = 3\nmax_rounds = 4\n")
-        log = mock.patch.dict(os.environ, {"PROOFMARK_METRICS_LOG": os.path.join(f["path"], "limits.jsonl")})
-        log.start()
-        self.addCleanup(log.stop)
-        t.metrics_round(change="lim", round=2, gating=1, other=0, repo=f["path"])
-        self.assertTrue(any("remove-surface" in x for x in t.metrics_next("lim", repo=f["path"])["next"]))
-        t.metrics_round(change="lim", round=3, gating=1, other=0, repo=f["path"])
-        nxt = t.metrics_next("lim", repo=f["path"])["next"]
-        self.assertTrue(any("tell the owner" in x for x in nxt), nxt)
-        self.assertFalse(any("max_rounds" in x for x in nxt), nxt)
-        t.metrics_round(change="lim", round=4, gating=1, other=0, repo=f["path"])
-        self.assertTrue(any("max_rounds (4)" in x for x in t.metrics_next("lim", repo=f["path"])["next"]))
-        # Without a repository the defaults apply (round 4: a remove-surface pass, not yet the owner), and it says so.
-        old = os.environ.pop("PROOFMARK_REPO", None)
-        try:
-            r = t.metrics_next("lim")
-            self.assertEqual(r["config"], "no repository given; using the default settings")
-            self.assertTrue(any("remove-surface" in x for x in r["next"]), r["next"])
-        finally:
-            if old:
-                os.environ["PROOFMARK_REPO"] = old
 
     def test_metrics_report_json(self):
         r = t.metrics_report(split="2026-01-15")
@@ -924,7 +840,7 @@ class ServerTests(Fixtures):
             async with Client(build_dev_server()) as c:
                 tools = {x.name: x for x in (await c.list_tools()).tools}
             self.assertTrue(tools["check_weakened"].annotations.read_only_hint)
-            self.assertFalse(tools["metrics_round"].annotations.read_only_hint)
+            self.assertFalse(tools["metrics_escaped"].annotations.read_only_hint)
             self.assertFalse(tools["delegate_start"].annotations.read_only_hint)
             self.assertTrue(tools["delegate_start"].annotations.open_world_hint)
             self.assertTrue(tools["delegate_status"].annotations.read_only_hint)

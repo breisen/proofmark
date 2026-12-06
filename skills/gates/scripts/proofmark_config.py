@@ -212,19 +212,11 @@ DEFAULTS: dict[str, Any] = {
     "handoff": {
         "dir": "~/.proofmark/handoff/{project}",
     },
-    # Each cost cut in the workflow is off until its switch is on. Every metrics record stores the switches it was
-    # written under, so `metrics report` can compare cost and quality with each cut and without it.
-    "experiments": {
-        "role_agents": False,
-        "verify_plan": False,
-        "cheap_fix": False,
-        "review_tiers": False,
-        "lane_review": False,
-    },
 }
 
-# The [experiments] switches, in the order reports show them.
-EXPERIMENTS = tuple(DEFAULTS["experiments"])
+# The [experiments] switches went with the workflow skill (0.7.0): none now. Records written before keep theirs, and
+# `metrics report` still labels old changes by them.
+EXPERIMENTS: tuple = ()
 
 # Type of every key. Types: str, bool, int>=0, int>=1, int:LO..HI, number, regex (a str that compiles; "" allowed),
 # ere (a regex check-weakened also hands to grep -E: no Python-only syntax such as (?...), \d, \w or \s), ere-awk (the
@@ -320,7 +312,6 @@ SCHEMA: dict[str, str] = {
     "deploy.dev_command": "str",
     "deploy.dev_url": "str",
     "handoff.dir": "str",
-    **{f"experiments.{k}": "bool" for k in DEFAULTS["experiments"]},
 }
 
 # Fields of each records key: field -> (type, required). A missing optional field is filled with its empty value.

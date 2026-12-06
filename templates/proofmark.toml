@@ -274,17 +274,3 @@
 #[handoff]
 # Where a lead writes its handoff notes: a folder under your home folder. {project} becomes project.name.
 #dir = "~/.proofmark/handoff/{project}"
-
-#[experiments]
-# Cost cuts on trial, each off until the metrics show quality holds with it (`metrics report --by change`
-# compares them). Every metrics record stores which were on.
-# Role agents (proofmark:implementer, reviewer, ...) briefed by the brief tool.
-#role_agents = false
-# Verify only the findings verify_plan batches, and its 1-in-5 audit of the backlog.
-#verify_plan = false
-# A fixer only for gating findings, from the verifier's locations and repro; PR verifiers use pr-verifier.
-#cheap_fix = false
-# Review tiers (none, light, standard, deep) from the diff's risks.
-#review_tiers = false
-# In a batch, one size-capped review and one fix per lane instead of per issue.
-#lane_review = false

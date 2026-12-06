@@ -65,28 +65,23 @@ READS_JOB = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotent
 RUNS_PROJECT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 KILLS_JOB = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
 
-MAIN_INSTRUCTIONS = """Deterministic steps of the proofmark workflow (the proofmark:workflow skill). Use these
-instead of doing the step by hand. project_config first: the project's .proofmark.toml as the tools read it (its firm
-rules, test commands, which optional features are on, and any problems in the file). Then review_package (§6 step 1,
-with risk lines), check_weakened (§4, before any combine or merge), select_tests (§4, which test files a diff touches),
-revert_proof (§4, a fix's test fails with the fix reverted, in a temporary worktree), test_first (§4, a feature's
-test was committed alone first and fails there, passes at head), check_coverage (§4, the coverage ratchet, when the
-project sets coverage.command), self_check (§3, a line per self-check class the project enables),
-verify_report (Reports: an agent's report against git), metrics_round / metrics_escaped / metrics_report / metrics_next
-(Measuring and §6 step 8). status_digest gives the work's state (branch, worktrees, running jobs, the last round) in
-about 500 tokens, to read instead of rebuilding it. With experiments.verify_plan, verify_plan says which review
-findings go to verifiers and which are accepted or audited (§6 Verify plan). When the project
-sets delegate.enabled, delegate_start hands a lean brief to a second agent CLI (Antigravity's agy) in a new worktree
-and branch, to make a change or to review one; read delegate_status when its result is needed (never poll it in a
-loop) for its report, checked against git; delegate_cancel stops it. models says which model takes which job
-(models.json's roles).
-github_issues lists the issues a branch or pull request will close (set against its milestone when the project sets
-github.milestones), and after the merge gives the commands that close the rest (it reads GitHub and changes nothing).
+MAIN_INSTRUCTIONS = """proofmark's gates, beside Superpowers' process (the proofmark:gates skill says when to call
+each). project_config first: the project's .proofmark.toml as the tools read it (its firm rules, test commands,
+optional features, trust, and any problems in the file). At verification before completion: select_tests (which test
+files a diff touches, and the command to run them), revert_proof (a fix's test fails with the fix reverted, in a
+temporary worktree), test_first (a feature's test was committed alone first and fails there, passes at head),
+check_weakened (nothing quietly weakened), check_coverage (the coverage ratchet, when the project sets
+coverage.command), self_check (a line per self-check class the project enables). For a second opinion from another
+model family: models (which model takes which job, from models.json's roles), review_package (the review file for a
+range), and, when the project sets delegate.enabled, delegate_start with kind "review" on Antigravity's agy; read
+delegate_status when its result is needed (never poll it in a loop); delegate_cancel stops it. metrics_report (cost
+and quality per agent, period or change) and metrics_escaped (log a bug that got past review). github_issues lists
+the issues a branch or pull request will close, and after the merge the commands that close the rest (it reads GitHub
+and changes nothing).
 Every repository tool takes `repo`, the checkout or worktree to work in; without it $PROOFMARK_REPO is used. Each call
 reads that repository's .proofmark.toml; without one the defaults apply and the result says so under "config". Only
 delegate_start changes the repository (a new branch and worktree), and check_coverage with update=True raises the
-committed coverage baseline; otherwise only the metrics log, the models cache and the scratch folder brief makes
-under the system temp folder are written."""
+committed coverage baseline; otherwise only the metrics log and the models cache are written."""
 
 DEV_INSTRUCTIONS = MAIN_INSTRUCTIONS + """
 
@@ -131,19 +126,13 @@ def _register_workflow_tools(server: MCPServer) -> None:
     server.tool(annotations=WRITES_TMP)(t.test_first)
     server.tool(annotations=RUNS_PROJECT)(t.check_coverage)
     server.tool(annotations=READ)(t.self_check)
-    server.tool(annotations=READ)(t.verify_report)
-    server.tool(annotations=WRITES_LOG)(t.metrics_round)
     server.tool(annotations=WRITES_LOG)(t.metrics_escaped)
     server.tool(annotations=NETWORK)(t.metrics_report)
-    server.tool(annotations=READ)(t.metrics_next)
     server.tool(annotations=STARTS_AGENT)(d.delegate_start)
     server.tool(annotations=READS_JOB)(d.delegate_status)
     server.tool(annotations=KILLS_JOB)(d.delegate_cancel)
     server.tool(annotations=NETWORK)(m.models)
     server.tool(annotations=NETWORK)(gh.github_issues)
-    from . import planning as pl
-    server.tool(annotations=READ)(pl.verify_plan)
-    server.tool(annotations=READ)(pl.status_digest)
 
 
 def build_main_server() -> MCPServer:

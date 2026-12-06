@@ -191,7 +191,9 @@ def _is_code(cfg: rc.Config, p: str) -> bool:
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
-    r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    # core.quotePath off: paths with non-ASCII characters come back as they are, not C-quoted.
+    r = subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=repo, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     if check and r.returncode:
         raise ToolError(f"git {' '.join(args)} failed in {repo}: {r.stderr.strip() or r.stdout.strip()}")
     return r.stdout

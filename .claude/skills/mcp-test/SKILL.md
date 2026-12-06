@@ -28,12 +28,12 @@ Collect, so each brief is one self-contained page:
 
 ## Run
 
-1. **Black box.** `Agent` with `subagent_type` `proofmark:mcp-blackbox-tester`. The brief gives the
+1. **Black box.** `Agent` with `subagent_type` `mcp-blackbox-tester`. The brief gives the
    endpoints, the start command and the fixtures, and nothing about the implementation. Save the report as
    `1-blackbox.md`.
-2. **White box.** `subagent_type` `proofmark:mcp-whitebox-tester`. The brief gives the source and test
+2. **White box.** `subagent_type` `mcp-whitebox-tester`. The brief gives the source and test
    paths, the test command, and the black-box report in full. Save as `2-whitebox.md`.
-3. **UX.** `subagent_type` `proofmark:mcp-ux-tester`. The brief gives the endpoints, where the descriptions
+3. **UX.** `subagent_type` `mcp-ux-tester`. The brief gives the endpoints, where the descriptions
    live, the skill or workflow the server serves, and both earlier reports in full. Save as `3-ux.md`.
 
 Run them in sequence, not in parallel: the second tester's job is to settle the first's findings, and the third's

@@ -85,7 +85,8 @@ edit the user's global agent config unless they ask; `connect` writes project-le
   about three minutes. Tests use a temporary `PROOFMARK_TRUST_FILE`; never point one at the user's store.
 - The root `.mcp.json` is the plugin's own file (it uses `${CLAUDE_PLUGIN_ROOT}`). To use your working copy, use
   `python bootstrap.py connect claude --dev` or the HTTP server, not that file.
-- To test the MCP server itself, use the skill `skills/mcp-test/SKILL.md` and the three `mcp-*` agents in `agents/`.
+- To test the MCP server itself, use the skill `.claude/skills/mcp-test/SKILL.md` and the three `mcp-*` agents in
+  `.claude/agents/` (this repository's own, not shipped with the plugin).
 - To test a project's app as its users, use the skill `skills/app-test/SKILL.md` and `agents/app-user-tester.md`.
   They read `[app_test]` from the project's `.proofmark.toml` and stay off until it sets `start`.
 - Leave the version alone unless the maintainer asks for a release. Then bump `version` in

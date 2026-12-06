@@ -491,8 +491,19 @@ WORKTREE: {wt}   BRANCH: {branch}   BASE: {base}
 You work alone in this worktree; nobody can answer questions, so decide and note it under DEVIATIONS or NEEDS.
 The proofmark skill and MCP tools are set up in this worktree's .agents folder.
 Commit all your work on this branch; leave nothing uncommitted. Don't push, open pull requests, or start other agents.
-End your reply with the REPORT block exactly as the brief specifies, in plain text, with nothing after it; HEAD is the
-branch's last commit. The lead checks it against git.
+End your reply with this REPORT block (unless the brief gives its own), in plain text, with nothing after it; HEAD is
+the branch's last commit. The lead checks it against git.
+
+REPORT (under about 40 lines):
+STATUS: done | partly done | blocked
+HEAD: <sha>   COMMITS: <subjects>
+RAN: <command> exit=<n>: pass | fail | not run | blocked, with the reason   (one line each)
+REVERT PROOF: <the line revert_proof gives>   (for a fix; "n/a: feature, see TEST FIRST" or "n/a: refactor")
+TEST FIRST: <the line test_first gives for BASE..HEAD>   (for a feature; "n/a: fix" or "n/a: refactor")
+SELF-CHECK: <each class self_check returns>, each CLEAR file:line | FIXED | N/A (why)
+DEVIATIONS: <from the brief, with the reason>
+NOTICED, NOT FIXED: <one line each>
+NEEDS: <anything the lead must decide>
 """
 
 REVIEW_FOOTER = """

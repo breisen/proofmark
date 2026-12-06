@@ -14,7 +14,7 @@
     },
     {
       "role": "closing-check",
-      "what": "Reviewers of a milestone's or release's closing check (§6), one per area (`review.areas`).",
+      "what": "Reviewers of a milestone's or release's closing check, one per area (`review.areas`).",
       "claude": [["opus", "high"]],
       "risky": "security-review",
       "escalate": [["opus", "xhigh"], ["opus", "max"]],
@@ -43,7 +43,7 @@
     },
     {
       "role": "pr-review",
-      "what": "A review round on an ordinary feature or batch branch (review-round.md).",
+      "what": "A review round on an ordinary feature or batch branch.",
       "claude": [["opus", "high"], ["sonnet", "high"]],
       "small": [["opus", "medium"], ["sonnet", "high"]],
       "risky": "security-review",

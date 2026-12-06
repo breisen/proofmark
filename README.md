@@ -492,10 +492,10 @@ That is a machine setting, never a repository key, and every result reports whic
 | The project checkout | `.proofmark.toml` (by `init`, never over one); the coverage baseline file (`check_coverage` with `update=True`); a branch per delegated job | you, the tools |
 | Untracked files in the checkout, listed in `.git/info/exclude` | the skill copies and MCP configs for agents other than Claude Code | `bootstrap.py skills` and `connect` |
 | `<checkout>-delegate/` | delegated jobs' worktrees | `delegate_start` |
-| The system temp folder | review files; the temporary worktrees of `revert_proof` and `test_first`, removed afterwards | the tools |
+| The system temp folder | review files; the temporary worktrees of `revert_proof`, `test_first` and `verify` (`proofmark-verify-*`), removed afterwards | the tools |
 | `~/.config/proofmark/trusted.json` | the trust store | `trust`, and `trust_project` when you say yes |
 | `~/.cache/proofmark/delegate/` | each job's `job.json` (with the full prompt and agy's arguments), `prompt.md` and logs; the models cache | `delegate_start`, `models` |
-| `~/.claude/proofmark-metrics.jsonl` | escaped bugs, and review rounds logged before 0.7.0 | `metrics_escaped` |
+| `~/.claude/proofmark-metrics.jsonl` | escaped bugs, and review rounds logged with `metrics round` (the app tester's, and the old workflow's before 0.7.0) | `metrics_escaped`, the `metrics` script |
 | `~/.claude/proofmark-suggestions.db` | post-mortem entries, only where the post-mortem is used | the `suggestion-box` script |
 | `~/.claude/proofmark-routing.jsonl` | for each Agent call it reads: time, session and agent ids, the session's folder, the agent type, the description (first 120 characters), the stage, the model in and out, the risks found, and any error | the model-routing hook |
 | `~/.proofmark/handoff/<project>/` | handoff notes, when a session ends mid-task and there's no tracking issue or ledger | the agent |
@@ -566,7 +566,7 @@ never written, and only its own entries are replaced. When git fails in the chec
 ownership"), nothing is written there. It never writes your user-level agent config; when that is needed, it prints
 what to add.
 
-**Skill copies.** `python bootstrap.py skills` copies the workflow and post-mortem skills to the checkout's
+**Skill copies.** `python bootstrap.py skills` copies the gates and post-mortem skills to the checkout's
 `.agents/skills/proofmark` and `.agents/skills/proofmark-post-mortem`, untracked and marked with the version they came
 from. Run it again after updating this repository, and never edit a copy. A new git worktree starts without the
 copies and configs: run `skills --all-worktrees` (or `--repo <worktree>`).

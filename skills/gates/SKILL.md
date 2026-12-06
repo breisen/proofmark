@@ -7,7 +7,8 @@ description: proofmark's gates for a change, beside Superpowers' process. Use at
 
 Superpowers drives the work: plans, test first, a subagent per task with its reviews, verification before
 completion, finishing a branch. proofmark adds the checks a prompt can't enforce: proofs against git and the
-project's own settings. Run them at the two points below and report each result. Pass `repo` (your checkout or
+project's own settings. Run them at the two points below and report each result. Without Superpowers (another agent, a delegated job),
+the same points are: before you say a change is done, and before it is merged. Pass `repo` (your checkout or
 worktree) to every tool.
 
 ## Before you start

@@ -38,8 +38,8 @@ must never say to its users (from `rules.file` and `rules.extra`), nothing about
 
 ## After
 
-- Its findings go through the verifier (§6 step 4) and are sorted with the area reviewers' (§6 step 5): gating to
-  the fix agent, the rest one issue each in the backlog. A confirmed bug becomes a test before its fix is done.
+- Its findings are checked like a reviewer's and sorted with theirs: gating ones are fixed before the release, the
+  rest go to the backlog one issue each. A confirmed bug becomes a test before its fix is done.
 - Its VIABILITY verdicts of trim, fold or remove go to the owner as one list: removing a feature is their decision.
 - Log it apart: `metrics round --change "<milestone> app-test" --round 1 …`. After two milestones that ran it, tell
   the owner how many gating findings it found that the reviewers didn't, and propose keeping or dropping it.

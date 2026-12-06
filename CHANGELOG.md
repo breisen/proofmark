@@ -19,7 +19,7 @@ with instructions, the model-routing hook and the measurement. Install Superpowe
   tools to run at Superpowers' "verification before completion" and "finishing a development branch".
 - **The role agents** (implementer, fixer, reviewer, verifier, check-runner) and the **`brief`** tool and script.
 - **Tools:** `verify_plan`, `status_digest`, `metrics_round`, `metrics_next`, and `verify_report` as a tool
-  (delegation still checks agy's report with it). The main endpoint has 17 tools, down from 22 (with `verify` and `trust_project` added).
+  (delegation still checks agy's report with it). The main endpoint has 17 tools, down from 21 (with `verify` and `trust_project` added).
 - **The `[experiments]` table.** A project file that still sets it gets an unknown-key problem. Metrics records
   written before keep their switches, and `metrics report` still compares old changes by them.
 - **`skills/workflow/`** is now `skills/gates/` (its scripts and models.json moved with it).

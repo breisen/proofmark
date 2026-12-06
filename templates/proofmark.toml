@@ -47,7 +47,7 @@
 #[rules]
 # The project's firm rules. Agents read it before building.
 #file = "CONTRIBUTING.md"
-# Firm rules stated here, one sentence each. Shown by project_config and in briefs.
+# Firm rules stated here, one sentence each. Shown by project_config.
 #extra = []
 # Test and demo data is fictional, never real people's.
 #fictional_data = true
@@ -133,7 +133,7 @@
 #paths = {}
 # Per class, a regex of added lines that replaces the generic one.
 #lines = {}
-# Per class, one sentence on what it means in this project, shown by self_check and in briefs,
+# Per class, one sentence on what it means in this project, shown by self_check,
 # e.g. { NET = "Outside requests only through src/net.py, and only when the user opted in." }
 #notes = {}
 
@@ -204,7 +204,7 @@
 #command_pattern = '(run:|script:|python |pytest|npm |make )'
 
 #[schema]
-# A database schema change is a new numbered step, and the lead reserves step numbers in briefs.
+# A database schema change is a new numbered step, and the lead reserves step numbers before giving work out.
 #numbered_steps = false
 # The doc that describes the schema.
 #doc = ""

@@ -38,12 +38,11 @@ with --github, the GitHub CLI. Writes only the metrics log.
         a round number not above every round already logged for the change (gaps are fine: a round may be skipped);
         a tier below one an earlier round of the change logged (a tier only goes up within a change);
         --action stop on a round with gating findings, even fixed ones: its re-review is the next round, which logs
-        stop when it finds nothing. The counts can't say whether an unresolved finding gates; the metrics_round
-        tool, given findings, also refuses stop while one does.
+        stop when it finds nothing. The counts can't say whether an unresolved finding gates.
       "Logged for the change" means its latest stretch: records under a week apart (GAP_DAYS), the last within a
-      week, so a branch name used again later starts over (metrics_next and status_digest read the same stretch). --fixed, like the audit counts, is stored only when
+      week, so a branch name used again later starts over. --fixed, like the audit counts, is stored only when
       given. A round record whose numbers aren't whole numbers stops every command, naming its log line.
-      Every record (round and escaped) also stores the project's [experiments] switches as they were when written.
+      Records written before 0.7.0 also store the [experiments] switches they were written under.
   metrics drift [--since DATE] [--json] [--limit N]
       Which model and effort each Claude Code subagent actually ran with, against what the models table
       (models.file, or the bundled models.json; a role the project's table lacks comes from the bundled one) gives
@@ -83,8 +82,8 @@ JOBS = os.path.expanduser(os.environ.get("PROOFMARK_DELEGATE_DIR", "~/.cache/pro
 LOG = os.path.expanduser(os.environ.get("PROOFMARK_METRICS_LOG", "~/.claude/proofmark-metrics.jsonl"))
 FOUND_BY = ("owner", "dev", "review", "ci", "user")
 BY_MODEL = ("found", "confirmed", "gating", "rejected", "only_it")
-# A branch's activity more than this many days apart is two changes (a branch name used again later). Shared with the
-# server's round readers (metrics_next, status_digest) through proofmark_config.
+# A branch's activity more than this many days apart is two changes (a branch name used again later). Shared through
+# proofmark_config.
 GAP_DAYS = proofmark_config.GAP_DAYS
 # A delegated (Antigravity) job's id, in delegate_start's result as JSON (escaped or not).
 JOB_ID = re.compile(r'\\?"job\\?"\s*:\s*\\?"(\d{8}-\d{6}-[0-9a-f]{6})')
@@ -111,8 +110,9 @@ FAMILIES = ("opus", "sonnet", "haiku", "fable")
 # Review tiers in rising order, and what a round says comes next.
 TIERS = ("none", "light", "standard", "deep")
 ACTIONS = ("stop", "re-review", "escalate", "tell-owner")
-# The [experiments] switches (see proofmark_config.EXPERIMENTS); a record without them predates the switches: all off.
-SWITCHES = proofmark_config.EXPERIMENTS
+# The [experiments] switches records written before 0.7.0 carry (the table went in 0.7.0, so new records carry none);
+# kept here to read those records. A record without them predates the switches: all off.
+SWITCHES = ("role_agents", "verify_plan", "cheap_fix", "review_tiers", "lane_review")
 # drift: a role agent's name -> the models-table roles it may stand for, first found wins (then, for a ROLE_GROUPS
 # pair, the one the run fits); and a Workflow phase or description's first word -> the same. Anything else that names
 # a role in the table is that role.
@@ -195,7 +195,7 @@ def setup(repo, all_projects=False):
     global CFG, PROJECT, ALL_PROJECTS, REPO, BUG_LABEL, TRANSCRIPTS, TARGETS, PEAK, MAX_ROUNDS, PLACEHOLDER
     global LONG_RUN, PART_FLAG, PART_WORDS, LIST_RUN, LIST_ARGS, EXPERIMENTS, MODELS_FILE
     CFG = cfg = proofmark_config.load(repo)
-    EXPERIMENTS = {k: bool(cfg.get(f"experiments.{k}")) for k in SWITCHES}
+    EXPERIMENTS = {}  # no switches since 0.7.0; old records keep theirs
     f = cfg.get("models.file")
     if f:
         f = os.path.expanduser(f)

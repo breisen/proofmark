@@ -107,7 +107,7 @@ From rust-port.md, "Efficiency in the architecture", "Context cost" and phase 6:
 | **Scripting client** (typed Python module) | **Later** | Composites and the CLI's JSON cover the known chains first; add it if transcripts show agents struggling to script the CLI. |
 | **Context pack** | **Later** | Unmeasured; regex first, tree-sitter later. |
 | **review_plan** | **Keep** | The review tier from the diff's risks, which reviewers get which slices, and (after the round) which findings go to verifiers. The tool form of review tiers and lane review. |
-| **Gateway adapter** (OmniRoute, OpenAI-compatible) | **Keep**, last phase before cutover (owner, 2026-12-06) | For extra usage from models a gateway serves, within each provider's terms: gateway models as fallback choices in models when a role's subscription model is low on quota, a delegation backend (an agent CLI configured for the gateway) for second opinions and search jobs, and the gateway's quota, cost and health in models, metrics and status. As in rust-port.md: machine settings only (`PROOFMARK_GATEWAY*`, never `.proofmark.toml`), a read-only key, no prompts routed through it by proofmark, no pooled accounts or limit rotation. Off until the owner sets it up. |
+| **Gateway adapter** (OmniRoute, OpenAI-compatible) | **1.1** (owner, 2026-12-06) | For extra usage from models a gateway serves, within each provider's terms: gateway models as fallback choices in models when a role's subscription model is low on quota, a delegation backend (an agent CLI configured for the gateway) for second opinions and search jobs, and the gateway's quota, cost and health in models, metrics and status. As in rust-port.md: machine settings only (`PROOFMARK_GATEWAY*`, never `.proofmark.toml`), a read-only key, no prompts routed through it by proofmark, no pooled accounts or limit rotation. Off until the owner sets it up. |
 | **file_findings, release_bar, land_draft, `proofmark edit`, mined post-mortems** | **Later** | As in rust-port.md. |
 | **Agent-watching label on PRs** (#10) | **Keep**, small | land_check and ci_wait set and clear it. |
 
@@ -135,7 +135,7 @@ The kept ones reuse the ledger, job runner and models table, or are skill change
 |---|---|---|
 | **Re-review only what changed** | **Keep** | From round 2 on, a reviewer gets the diff since the head the last round reviewed, plus the context of each fix, not the whole package again. Rounds are recorded in the ledger with the tree id they reviewed; `review_package --since-round N` builds the slice. A round that touches a risk path (review.risks) or deletes a guard still gets the full package. Review rounds are the costliest stage; this cuts their input most. |
 | **Escapes recorded from red CI** | **Keep** | metrics_escaped was never called by hand. ci_wait and land_check see every red CI run: a failure on main, or one on a PR whose local checks were green, is recorded as an escape with its job, first error block and the change that caused it, keyed by a fingerprint of the error so repeats count. `proofmark metrics escapes` lists them by class; a class that escapes three times is proposed (never added silently) as a `selfcheck.notes` line or a `tests.rules` entry for the owner to accept. #11 and #19 are the model cases. |
-| **CI's jobs run locally first** | **Keep** | `proofmark ci local` reads the project's CI workflow (the same YAML parser as the CI diff), and runs the jobs and steps that can run here through the job runner, skipping steps that need secrets or services and saying which. land_check runs it before the push; ci_wait still judges the real CI. #11 and #19 each cost a CI round a local run would have caught. |
+| **CI's jobs run locally first** | **1.1** | `proofmark ci local` reads the project's CI workflow (the same YAML parser as the CI diff), and runs the jobs and steps that can run here through the job runner, skipping steps that need secrets or services and saying which. land_check runs it before the push; ci_wait still judges the real CI. #11 and #19 each cost a CI round a local run would have caught. |
 | Mutation testing on changed lines | Later | Stronger than revert proof per line; needs a mutator per language (cargo-mutants, mutmut). |
 | **A different model family on every gating round** | **Keep** | #20: Gemini found a gating bug three Opus rounds missed. A `second-opinion` role in the models table and a skill rule: every round with a gating finding, and round 1 of a risky change, also goes to the other family through delegation. Quota-aware fallback decides; when its quota is out, it runs on the final package before merge rather than being skipped. Never blocks a round from starting. |
 | Experiments that run themselves | Cut | There are no switches (§3: the experiments are always on). |
@@ -225,17 +225,17 @@ enforcement.
 3. **Core**: config, git, processes, regex, ledger, with the edge-case tests.
 4. **Checks**: weakened (with the YAML diff), review package (sliced), selection, revert proof, test first,
    self-check; CLI first, then MCP.
-5. **Jobs**: job runner (with part maps), `proofmark test` (with the flaky list), ci_wait, delegation,
-   `proofmark ci local`.
-6. **Composites**: verify_change, land_check (with the local CI run); compact results; review slices since the last
+5. **Jobs**: job runner (with part maps), `proofmark test` (with the flaky list), ci_wait, delegation.
+6. **Composites**: verify_change, land_check; compact results; review slices since the last
    round.
 7. **Metrics and suggestions**: rounds, index, reports, escapes recorded from red CI, the suggestion box; models with
    quota fallback and the second-opinion role; weighted cost per change and the drift line; `proofmark brief`.
 8. **Skills and role agents rewritten** for the new tools, with the start-up budget test, batched verifiers and the
    fixed report formats, and with the second opinion per gating round, landing per area and the mockup
    step; Sanguity's config migrated (and its part map written); one real change end to end.
-9. **Gateway**: the OmniRoute adapter first (quota, cost, health, fallback models), then the delegation backend.
-10. **Cutover**: release job, plugin switches to the binary, Python removed.
+9. **Cutover**: release job, plugin switches to the binary, Python removed.
+10. **1.1**: the gateway (the OmniRoute adapter first, then the delegation backend), `proofmark ci local`, fuller CI
+    triage.
 
 Steps 4, 5 and 7 can run in parallel lanes once the core exists.
 
@@ -255,7 +255,7 @@ fixed by a test or a skill rule written before the code that could break it agai
 | 8 | A re-indent of a shared file collided with an open PR | Skill rewrite checklist: before a structural edit of a shared file, check open PRs touching it; land the edit alone and first. |
 | 9 | check-weakened flagged a CI line that was only extended | The YAML diff compares commands by tokens; the token-superset rule is a test. |
 | 10 | No way to tell an open PR is being watched | Agent-watching label, set and cleared by land_check and ci_wait. |
-| 11 | A CI-only layout hid a change to a shared line | `proofmark ci local` runs CI's own jobs before the push. The duplicate preludes are Sanguity's to fix. |
+| 11 | A CI-only layout hid a change to a shared line | Sanguity's to fix (the duplicate preludes). In 1.1, `proofmark ci local` runs CI's own jobs before the push. |
 | 12 | Regex guards over CI YAML kept missing edits | check_weakened parses the YAML (§3). Sanguity's own test should too. |
 | 13 | A bundle issue's label hid a security sub-item | Skill rewrite checklist: a bundle takes its most serious sub-item's label, or security items get their own issue. |
 | 14 | Fable was picked by default | The models table picks no Fable; it is ask-first only. Test. |
@@ -288,8 +288,7 @@ Decided by the owner on 2026-12-06:
 - **Kept from the cut list:** the coverage ratchet, metrics_next and metrics_escaped. The HTTP server stays cut.
 - **Gateway:** kept for extra usage from gateway-served models, as the last phase before cutover (§3).
 - **Toolchain:** Rust comes with the container's image (§5), which the owner updates.
+- **Release split** ([build-plan.md](build-plan.md)): 1.0 replaces Python (about 15,000 lines); the gateway, `ci
+  local` and fuller CI triage follow in 1.1.
 
-Open:
-
-1. **Release split** ([build-plan.md](build-plan.md)): 1.0 replaces Python (about 15,000 lines); the gateway, `ci
-   local` and fuller CI triage follow in 1.1. Or everything in 1.0?
+Nothing is open. The design is ready for the owner's final read and approval.

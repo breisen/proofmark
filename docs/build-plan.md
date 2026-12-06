@@ -1,6 +1,6 @@
 # proofmark 1.0: build plan
 
-Status: **draft** (2026-12-06), from [design.md](design.md). The design says what 1.0 is; this says in what order it is
+Status: **draft, release split decided** (2026-12-06), from [design.md](design.md). The design says what 1.0 is; this says in what order it is
 built, how big each part is, and when each part is done.
 
 ## Size
@@ -36,7 +36,7 @@ should be cut:
 **Recommended:** ship in two steps. **1.0** replaces the Python build and has everything the workflow needs daily
 (phases 1–8 below, about 15,000 lines). **1.1** adds what is new value but not needed to replace Python: the gateway
 (900), `ci local` (500) and CI-log triage beyond the first error block (300). Python is retired one release sooner, and
-the riskiest new integrations don't hold up the cutover. **Owner:** accept the split, or keep everything in 1.0?
+the riskiest new integrations don't hold up the cutover. **Decided by the owner, 2026-12-06.**
 
 ## How each phase runs
 
@@ -130,7 +130,7 @@ trimmed; one real Sanguity change end to end on 1.0; release job; the plugin swi
 package removed from `main`.
 **Done when:** that change lands with every proof from the ledger, and the owner agrees to retire Python.
 
-### 1.1 (if the split is accepted): gateway, `ci local`, fuller CI triage (1,700)
+### 1.1: gateway, `ci local`, fuller CI triage (1,700)
 
 The OmniRoute adapter (quota, cost, health; gateway models as fallback), a delegation backend through the gateway;
 `proofmark ci local` (CI's jobs run here, steps needing secrets or services named and skipped); CI triage with flaky

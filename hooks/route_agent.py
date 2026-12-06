@@ -76,7 +76,7 @@ def risks_named(cwd: str, prompt: str) -> list[str]:
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         risks = mod.load(cwd).get("review.risks") or []
-    except Exception:
+    except Exception:  # weakened: no risk found only means no raise; the call keeps its model or the stage default
         return []
     paths = PATH_TOKEN.findall(prompt)
     hit = []
@@ -137,7 +137,7 @@ def main() -> int:
     try:
         table = json.loads(TABLE.read_text(encoding="utf-8"))
         stage, model, action, risks = decide(table, call, event.get("cwd") or os.getcwd())
-    except Exception as e:  # the hook must never break an agent call
+    except Exception as e:  # weakened: fail open, the call goes ahead unchanged and the error is logged
         write_log({**entry, "stage": None, "model_out": None, "action": "error", "error": repr(e)[:200], "risk": []})
         return 0
     if "routing" in off and model:

@@ -166,6 +166,22 @@ Every repository tool takes `repo` and reads that repository's `.proofmark.toml`
 Skills and agents stay markdown in `skills/` and `agents/`, rewritten so each step names one tool. The workflow
 skill's core keeps its budget test.
 
+### Agents
+
+Every agent's model and effort come from a role in the models table; none inherits the session's (`model: inherit`
+is a test failure).
+
+| Agent | Role in models.json | 1.0 |
+|---|---|---|
+| implementer, fixer, reviewer, verifier, check-runner | implement, fix, pr-review / security-review / closing-check, pr-verifier / closing-verifier, fix | Kept; lean start-up (§3, token use). |
+| app-user-tester | app-test | Kept; `model: inherit` replaced by the role. |
+| **ui-design-reviewer** (new) | ui-design (new: opus, high) | For the mockup step and pages that change: judges a mockup or the built pages against the project's design.guide, design.audience and personas at each of ui.viewports, with design-review.md's checks (200% text, contrast, targets, empty and error states). Screenshots in, findings out in the review format; never edits. design-judge stays the role for hard-to-undo choices (schemas, formats, APIs). |
+| mcp-blackbox-tester, mcp-whitebox-tester, mcp-ux-tester | mcp-test (new: opus, high) | Rewritten for 1.0: stdio, not HTTP (malformed JSON lines, stray stdout, the server exiting or hanging, child processes left behind), the `proofmark tool` CLI beside MCP, and fixtures whose default branch sets commands (a branch edit must be ignored) instead of the trust store. `model: inherit` replaced by the role. |
+
+Considered and not added: a separate security reviewer (the reviewer with the security-review role and a threat
+brief), a Rust-against-Python parity agent (a deterministic script, build-plan.md phase 2), an escape classifier (the
+lead, from fingerprints), a docs-drift reviewer (a review area).
+
 ## 5. Platforms and distribution
 
 - **Targets:** Linux x86_64 (the container) and Windows x86_64 (the laptop); no macOS (owner, 2026-12-06).

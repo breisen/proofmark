@@ -48,6 +48,9 @@ the riskiest new integrations don't hold up the cutover. **Decided by the owner,
 - **Done when** is checked by `cargo test` on Linux and Windows in CI, plus the phase's own line.
 - At each phase's end: the suggestion box is reread (design.md §10), sizes are compared with this table, and the
   table is updated with the real numbers.
+- **MCP testing.** At the end of each phase that adds tools (2–6), the black-box tester runs on the new tools, over
+  stdio and the CLI. At the end of phase 7, the full mcp-test run (black box, white box, UX) is the cutover gate: a
+  "rethink" verdict stops phase 8, and every confirmed white-box finding becomes a test before its fix is done.
 - Python stays on `main` for Sanguity, fixes only, until phase 8.
 
 ## Phases
@@ -120,8 +123,11 @@ with its reason and reset time.
 Every tool on stdio MCP and as `proofmark tool <name>`; the skills and role agents rewritten for the new tools: batched
 verifiers, landing per area, second opinion per gating round, mockups, short fixed reports, chaining in one script, and
 the checklist from design.md §10 (#3/6, #8, #13, #15, #16, #18, #20), with the tests: skill core budget, checklist
-present, role-agent start-up under about 15k tokens, report templates under budget.
-**Done when:** the tests pass and an idle agent of each role starts under budget in Claude Code.
+present, role-agent start-up under about 15k tokens, report templates under budget, no agent with `model: inherit`.
+The agents (design.md §4, Agents): the role agents and app-user-tester updated; the new ui-design-reviewer and its
+ui-design role; the three MCP testers and the mcp-test skill rewritten for stdio and the CLI, with the mcp-test role.
+**Done when:** the tests pass, an idle agent of each role starts under budget in Claude Code, and the full mcp-test
+run's verdict is "ship" or "fix first" with its fixes done.
 
 ### 8. Migration and cutover (200 code)
 

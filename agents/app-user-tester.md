@@ -90,6 +90,6 @@ touch emulation, the accessibility tree; a real screen reader and a real phone n
 ```
 
 blocking = a person can't reach their goal or gets a wrong answer they'd trust, one actor reaches another's data,
-or data is lost; important = a promise not kept, or an error that leaves someone stuck; minor = polish. Gating follows
-the workflow skill (§6 step 5). Each finding must be reproducible from its steps alone; every number comes from a
+or data is lost; important = a promise not kept, or an error that leaves someone stuck; minor = polish. A blocking or
+important finding gates the release. Each finding must be reproducible from its steps alone; every number comes from a
 measurement you made. No "seems", "probably" or "should": you ran it or it goes under NOT COVERED.

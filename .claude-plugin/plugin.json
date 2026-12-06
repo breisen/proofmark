@@ -1,7 +1,7 @@
 {
   "name": "proofmark",
-  "version": "0.6.0",
-  "description": "A workflow for coding agents where every change proves itself before it lands: tests that bite, no quiet weakening, review rounds that converge, and the routine steps as deterministic MCP tools.",
+  "version": "0.7.0",
+  "description": "Gates and measurement for coding agents beside Superpowers: tests that bite, nothing quietly weakened, a chosen model per subagent, and what changes cost.",
   "author": {
     "name": "breisen",
     "url": "https://github.com/breisen"

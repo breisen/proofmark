@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
   "name": "proofmark",
-  "description": "A workflow for coding agents where every change proves itself before it lands: tests that bite, no quiet weakening, review rounds that converge, and the routine steps as deterministic MCP tools.",
+  "description": "Gates and measurement for coding agents beside Superpowers: tests that bite, nothing quietly weakened, a chosen model per subagent, and what changes cost.",
   "owner": {
     "name": "breisen",
     "url": "https://github.com/breisen"
@@ -9,9 +9,9 @@
   "plugins": [
     {
       "name": "proofmark",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "source": "./",
-      "description": "A workflow for coding agents where every change proves itself before it lands: tests that bite, no quiet weakening, review rounds that converge, and the routine steps as deterministic MCP tools.",
+      "description": "Gates and measurement for coding agents beside Superpowers: tests that bite, nothing quietly weakened, a chosen model per subagent, and what changes cost.",
       "license": "MIT",
       "category": "development",
       "keywords": ["workflow", "coding-agents", "testing", "revert-proof", "test-first", "code-review", "ratchet", "mcp"]

@@ -1107,8 +1107,8 @@ def metrics_report(split: str | None = None, since: str | None = None, github: b
     by="change" reports cost per change instead: each branch (or the pull request its branches went into) with its
     lead's and agents' fresh tokens, delegated jobs, review rounds and, with github=True, its size; limit keeps the
     latest N changes in the list. Token figures include a weighted cost (weighted_k: every token at its price, in
-    Opus input-token equivalents, so cheaper models show their saving), and `experiments` compares the [experiments] switches the rounds were logged under, by
-    review tier: changes, gating findings per round and, with by="change", median weighted cost per change.
+    Opus input-token equivalents, so cheaper models show their saving). `experiments` compares the switches that
+    review rounds logged before 0.7.0 were written under; newer changes carry none.
     The log is shared by every project on this machine: the report covers the project of
     `repo` (or $PROOFMARK_REPO) unless all_projects is true. Without a repository it covers every project, and its
     `scope` says so."""
@@ -1150,7 +1150,7 @@ def manifests() -> dict[str, Any]:
 # Warnings `claude plugin validate` gives this plugin on purpose, with the reason. Anything else is reported.
 EXPECTED_VALIDATE_WARNINGS = (
     (re.compile(r"CLAUDE\.md at the plugin root is not loaded"),
-     "CLAUDE.md is for sessions opened in this folder; plugin users get the same rule from the workflow skill"),
+     "CLAUDE.md is for sessions opened in this folder; plugin users get the same rules from the gates skill"),
 )
 
 

@@ -1,5 +1,8 @@
 # Where a subagent's starting context goes
 
+> **Historical (0.7.0):** the role agents this describes were removed when proofmark became a thin layer on
+> Superpowers ([thin-plan.md](thin-plan.md)). Kept for its measurements of what a subagent loads.
+
 Measured 2026-12-05 for the efficiency batch (docs/rust-port.md, item 3) on one development machine, from Claude
 Code's own subagent transcripts (`~/.claude/projects/<project>/<session>/subagents/**/agent-*.jsonl` and the
 `.meta.json` beside each). The earlier figure of about 60k tokens per agent came from two machines working on one

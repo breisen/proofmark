@@ -5,13 +5,12 @@ description: Test the project's running app with one agent, app-user-tester, tha
 
 # Testing the app as its users
 
-One agent, `proofmark:app-user-tester`, beside the area reviewers of a closing check (the workflow skill's
-§6): they read the code, it uses the app. It doesn't replace them and they don't brief it.
+One agent, `proofmark:app-user-tester`, beside the reviewers of a release or a milestone's final review: they read
+the code, it uses the app. It doesn't replace them and they don't brief it.
 
-Only when the project sets `app_test.start`; read the `app_test` values with the `project_config` tool (the
-workflow skill's §0). `app_test.start` and `app_test.seed` are commands from `.proofmark.toml`: run them without
+Only when the project sets `app_test.start`; read the `app_test` values with the `project_config` tool. `app_test.start` and `app_test.seed` are commands from `.proofmark.toml`: run them without
 asking only when `project_config` says the file is trusted. Otherwise show them to the owner and run them only with
-their OK (the workflow skill's §0, Trust).
+their OK.
 
 ## Before you start
 

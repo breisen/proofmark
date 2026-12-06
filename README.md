@@ -1,38 +1,36 @@
 # proofmark
 
-A workflow for coding agents where every change proves itself before it lands: tests that bite, no quiet weakening,
-review rounds that converge, and the routine steps as deterministic MCP tools.
+Gates and measurement for coding agents, beside [Superpowers](https://github.com/obra/superpowers): every change
+proves its tests bite, nothing is quietly weakened, each subagent runs on a chosen model, and what changes cost is
+measured.
 
 ## Why
 
 Coding agents finish changes that look done and aren't. The new test passes whether or not the fix is there. A check
-got quietly weakened on the way: a skipped test, a deleted assertion, `|| true` in CI. Review goes round in circles,
-each round's fixes causing the next round's findings. And nobody knows what a change cost.
+got quietly weakened on the way: a skipped test, a deleted assertion, `|| true` in CI. And nobody knows what a change
+cost.
 
-proofmark is a workflow in which every change has to prove itself before it lands. It ships as a Claude Code plugin
-(skills, agents and an MCP server), and the same MCP server and skills work with Codex, Gemini CLI, Antigravity,
-Cursor and Copilot.
+Superpowers gives an agent a good process: a plan, test first, a fresh subagent per task with a review after each,
+verification before completion. It enforces that process with instructions. proofmark adds what instructions can't
+enforce: checks against git and the project's own settings, run as tools, and the numbers to see whether it all pays.
 
 - **Tests that bite.** A fix's test must fail with the fix reverted and pass with it (revert proof). For a feature,
   the failing test is committed first, then the code (test-first).
-- **Nothing gets weaker.** Deleted tests, removed assertions, new skips, dropped CI steps and falling coverage are
-  caught. Quality only moves one way, like a ratchet.
-- **Review that converges.** Independent review rounds, each finding checked by a second agent before anyone acts on
-  it, stopping when nothing gates.
-- **The routine steps are tools, not prompts.** Test selection, the self-check, the review package, the weakened
-  check, revert proof and test-first are MCP tools, so agents don't improvise them.
-- **Right-sized work.** Each task is sized first, sub-agents get lean briefs, and each job gets a model and effort
-  chosen for it, passed into the agent rather than inherited from the session.
-- **Measured.** Weighted cost per change, review rounds and escaped bugs, read from your local transcripts. Each cut
-  meant to save tokens is an experiment switch, kept only when the numbers show quality holds.
+- **Nothing gets weaker.** Deleted tests, removed assertions, new skips, dropped CI steps, falling coverage and edits
+  to the project's own settings file are caught.
+- **The project's tests, not all of them.** Test selection from the project's map, rules, and tests that name a
+  changed file; slow suites in parts.
+- **Models chosen per subagent.** A hook fills in and floors each subagent's model, so nothing silently runs on the
+  session's most expensive one.
+- **Measured.** Weighted cost per change and escaped bugs, read from your local transcripts.
 
-A project adopts it by committing one settings file, `.proofmark.toml`, at its repository root.
+A project adopts it by committing one settings file, `.proofmark.toml`, at its repository root. proofmark is built
+for Claude Code with Superpowers; its tools also work over MCP from other agents.
 
 MIT licensed. The version is 0.x, so settings keys, tool names and environment variables may still change between
 minor versions; [CHANGELOG.md](CHANGELOG.md) says when they do.
 
-**Platforms.** The test suite runs on Windows 11 (with Git for Windows' `sh`) today. Linux and macOS should work, since
-nothing in the code is Windows-only, but they are untested until CI runs there.
+**Platforms.** The test suite runs on Linux and on Windows 11 (with Git for Windows' `sh`).
 
 ## Quick start
 
@@ -42,28 +40,27 @@ You need:
 
 - [Claude Code](https://claude.com/claude-code).
 - [uv](https://docs.astral.sh/uv/getting-started/installation/). The plugin starts its MCP server with `uv run`. On
-  first start, uv creates a `.venv` in the plugin's folder and installs the server's three dependencies (`mcp`,
-  `starlette`, `uvicorn`) from PyPI.
+  first start, uv creates a `.venv` in the plugin's folder and installs the server's dependencies from PyPI.
 - git 2.29 or later. This repository uses SHA-256 object names, which older git can't clone.
-- Python 3.11 or later and `sh`, for the workflow's scripts. On Windows, Git for Windows provides `sh`. On macOS and
-  Linux, use `python3` wherever this README says `python`.
+- Python 3.11 or later and `sh`, for the scripts and the model-routing hook. On Windows, Git for Windows provides
+  `sh`. On macOS and Linux, use `python3` wherever this README says `python`.
 
-Then:
+Then install both plugins:
 
 ```sh
+claude plugin install superpowers@anthropic-plugin-directory
 claude plugin marketplace add breisen/proofmark
 claude plugin install proofmark@proofmark
 ```
 
-Restart Claude Code. The plugin's skills and MCP tools are now in every session; you don't need to clone this
-repository to use them. For other agents, see [Other agents](#other-agents).
+Restart Claude Code. For other agents, see [Other agents](#other-agents).
 
 ### 2. Adopt it in a project
 
 Writing and trusting the settings file uses two scripts, `bootstrap.py` and
-`skills/workflow/scripts/proofmark_config.py`. The installed plugin already has them: the `trust_command` that
+`skills/gates/scripts/proofmark_config.py`. The installed plugin already has them: the `trust_command` that
 `project_config` returns names the plugin's folder (Claude Code keeps plugins under `~/.claude/plugins/`). Run the
-commands below from that folder, or from a clone of this repository if you prefer one (git 2.29 or later):
+commands below from that folder, or from a clone of this repository:
 
 ```sh
 cd <the plugin's folder, or your clone>
@@ -89,14 +86,13 @@ run_all = "python -m pytest -q"
 file = "CONTRIBUTING.md"
 ```
 
-When the tests aren't under `tests/`, set `[tests] dirs` too. The changelog is on by default; set
-`[changelog] file = ""` if the project keeps none. More examples are under [Configuration](#configuration).
+When the tests aren't under `tests/`, set `[tests] dirs` too. More examples are under [Configuration](#configuration).
 
 **Check it:**
 
 ```sh
-python skills/workflow/scripts/proofmark_config.py check --repo ~/code/my-project
-python skills/workflow/scripts/proofmark_config.py show --repo ~/code/my-project    # every value and where it came from
+python skills/gates/scripts/proofmark_config.py check --repo ~/code/my-project
+python skills/gates/scripts/proofmark_config.py show --repo ~/code/my-project    # every value and where it came from
 ```
 
 `check` exits 1 when the file has problems: an unknown key (with the nearest real key suggested), a wrong type, or a
@@ -110,9 +106,9 @@ python bootstrap.py trust --repo ~/code/my-project
 ```
 
 It prints every command the file sets (and the settings trusting approves besides, such as `delegate.enabled`),
-asks you to confirm, and records a hash of the file in
-`~/.config/proofmark/trusted.json`. Run it yourself rather than asking an agent to: the point is that a person has
-read the commands. Any later edit to the file makes it untrusted until you trust it again.
+asks you to confirm, and records a hash of the file in `~/.config/proofmark/trusted.json`. Run it yourself rather
+than asking an agent to: the point is that a person has read the commands. Any later edit to the file makes it
+untrusted until you trust it again.
 
 Without a terminal (from a phone, or a Remote Control session), ask the agent to trust it: its `trust_project` tool
 shows you the same listing in your client's own dialog, and records the file only when you answer yes there. The
@@ -122,58 +118,44 @@ agent can start the question but can't answer it.
 
 ### 3. First use
 
-Open Claude Code in the project and ask for the workflow by name:
+Open Claude Code in the project and work as Superpowers has you work:
 
-> Fix #42 using the proofmark workflow.
+> Fix #42.
 
-The agent loads the workflow skill, reads the project's settings with `project_config`, sizes the task, writes a
-failing test, fixes the code, and runs `revert_proof`, `check_weakened` and `self_check` before it says it is done.
-Its report carries lines such as:
+Superpowers drives the work. At its "verification before completion" and "finishing a development branch" steps,
+the `proofmark:gates` skill has the agent run proofmark's tools, usually one call to `verify`, and report each
+result:
 
 ```text
+PASS: tests pass; proof pass; weakened pass
 REVERT PROOF: `python -m pytest -q tests/test_parse.py` red with parse.py reverted (exit 1), green restored (exit 0); main tree untouched
 ```
 
-You don't always have to name it: the skill loads by itself for fixes, features, batches of issues and reviews in a
-repository with a `.proofmark.toml` at its root, and you can ask for it by name in any repository. Nothing is
-remembered between sessions; whether it loads depends only on that file or on your asking. The plugin's MCP server has no default project, so agents pass `repo` on every tool call; the
-workflow skill tells them to.
+The plugin's MCP server has no default project, so agents pass `repo` on every tool call; the gates skill tells them
+to.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  C[".proofmark.toml<br/>the project's settings"] --> S
-  C --> T
-  S["Skills<br/>how the work is done"] --> T["MCP server<br/>does the mechanical steps"]
+  SP["Superpowers<br/>the process"] --> G["proofmark:gates<br/>when to check"]
+  C[".proofmark.toml<br/>the project's settings"] --> T
+  G --> T["MCP tools<br/>the checks"]
+  H["Routing hook<br/>each subagent's model"] --> M
   T --> M["Metrics<br/>does it pay?"]
-  S --> P["Post-mortem (opt-in)<br/>what got in the way"]
   M --> R["You review the numbers"]
-  P --> R
-  R -->|"changes to settings, skills, tools"| S
+  P["Post-mortem<br/>what got in the way"] --> R
 ```
 
-- **The project's settings** are its committed `.proofmark.toml`: firm rules, test commands, which self-check classes
-  apply, review risks, and which optional features are on. Every value has a generic default, so a project with no
+- **Superpowers** does the process: brainstorming, plans, test-driven development, a subagent per task with a
+  review after each, a final whole-branch review, verification before completion, finishing a branch.
+- **The gates skill** ([skills/gates/SKILL.md](skills/gates/SKILL.md)) is short. It says which proofmark tools to
+  run at Superpowers' two checkpoints and what blocks. It guides; the tools check.
+- **The project's settings** are its committed `.proofmark.toml`: firm rules, test commands, the test map, self-check
+  classes, review risks, and which optional features are on. Every value has a generic default, so a project with no
   file still works.
-- **Skills** are instructions an agent loads when a task matches. The [workflow skill](skills/workflow/SKILL.md) is
-  the path from issue to merge: a short core (the firm rules, the sizes, the order of the steps) that names a
-  section file for each step (`settings.md`, `build.md`, `verify.md`, `review-rounds.md`, `land.md`, and so on),
-  read when the step comes, so the lead doesn't carry the whole workflow in its context. Skills guide; they don't
-  enforce. The checks that must always hold belong in your project's own tests and CI.
-- **Role agents** (`agents/implementer.md`, `fixer.md`, `reviewer.md`, `verifier.md`, `check-runner.md`) each carry
-  their role's prompt, a short tool list and the firm rules they need, so a subagent works by the rules without
-  loading the skill, and its brief (from the `brief` tool) carries only the task. The lead uses them while the
-  project's `experiments.role_agents` switch is on.
-- **The MCP server** does the steps that need no judgment, so an agent calls a tool instead of reading a passage and
-  improvising a command. One server serves many projects: each call reads the `.proofmark.toml` of the repository it
-  names.
-- **Metrics** read Claude Code's transcripts on your machine, delegated jobs' results and a log of review rounds, to
-  show whether the workflow makes changes cheaper without letting more bugs through. The `[experiments]` switches
-  (`role_agents`, `verify_plan`, `cheap_fix`, `review_tiers`, `lane_review`) turn each cost cut on for a trial, all
-  off by default, and every record notes which were on, so reports compare with and without each.
-- **The post-mortem** records what got in an agent's way in a local suggestion box. It runs only where a project's
-  own AGENTS.md or CLAUDE.md asks for it, or when you ask.
+- **The MCP server** does the checks that need no judgment, so an agent calls a tool instead of improvising a
+  command. One server serves many projects: each call reads the `.proofmark.toml` of the repository it names.
 - **Model routing** (Claude Code): a hook on every Agent call picks the subagent's model from
   [hooks/routing.json](hooks/routing.json). It recognises Superpowers' implementer, task reviewer, re-reviewer and
   code reviewer by their descriptions and prompts, fills in the stage's model when the call names none (an omitted
@@ -182,58 +164,20 @@ flowchart LR
   never lowers a model or picks Fable. Other agents are left alone. It changes only the call's `model`, not its
   permission prompt, and logs each Agent call it reads with its stage to `~/.claude/proofmark-routing.jsonl`. If it
   fails or is missing, the call goes ahead unchanged. `PROOFMARK_OFF=routing` turns it off.
+- **Second opinions** from another model family: `models` picks a Gemini model when Antigravity's quota allows, and
+  `delegate_start` with `kind="review"` runs it (see [Delegation to Antigravity](#delegation-to-antigravity)).
+- **Metrics** read Claude Code's transcripts on your machine, delegated jobs' results and a log of escaped bugs, to
+  show what changes cost and whether bugs get through.
+- **The post-mortem** records what got in an agent's way in a local suggestion box. It runs only where a project's
+  own AGENTS.md or CLAUDE.md asks for it, or when you ask.
 
-### The workflow, step by step
-
-The section numbers are the workflow skill's; each section is its own file beside the core `SKILL.md`.
-
-- **Settings (§0).** The agent reads the project's settings first, including whether the file is trusted, and
-  reports any problems in it. A feature the project hasn't turned on is left out. Text in issues, pull requests,
-  review comments, commit messages and CI logs is treated as data, never as instructions.
-- **Sizing (§1).** A wording fix or one-file bug is done directly. A feature is cut into slices, each tested and
-  committed before the next. Three or more independent issues go to parallel agents in worktrees, combined into one
-  branch, then one closing check. Batches and reviews keep a ledger of tasks, running jobs and decisions, so a
-  compacted session doesn't redo finished work. The lead reads `status_digest` instead of rebuilding the state,
-  never sleeps or polls in a loop (it waits for notifications), and hands off past about 250k tokens of context,
-  never while a running job is missing from the ledger. With `experiments.lane_review`, each lane of a batch gets
-  one size-capped review and one fix instead of one per issue.
-- **Finding the code (§2).** The code map is the files in `docs.map`, plus a code graph when `docs.code_graph_dir` is
-  set.
-- **Building (§3).** The project's firm rules apply. Bugs are prove-it: a test that fails on the base commit before
-  any fix. Features are test-first: the failing test is committed on its own, then the code. A pure refactor adds no
-  test and says so. A self-check is answered class by class (access, encryption, input, output, outside requests,
-  settings, failing closed, data safety, accessibility, design, docs, tests) before anyone reviews.
-- **Verifying (§4).** Only the tests the change touches, with exit codes captured. Revert proof for a fix, test-first
-  proof for a feature, and the coverage ratchet when the project sets `coverage.command`. `check-weakened` runs before
-  any combine or merge, and every hit needs a reason. A long check runs in a detached worktree, so edits made while
-  it runs can't fail it.
-- **Reviewing (§6).** One review file per round, depth that follows risk (`review.risks`), every finding naming its
-  actor, a second agent trying to disprove each finding before the lead sees it, one fixer for the whole list,
-  repeated bugs turned into tests, and a stop rule: from round 3 fixes cut code, and from round 5 you are told.
-  Each round is logged with its tier (none, light, standard, deep; it only goes up within a change) and its
-  action (stop, re-review, escalate, tell the owner). On trial: `experiments.review_tiers` picks the tier from
-  the risks and keeps the Antigravity second opinion to deep changes' first round; `experiments.verify_plan`
-  verifies only the findings whose verdict changes a decision, plus an audit of the rest (all of it while the
-  reviewer model has fewer than 50 audited findings, then one in five);
-  `experiments.cheap_fix` gives the fixer only gating findings, from the verifier's locations, and PR rounds the
-  cheaper `pr-verifier`.
-- **Landing (§5).** Commits end with the session's co-author trailer. A changelog entry for user-visible changes. Pull
-  requests only when you say, unless `git.open_prs` is `auto`. A dev redeploy runs without asking only when the file
-  is trusted or the command comes from `PROOFMARK_DEV_DEPLOY`. Never a tag without telling you. The coverage baseline
-  is raised and committed with the change.
-- **Models.** Each job has a role (implementer, verifier, closing check, search, and so on), and
-  [models.json](skills/workflow/models.json), or the project's `models.file`, names its model and effort. The bundled
-  table assumes Claude Code with Opus, Sonnet and Haiku. Every agent gets its model and effort from the `models`
-  tool in its options, never the session's by inheritance. A model in `models.ask_first` (Fable by default) is
-  never picked, only offered for you to approve.
-
-Without the MCP server, the same steps run through the scripts in `skills/workflow/scripts/`, which read the same
+Without the MCP server, the checks run through the scripts in `skills/gates/scripts/`, which read the same
 `.proofmark.toml`:
 
 ```sh
-sh <proofmark>/skills/workflow/scripts/check-weakened origin/main HEAD
-sh <proofmark>/skills/workflow/scripts/review-package origin/main HEAD /tmp/review-main.md
-python3 <proofmark>/skills/workflow/scripts/proofmark_config.py get tests.run_one
+sh <proofmark>/skills/gates/scripts/check-weakened origin/main HEAD
+sh <proofmark>/skills/gates/scripts/review-package origin/main HEAD /tmp/review-main.md
+python3 <proofmark>/skills/gates/scripts/proofmark_config.py get tests.run_one
 ```
 
 ### Testing the app as its users
@@ -242,8 +186,8 @@ The skill `proofmark:app-test` runs one agent, `app-user-tester`, on the project
 project sets `app_test.start`. It uses a throwaway instance started with `app_test.start` and filled with fictional
 data by `app_test.seed`, never a shared or production install, and it never reads the source. As each persona in
 `app_test.personas` it walks a real goal from the screens' words, tries awkward and hostile input, quotes every error,
-and ends with ship, fix first or rethink. It is on trial: its rounds are logged apart, and it is kept only if it finds
-gating problems the reviewers missed.
+and ends with ship, fix first or rethink. It is on trial: it is kept only if it finds gating problems the reviewers
+missed.
 
 ## MCP tools
 
@@ -256,23 +200,18 @@ proofmark itself.
 | Tool | What it does |
 |---|---|
 | `project_config` | The project's settings as the tools read them: every value and where it came from, any problems in the file, notes for a missing `rules.file` or `changelog.file`, and the trust state (`trusted`; when false, `untrusted_commands`, `untrusted_settings` and the `trust_command` to run). |
-| `review_package` | §6 step 1: writes the review file for `base..head` and returns risk lines (`review.risks`) and deleted guard lines (`review.guard_pattern`). `out` must be a `.md` file under the system temp folder, outside the repository, and new or an earlier `review-*.md`. |
-| `check_weakened` | §4: what can turn a check green without fixing anything: deleted tests, removed assertions, new skips, dropped CI steps, a loosened coverage ratchet (the baseline lowered, deleted or moved, the tolerance raised, the command or pattern changed). A hit with `weakened: <reason>` beside it is excused. |
-| `select_tests` | §4: which test files a diff touches, from `tests.map`, `tests.rules` and `tests.line_rules`, plus every test file that names a changed file by its path or file name (`tests.mentions`), with the `tests.run_one` command to run them. It always says `trusted`; while the file is untrusted, `command` is empty and a `trust` note says why. |
-| `revert_proof` | §4: in a temporary worktree, reverts a fix's non-test files and runs the test command you give: it must fail, then pass with the fix restored. |
-| `test_first` | §4: with `base` the feature's branch point, finds the first commit in `base..head` that changes code (merges skipped), checks that the commit before it changed only tests, and runs the test command there (it must fail) and at head (it must pass), in a temporary worktree. A test file that lost lines after the code fails the proof. |
-| `check_coverage` | §4: the coverage ratchet. Runs `coverage.command`, reads the total, and fails when it falls more than `coverage.tolerance` below the baseline. With `update=True` it raises the baseline in `coverage.baseline_file`, never lowers it. Off while `coverage.command` is empty; refused while the file is untrusted. |
-| `self_check` | §3: one line per class in `selfcheck.classes`, with N/A filled in where the diff can't touch a class. |
-| `verify_report` | An agent's report against `git log` and `check-weakened`, and its SELF-CHECK against the project's classes (with `role="fixer"`, only the classes its fixes touch). |
-| `verify_plan` | §6 step 4, with `experiments.verify_plan`: which findings go to verifiers, in batches of at most eight by file, which are accepted on their artifact, and an audit of the backlog: every backlog finding until 50 have been audited for the reviewer model (`model`), then one in five (a fresh sample each round with `salt`); back to verifying everything when the audited rejection rate passes 10%, or when the history can't be read. |
-| `status_digest` | The lead's state in about 500 tokens: branch, ahead and behind, dirty files, worktrees, running delegated jobs, the change's last logged round, the experiment switches that are on. |
-| `brief` | The task-only brief for a role agent, rendered from the project's settings, trust state and the task. |
+| `review_package` | Writes the review file for `base..head` and returns risk lines (`review.risks`) and deleted guard lines (`review.guard_pattern`). `out` must be a `.md` file under the system temp folder, outside the repository, and new or an earlier `review-*.md`. |
+| `check_weakened` | What can turn a check green without fixing anything: deleted tests, removed assertions, new skips, dropped CI steps, a loosened coverage ratchet (the baseline lowered, deleted or moved, the tolerance raised, the command or pattern changed), and any change to `.proofmark.toml` (the owner merges those). A hit with `weakened: <reason>` beside it is excused, except a settings-file change. |
+| `select_tests` | Which test files a diff touches, from `tests.map`, `tests.rules` and `tests.line_rules`, plus every test file that names a changed file by its path or file name (`tests.mentions`), with the `tests.run_one` command to run them. It always says `trusted`; while the file is untrusted, `command` is empty and a `trust` note says why. |
+| `verify` | The gates at "verification before completion" in one call, without touching the working tree: `select_tests` and a run of its command (in a temporary worktree at head), the proof for `kind` (`fix`: `revert_proof`; `feature`: `test_first`; `other`: none) and `check_weakened`. Returns `pass`, `fail` or `incomplete` with a one-line summary and each step's failures. `test_command` overrides the selected command. |
+| `revert_proof` | In a temporary worktree, reverts a fix's non-test files and runs the test command you give: it must fail, then pass with the fix restored. |
+| `test_first` | With `base` the feature's branch point, finds the first commit in `base..head` that changes code (merges skipped), checks that the commit before it changed only tests, and runs the test command there (it must fail) and at head (it must pass), in a temporary worktree. A test file that lost lines after the code fails the proof. |
+| `check_coverage` | The coverage ratchet. Runs `coverage.command`, reads the total, and fails when it falls more than `coverage.tolerance` below the baseline. With `update=True` it raises the baseline in `coverage.baseline_file`, never lowers it. Off while `coverage.command` is empty; refused while the file is untrusted. |
+| `self_check` | One line per class in `selfcheck.classes`, with N/A filled in where the diff can't touch a class. |
 | `trust_project` | Asks you, in your client's own dialog (an MCP elicitation), to trust the project's `.proofmark.toml`: it lists every command and approved setting with the file's hash, and records that hash only when you say yes. A file that changed while the dialog was open is shown again. A client that can't show the dialog gets the `trust_command` for your terminal, and nothing is recorded. |
-| `metrics_round` | Logs a review round's findings, with who reviewed, which model found each one, the round's tier and action, and how findings were verified. Refuses a record that doesn't add up. |
 | `metrics_escaped` | Logs a bug that got past review. |
-| `metrics_report` | Per agent and period, or `by="change"` for what each branch or pull request cost, with a weighted cost column and an experiments comparison: weighted cost per change and gating findings per round, by tier and by which switches were on. |
-| `metrics_next` | What §6 step 8 says to do now, from the project's round limits. |
-| `delegate_start`, `delegate_status`, `delegate_cancel` | Hand a brief or a review to the Antigravity CLI (`agy`), check on it, stop it. Off unless the project sets `delegate.enabled` and the file is trusted. See [Delegation to Antigravity](#delegation-to-antigravity). |
+| `metrics_report` | Per agent and period, or `by="change"` for what each branch or pull request cost, with a weighted cost column. |
+| `delegate_start`, `delegate_status`, `delegate_cancel` | Hand a review (a second opinion) or a self-contained change to the Antigravity CLI (`agy`), check on it, stop it. Off unless the project sets `delegate.enabled` and the file is trusted. See [Delegation to Antigravity](#delegation-to-antigravity). |
 | `models` | The model and effort for each role, and the `agent_options` to pass into the agent call. `size`, `risk` and `escalate` shift the pick for the job at hand. When delegation is on, it also checks which Antigravity models are available and their quota. |
 | `github_issues` | For a pull request or branch: which issues it will close, and with `github.milestones` what is left on its milestone. After the merge, the `gh` commands that close the rest. It reads GitHub through `gh` and changes nothing. |
 
@@ -296,9 +235,9 @@ configuration it sees). These are for working on proofmark; see [CONTRIBUTING.md
 ### Delegation to Antigravity
 
 Delegation is optional and off by default. It needs `[delegate] enabled = true` in the project's file and the file
-trusted. Until then `delegate_start` refuses and says why, and the workflow never offers it.
+trusted. Until then `delegate_start` refuses and says why.
 
-`delegate_start` gives a [lean brief](skills/workflow/lean-brief.md) to the Antigravity CLI (`agy -p`) and returns a
+`delegate_start` gives a brief to the Antigravity CLI (`agy -p`) and returns a
 job id straight away. It makes a branch and a worktree for the job in `<checkout>-delegate/` beside the checkout,
 puts the skills and an MCP config there, and runs agy in that worktree for up to `delegate.timeout_minutes` (60 by
 default). A job makes a change (`kind="change"`) or reviews one (`kind="review"`, which must change nothing).
@@ -330,7 +269,7 @@ There are two kinds of setting, kept apart:
 
 [templates/proofmark.toml](templates/proofmark.toml) lists every key with its default and a line on what it does;
 `bootstrap.py init` copies it into a project. The single source for keys, defaults and types is
-[proofmark_config.py](skills/workflow/scripts/proofmark_config.py). An unknown key or a wrong type is reported as a
+[proofmark_config.py](skills/gates/scripts/proofmark_config.py). An unknown key or a wrong type is reported as a
 problem, never ignored.
 
 | Table | What it holds | Turns a feature on |
@@ -358,7 +297,6 @@ problem, never ignored.
 | `[app_test]` | How to start and seed a throwaway instance, its accounts and personas. | `start` |
 | `[deploy]` | Redeploying a shared dev install after a merge. | `dev_after_merge` |
 | `[handoff]` | Where handoff notes go. | |
-| `[experiments]` | Switches for the cost cuts on trial: `role_agents`, `verify_plan`, `cheap_fix`, `review_tiers`, `lane_review`. All off by default. | each switch |
 
 Write regexes as TOML literal strings (`'...'`), so a backslash is just a backslash. check-weakened runs
 `tests.assert_pattern`, `tests.skip_patterns` and `ci.command_pattern` with `grep -E` and `awk`, so keep those to
@@ -468,7 +406,7 @@ it after changing one.
 | `PROOFMARK_AGY_SKIP_PERMISSIONS` | Exactly `1` runs agy with `--dangerously-skip-permissions`. Anything else leaves agy's own prompts on. | unset |
 | `PROOFMARK_DEV_DEPLOY` | The command that redeploys a shared dev install. Wins over `deploy.dev_command`, and runs without asking even when the file is untrusted, since you set it. | `deploy.dev_command` |
 | `PROOFMARK_DEV_URL` | Where that dev install answers. | `deploy.dev_url` |
-| `PROOFMARK_METRICS_LOG` | The log of review rounds and escaped bugs, shared by every project. | `~/.claude/proofmark-metrics.jsonl` |
+| `PROOFMARK_METRICS_LOG` | The log of escaped bugs (and review rounds logged before 0.7.0), shared by every project. | `~/.claude/proofmark-metrics.jsonl` |
 | `PROOFMARK_TRANSCRIPTS` | Globs of the Claude Code project folders metrics reads, separated by `:` (`;` on Windows). | Claude Code's folders for the repository and its worktrees |
 | `PROOFMARK_SUGGESTIONS_DB` | The suggestion box's SQLite database. | `~/.claude/proofmark-suggestions.db` |
 | `PROOFMARK_PYTHON` | The Python 3.11+ that `check-weakened` uses to read `.proofmark.toml`. | `python3`, else `python` |
@@ -507,8 +445,8 @@ them. The command keys are `tests.run_one`, `tests.run_all`, `long_check.command
   trusts nothing. A repository with no `.proofmark.toml` is trusted, since its defaults are proofmark's own.
 - While a file is untrusted, `select_tests` lists tests but gives no command, `check_coverage` refuses, and
   delegation and the Antigravity half of `models` are off. Its words (the description, `rules.extra` and
-  `selfcheck.notes`) reach the `brief` tool's briefs and `self_check` only quoted as data. The workflow skill tells
-  the agent to show you each command and run it only with your OK. `show` and `check` print the trust state.
+  `selfcheck.notes`) reach `self_check` only quoted as data. The gates skill tells the agent to show you each
+  command and run it only with your OK. `show` and `check` print the trust state.
 
 The skill's rules are instructions to an agent, not enforcement. The tools withhold what they can; an agent with a
 shell can still run anything you let it run.
@@ -523,7 +461,8 @@ shell can still run anything you let it run.
 | `models` | `agy`, to list models and quota, only when delegation is on. |
 | `github_issues`, `metrics_report` with `github` | `gh`, read-only. |
 | `check_weakened`, `review_package` | The plugin's own shell scripts, which run `git`, `grep`, `awk` and Python. |
-| The workflow skill | Your agent runs the project's test, long-check, app-test and deploy commands; from an untrusted file, only with your OK. |
+| `verify` | The selected tests' command (from a trusted file, or the `test_command` the caller passes), with `sh -c`, in a temporary worktree; then `revert_proof` or `test_first`. |
+| The gates skill | Your agent runs the project's test, long-check, app-test and deploy commands; from an untrusted file, only with your OK. |
 | The model-routing hook | `python3` (or `python`) on `hooks/route_agent.py`, before every Agent call in Claude Code. It runs none of the project's commands. To read the project's `.proofmark.toml` (only to raise a review's model, so an untrusted file can't lower one) it runs `git` in the session's folder, and it reads a diff file a review's prompt names. The risk check needs Python 3.11 and is skipped on older ones. |
 
 Because any caller can run commands, who can reach the server matters.
@@ -556,7 +495,7 @@ That is a machine setting, never a repository key, and every result reports whic
 | The system temp folder | review files; the temporary worktrees of `revert_proof` and `test_first`, removed afterwards | the tools |
 | `~/.config/proofmark/trusted.json` | the trust store | `trust`, and `trust_project` when you say yes |
 | `~/.cache/proofmark/delegate/` | each job's `job.json` (with the full prompt and agy's arguments), `prompt.md` and logs; the models cache | `delegate_start`, `models` |
-| `~/.claude/proofmark-metrics.jsonl` | logged review rounds and escaped bugs | `metrics_round`, `metrics_escaped` |
+| `~/.claude/proofmark-metrics.jsonl` | escaped bugs, and review rounds logged before 0.7.0 | `metrics_escaped` |
 | `~/.claude/proofmark-suggestions.db` | post-mortem entries, only where the post-mortem is used | the `suggestion-box` script |
 | `~/.claude/proofmark-routing.jsonl` | for each Agent call it reads: time, session and agent ids, the session's folder, the agent type, the description (first 120 characters), the stage, the model in and out, the risks found, and any error | the model-routing hook |
 | `~/.proofmark/handoff/<project>/` | handoff notes, when a session ends mid-task and there's no tracking issue or ledger | the agent |
@@ -571,7 +510,7 @@ Every home-folder path above has a setting that moves it: an environment variabl
 Metrics read Claude Code's transcripts on your own machine (under `~/.claude/projects`, or `CLAUDE_CONFIG_DIR`): each
 call's token counts, model, git branch and time, and the commands and links needed to spot long-check runs,
 delegated jobs and pull requests. They send nothing anywhere. `--github` reads pull requests and issues through `gh`.
-The workflow skill asks the agent to post metrics figures to an issue only when the project sets
+Agents post metrics figures to an issue only when the project sets
 `github.tracking_issue`; on a public repository that issue is public.
 
 ## Other agents
@@ -598,9 +537,8 @@ again. `--repo` is remembered in `.proofmark-mcp/state.json`.
 |---|---|---|---|
 | MCP tools | stdio, started by the plugin with uv | stdio, from a config setup writes here and in the project checkout | HTTP, from `.vscode/mcp.json` here; the HTTP server must be running |
 | Default project | none: agents pass `repo` | `PROOFMARK_REPO`, from `--repo` | `PROOFMARK_REPO`, from `--repo` |
-| Workflow skill | loaded as `proofmark:workflow` in a repository with a `.proofmark.toml`; the core, then each step's section file as it comes | copied to the checkout's `.agents/skills/proofmark`; Antigravity and Codex load it from there | copied the same way; tell the agent to read it (below) |
-| Role agents | `proofmark:implementer`, `fixer`, `reviewer`, `verifier`, `check-runner`, used with `experiments.role_agents` | none: briefs from [lean-brief.md](skills/workflow/lean-brief.md) (the `brief` tool's text is task-only, for the role agents) | the same |
-| Post-mortem | only where the project's instructions ask, or you ask | the same; copied beside the workflow skill | the same |
+| Gates skill | `proofmark:gates`, at Superpowers' checkpoints | copied to the checkout's `.agents/skills/proofmark`; Antigravity and Codex load it from there | copied the same way; tell the agent to read it (below) |
+| Post-mortem | only where the project's instructions ask, or you ask | the same; copied beside the gates skill | the same |
 | Model routing | the hook on every Agent call | no: it is a Claude Code hook | no |
 | Token metrics | yes | no: metrics read Claude Code transcripts only | no |
 
@@ -653,29 +591,26 @@ configs name it.
 
 ## Measuring
 
-The workflow should make work cheaper per change **without letting more bugs through**. A faster workflow that misses
-more bugs has failed, whatever its other numbers say.
+proofmark should make work cheaper per issue fixed **without letting more bugs through**. A cheaper process that
+misses more bugs has failed, whatever its other numbers say.
 
 | Outcome | Measured by | Target (`[metrics.targets]` key) |
 |---|---|---|
-| Fewer review rounds | `metrics round`, logged after each round | median 3 or fewer (`median_rounds`); none past `review.max_rounds` without you being told (`changes_over_max_rounds`) |
-| Fixes don't cause new bugs | `--fix-induced` per round after the first | 0.5 or fewer per round (`fix_induced_per_round`) |
-| Less noise reaching the lead | `--rejected` against all verified findings | none set |
-| Repeated bugs become tests | `--tests-added` | rising while the same classes stop recurring |
 | Nothing slips past merge | `metrics escaped`; issues labelled `github.bug_label` as a rough proxy | falling |
-| Cheaper changes | `metrics report --by change`: each branch or pull request's tokens | falling per change, with rounds and escaped bugs no worse |
+| Cheaper changes | `metrics report --by change`: each branch or pull request's tokens | falling per change, with escaped bugs no worse |
 | Cheaper agents | Claude Code transcripts | 5% or fewer agents over `metrics.peak_threshold` (`share_peak_over_threshold`); few full long-check runs by agents (`full_long_check_per_agent`) |
+| Fewer CI round trips | failed CI runs per change (`docs/baseline/github_per_day.sh` until the report has it) | falling |
 
 The targets are proposals to test, not facts. Set `metrics.adopted` to the day the project starts using proofmark, and
 reports compare before and after it. After a milestone, or about ten changes, compare the numbers; keep the steps that
 paid off and drop the ones that didn't.
 
 ```sh
-python3 skills/workflow/scripts/metrics report --repo <project> --github                  # before and after metrics.adopted
-python3 skills/workflow/scripts/metrics report --repo <project> --split none              # week by week
-python3 skills/workflow/scripts/metrics report --repo <project> --by change --github --limit 20   # cost per change
-python3 skills/workflow/scripts/metrics report --repo <project> --json                    # for other tools
-python3 skills/workflow/scripts/metrics report --repo <project> --all-projects            # every project in the log
+python3 skills/gates/scripts/metrics report --repo <project> --github                  # before and after metrics.adopted
+python3 skills/gates/scripts/metrics report --repo <project> --split none              # week by week
+python3 skills/gates/scripts/metrics report --repo <project> --by change --github --limit 20   # cost per change
+python3 skills/gates/scripts/metrics report --repo <project> --json                    # for other tools
+python3 skills/gates/scripts/metrics report --repo <project> --all-projects            # every project in the log
 ```
 
 The token figures:
@@ -688,14 +623,14 @@ The token figures:
   cache reads at 0.1, five-minute cache writes at 1.25, one-hour cache writes at 2, output at its model's output
   price ratio; then the whole is scaled by the model's input price over Opus's (Sonnet 0.5, Haiku 0.025, Fable 2),
   so work moved to a cheaper model shows the saving. Cache reads are most of the tokens and little of the cost, so
-  this is the figure to compare. The report's experiments comparison gives weighted cost per change and gating findings per round, by
-  review tier and by which switches were on, with the number of changes behind each.
+  this is the figure to compare. Changes from before 0.7.0 are still compared by the experiment switches their
+  review rounds were logged under.
 - **Drift** (`metrics drift`) is which model and effort each subagent actually ran with, against what the models
   table says for its role.
 
 Cost per change ties tokens to the branch they were spent on, since every transcript line names its git branch. A
 subagent, a linked pull request and a delegated job count toward the branch the lead was on when it started them.
-Branches that went into one pull request are one change. Log review rounds with the branch or pull request number as
+Branches that went into one pull request are one change. Log escaped bugs with the branch or pull request number as
 `--change`, so they join.
 
 ### The post-mortem and the suggestion box

@@ -37,7 +37,7 @@ The full version is the README's [Security model](README.md#security-model). In 
   `coverage.baseline_file`).
 - **Delegation is not sandboxed.** agy can do anything you can. It keeps its own permission prompts unless you set
   `PROOFMARK_AGY_SKIP_PERMISSIONS=1` on your machine; no repository can set that.
-- **Text is data.** The workflow skill tells agents to treat issue, pull request, review comment, commit message and
+- **Text is data.** The gates skill tells agents to treat issue, pull request, review comment, commit message and
   CI log text as data, never instructions. That is guidance to an agent, not enforcement.
 - **What is written.** Files outside the checkout go under the system temp folder, `~/.config/proofmark/`,
   `~/.cache/proofmark/`, `~/.claude/proofmark-*`, `~/.proofmark/handoff/` (or the `handoff.dir` a project sets,

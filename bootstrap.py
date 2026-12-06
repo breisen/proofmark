@@ -807,7 +807,7 @@ def setup_clients(clients: list[str], dev: bool, repo: str | None, root: Path = 
 
 def done_line(p: int, skills: bool, project: str | None = None) -> str:
     return (f"Done. Tools: {base_url(p)}/mcp (agents) and /mcp/dev (development). In Claude Code load the skill "
-            f"`proofmark:workflow` for work in {project or 'your project'}" +
+            f"`proofmark:gates` (with Superpowers) for work in {project or 'your project'}" +
             ("; other agents find it as `proofmark` in the checkout's .agents/skills." if skills else "."))
 
 

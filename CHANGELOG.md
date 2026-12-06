@@ -6,6 +6,26 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-13
+
+proofmark becomes a thin layer beside [Superpowers](https://github.com/obra/superpowers): Superpowers does the process
+(plans, test first, subagents per task with reviews, finishing a branch); proofmark keeps the checks it can't enforce
+with instructions, the model-routing hook and the measurement. Install Superpowers beside it
+(`superpowers@anthropic-plugin-directory`). Plan and reasons: [docs/thin-plan.md](docs/thin-plan.md).
+
+### Removed (breaking)
+
+- **The workflow skill** (`proofmark:workflow`) and its section files. The new **`proofmark:gates`** skill says which
+  tools to run at Superpowers' "verification before completion" and "finishing a development branch".
+- **The role agents** (implementer, fixer, reviewer, verifier, check-runner) and the **`brief`** tool and script.
+- **Tools:** `verify_plan`, `status_digest`, `metrics_round`, `metrics_next`, and `verify_report` as a tool
+  (delegation still checks agy's report with it). The main endpoint has 17 tools, down from 22 (with `verify` and `trust_project` added).
+- **The `[experiments]` table.** A project file that still sets it gets an unknown-key problem. Metrics records
+  written before keep their switches, and `metrics report` still compares old changes by them.
+- **`skills/workflow/`** is now `skills/gates/` (its scripts and models.json moved with it).
+- **mcp-test and the three MCP testers** moved out of the plugin into this repository's `.claude/`: they are for
+  developing proofmark and no longer load in every session.
+
 ### Added
 
 - **`trust_project`**, a tool on `/mcp`: the person trusts a project's `.proofmark.toml` in their client's own
@@ -14,6 +34,12 @@ version is 0.x, a minor version may break them, and the entry says how.
   hash is recorded; a file that changes while the dialog is open is shown again. The agent can start the question
   but not answer it. A client without form elicitation gets the `trust_command` for a terminal, and nothing is
   recorded.
+- **`verify`**: the gates in one call, without touching the working tree: `select_tests` and its tests in a
+  temporary worktree at head, `revert_proof` (kind `fix`) or `test_first` (kind `feature`), and `check_weakened`,
+  with a pass, fail or incomplete verdict and a one-line summary.
+- **`check_weakened` flags any change to `.proofmark.toml`**: it sets the commands and the checks' own patterns, so
+  the owner reviews and merges such a change; a line comment can't excuse it.
+- **No plugin agent inherits the session's model:** app-user-tester names Opus, and a test checks every agent.
 - **`tests.mentions`**, on by default: `select_tests` also lists every test file that names a changed file, by its
   path or its file name as a whole word, with the reason (`names medlog.js (www/js/medlog.js changed)`). A test that
   reads a file's source had no `tests.map` rule, so it ran only on CI. `false` turns it off.

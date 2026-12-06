@@ -166,7 +166,7 @@ class Connect(unittest.TestCase):
         self.assertEqual(set(py["urls"]), {"Homepage", "Repository", "Issues"})
         self.assertTrue(py["keywords"] and plugin["keywords"] and market["plugins"][0]["keywords"])
         one_line = plugin["description"]
-        self.assertTrue(one_line.startswith("A workflow for coding agents where every change proves itself"))
+        self.assertTrue(one_line.startswith("Gates and measurement for coding agents beside Superpowers"))
         self.assertEqual(market["plugins"][0]["description"], one_line)
         self.assertEqual(py["description"], one_line)
         # Every directly imported dependency is declared, each with an upper bound.

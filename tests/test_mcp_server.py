@@ -894,6 +894,68 @@ class InterleavedProofs(unittest.TestCase):
             t.revert_proof(self.base, head, self.cmd("a"), repo=str(self.tmp), fix_commits=[self.fix_a])
         self.assertEqual(self.run_git("worktree", "list").count("\n"), 0)  # cleaned up after the refusal
 
+    def test_a_file_name_is_never_a_pattern(self):
+        # Review: a fix file named `t*` matched tests/test_a.py as a pathspec, so the test was reverted too and a fix
+        # with no code in it "proved".
+        (self.tmp / "tests" / "test_c.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+        self.run_git("add", "-A")
+        self.run_git("commit", "-qm", "failing test c")
+        base = self.run_git("rev-parse", "HEAD")
+        (self.tmp / "t*").write_text("note\n", encoding="utf-8")
+        (self.tmp / "tests" / "test_c.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+        self.run_git("add", "-A")
+        self.run_git("commit", "-qm", "note and test c")
+        r = t.revert_proof(base, "HEAD", self.cmd("c"), repo=str(self.tmp), fix_commits=["HEAD"])
+        self.assertFalse(r["proved"], r["line"])  # the test passes with only the note reverted: it doesn't bite
+        r = t.revert_proof(base, "HEAD", self.cmd("c"), repo=str(self.tmp))
+        self.assertFalse(r["proved"], r["line"])
+
+    def test_the_users_git_config_doesnt_change_the_patch(self):
+        for key, value in (("diff.noprefix", "true"), ("color.diff", "always"), ("color.ui", "always"),
+                           ("diff.external", "false"), ("diff.mnemonicPrefix", "true")):
+            with self.subTest(key=key):
+                self.run_git("config", key, value)
+                try:
+                    r = t.revert_proof(self.base, self.head, self.cmd("a"), repo=str(self.tmp),
+                                       fix_commits=[self.fix_a])
+                    self.assertTrue(r["proved"], r)
+                finally:
+                    self.run_git("config", "--unset", key)
+
+    def test_the_same_commit_twice_and_a_one_line_proof(self):
+        r = t.revert_proof(self.base, self.head, self.cmd("a"), repo=str(self.tmp),
+                           fix_commits=[self.fix_a, self.fix_a[:10], "HEAD~3"])
+        self.assertTrue(r["proved"], r)
+        self.assertEqual(r["fix_commits"], [self.fix_a])
+        self.assertNotIn("\n", r["line"])
+
+    def test_bad_proof_fields_are_refused_up_front(self):
+        good = {"base": self.base, "head": self.head, "test_command": self.cmd("a"), "fix_commits": [self.fix_a]}
+        for field, value in (("timeout", "600"), ("timeout", None), ("timeout", True), ("timeout", 0),
+                             ("test_command", 5), ("fix_commits", "HEAD"), ("fix_commits", [1]), ("base", 7)):
+            with self.subTest(field=field, value=value):
+                with self.assertRaises(t.ToolError):
+                    t.revert_proofs([good, dict(good, **{field: value})], repo=str(self.tmp))
+
+    def test_an_unexpected_error_is_that_proofs_alone(self):
+        good = {"base": self.base, "head": self.head, "test_command": self.cmd("a"), "fix_commits": [self.fix_a]}
+        real = t.revert_proof
+
+        def flaky(base, head, test_command, **kw):
+            if test_command == "boom":
+                raise RuntimeError("boom")
+            return real(base, head, test_command, **kw)
+        with mock.patch.object(t, "revert_proof", flaky):
+            r = t.revert_proofs([dict(good, test_command="boom"), good], repo=str(self.tmp))
+        self.assertIn("RuntimeError", r["results"][0]["error"])
+        self.assertTrue(r["results"][1]["proved"])
+
+    def test_a_large_long_check_parallel_is_capped(self):
+        with mock.patch.dict(os.environ, {"PROOFMARK_LONG_CHECK_PARALLEL": "64"}):
+            r = t.revert_proofs([{"base": self.base, "head": self.head, "test_command": self.cmd("a"),
+                                  "fix_commits": [self.fix_a]}], repo=str(self.tmp))
+        self.assertEqual(r["parallel"], t.MAX_PROOFS)
+
     def test_several_proofs_run_in_parallel(self):
         proofs = [{"base": self.base, "head": self.head, "test_command": self.cmd("a"), "fix_commits": [self.fix_a]},
                   {"base": self.base, "head": self.head, "test_command": self.cmd("b"), "fix_commits": [self.fix_b]},

@@ -68,6 +68,26 @@ What it costs you: one committed settings file, which you trust once (again afte
 7k tokens of tool descriptions in each session that loads the server; and the gates' own run time, mostly the tests
 they run.
 
+### Compared with other tools
+
+Most tools in this space are skills: instructions an agent is asked to follow. proofmark's gates are code that runs
+against git and gives a result the agent can't talk its way past. It sits beside the others more than it replaces
+them. Checked against each project's own repository or docs in December 2026:
+
+| Tool | What it does well | What proofmark adds beside it |
+|---|---|---|
+| [Superpowers](https://github.com/obra/superpowers) | The process: plans, test first, a subagent per task with reviews, finishing a branch. It enforces by instruction; its only hook loads the skills. | Checks that the process happened: the test fails without the fix, nothing was weakened, each subagent ran on the right model. |
+| [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin) | Review that picks reviewers from the diff and sizes its depth by risk, a cross-model second opinion (Gemini through Antigravity among others), many agent hosts, and a file of lessons learned. | The revert and test-first proofs and the weakened-test check as tools that run, and cost per change beside escaped bugs. Its review is broader than proofmark's. |
+| [agent-skills](https://github.com/addyosmani/agent-skills) | Lifecycle skills, including one that tells the agent to watch the diff for a weakened bar (skipped tests, stripped assertions, lowered thresholds). | A checker that runs on every change and blocks until each hit has a reason, rather than relying on the agent to look. |
+| [TDD Guard](https://github.com/nizos/tdd-guard) and its successor [Probity](https://github.com/nizos/probity) | Hooks that block a write that breaks test-first (or another rule) before it happens, in Claude Code, Codex and Copilot CLI. | Proof after the fact from git: the fix's test fails with the fix taken out. Use both: one stops bad steps, the other proves the result. |
+| Claude Code's `/code-review` and Anthropic's [code-review and security plugins](https://github.com/anthropics/claude-plugins-official) | Multi-agent review on request, and security pattern checks on edits and commits. | Gates that prove tests bite, depth set by the project's own risk paths, and optionally a second model family. |
+| AI pull-request review ([CodeRabbit](https://docs.coderabbit.ai), [Copilot code review](https://docs.github.com/en/copilot/concepts/agents/code-review)) | Hosted review on every pull request. | Local checks before the pull request exists, against git rather than a reading of the diff. |
+| Mutation testing ([Stryker](https://github.com/stryker-mutator/stryker-js), [mutmut](https://github.com/boxed/mutmut), [PIT](https://github.com/hcoles/pitest)) | Many synthetic bugs across the codebase: how strong the whole suite is. | One targeted, cheap check per change: this test catches this fix. Mutation testing goes deeper; it is slower and isn't tied to a fix. |
+| [ccusage](https://github.com/ccusage/ccusage) | Token and cost reports by day, week and session, for many agent CLIs. | Cost per change and per agent, set beside the bugs that got past review, so a saving that costs quality shows. |
+
+Two parts had no counterpart we could find: model routing done by a hook (other plugins choose models in their
+prompts, which an agent can skip), and the suggestion box where agents record what got in their way.
+
 A project adopts it by committing one settings file, `.proofmark.toml`, at its repository root. proofmark is built
 for Claude Code with Superpowers; its tools also work over MCP from other agents.
 

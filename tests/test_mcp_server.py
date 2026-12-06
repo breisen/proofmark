@@ -720,6 +720,29 @@ def git_repo(tmp: Path) -> callable:
 
 
 class CheckWeakenedCI(unittest.TestCase):
+    def test_a_change_to_the_settings_file_is_flagged_for_the_owner(self):
+        # Commands and the checks' own patterns come from .proofmark.toml, so a branch that edits it needs the owner.
+        tmp = Path(tempfile.mkdtemp(prefix="cw-toml-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        run = git_repo(tmp)
+        (tmp / ".proofmark.toml").write_text('[tests]\nrun_one = "pytest {files}"\n', encoding="utf-8")
+        (tmp / "a.py").write_text("x = 1\n", encoding="utf-8")
+        run("add", "-A")
+        run("commit", "-q", "-m", "base")
+        base = run("rev-parse", "HEAD")
+        (tmp / "a.py").write_text("x = 2\n", encoding="utf-8")
+        run("commit", "-q", "-am", "code only")
+        r = t.check_weakened(base, "HEAD", repo=str(tmp))
+        self.assertFalse(any(".proofmark.toml" in h for h in r["unexcused"]), r)
+        (tmp / ".proofmark.toml").write_text('[tests]\nrun_one = "true {files}"\n', encoding="utf-8")
+        run("commit", "-q", "-am", "loosen the test command")
+        r = t.check_weakened(base, "HEAD", repo=str(tmp))
+        self.assertFalse(r["clean"])
+        hit = [h for h in r["unexcused"] if ".proofmark.toml" in h]
+        self.assertEqual(len(hit), 1, r)
+        self.assertIn("the owner", hit[0])
+        self.assertIn("Settings file changed", r["output"])
+
     def test_a_ci_line_that_keeps_every_word_is_not_a_removal(self):
         tmp = Path(tempfile.mkdtemp(prefix="cw-ci-"))
         self.addCleanup(shutil.rmtree, tmp, True)

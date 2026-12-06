@@ -62,6 +62,12 @@ class GatesSkill(unittest.TestCase):
             self.assertIn(p, params)
         self.assertIn("`kind` `review`", flat(read(SKILL)))
 
+    def test_interleaved_tasks_go_to_fix_commits(self):
+        # MCP test round u1: the skill sent interleaved branches to verify first, which proved both fixes at once.
+        text = flat(read(SKILL))
+        self.assertIn("When tasks' tests and fixes interleave, `verify`'s proof is incomplete: pass `verify` or "
+                      "`revert_proof` the fix's `fix_commits`", text)
+
     def test_both_checkpoints(self):
         text = read(SKILL)
         self.assertIn('## At "verification before completion"', text)

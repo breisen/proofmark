@@ -301,6 +301,16 @@ class Picking(unittest.TestCase):
         self.assertTrue(any(x.startswith("antigravity claude-opus-5-5-high: Claude and GPT models has 10% left")
                             for x in p["passed_over"]), p["passed_over"])
 
+    def test_a_role_with_no_model_says_what_to_do(self):
+        # MCP test round b12: second-opinion with delegation off had every pick null and nothing said what to do.
+        p = m.pick(self.entry("second-opinion"), ["opus"], {"available": False, "reason": "no agy"})
+        self.assertEqual((p["model"], p["antigravity"], p["agent_options"]), (None, None, None))
+        self.assertTrue(any("skip the second opinion and say so in the report" in n for n in p["notes"]), p)
+        p = m.pick(self.entry("closing-verifier"), ["haiku"], self.AG)  # no allowed model at all
+        self.assertTrue(any("no model" in n for n in p.get("notes", [])), p)
+        p = m.pick(self.entry("second-opinion"), ["opus"], self.AG)  # Antigravity picked: nothing to skip
+        self.assertFalse(any("skip" in n for n in p.get("notes", [])), p)
+
     def test_no_antigravity_says_why(self):
         p = m.pick(self.entry("second-opinion"), ["opus"], {"available": False, "reason": "no agy"})
         self.assertIsNone(p["antigravity"])

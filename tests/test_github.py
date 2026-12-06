@@ -24,6 +24,9 @@ args = sys.argv[1:]
 with open(os.environ["FAKE_GH_CALLS"], "a", encoding="utf-8") as f:
     f.write(" ".join(args) + "\n")
 data = json.load(open(os.environ["FAKE_GH_DATA"], encoding="utf-8"))
+if args[:2] == ["repo", "view"] and os.environ.get("FAKE_GH_NO_REMOTE"):
+    print("no git remotes found", file=sys.stderr)
+    sys.exit(1)
 if args[:2] == ["repo", "view"]:
     out = {"nameWithOwner": "owner/app"}
 elif args[:2] == ["pr", "view"]:
@@ -158,6 +161,16 @@ class Tool(unittest.TestCase):
         data["runs"] = []
         (self.tmp / "data.json").write_text(json.dumps(data), encoding="utf-8")
         self.assertIn("no scheduled runs", g.ci_status(repo=self.repo)["line"])
+
+    def test_ci_status_without_a_github_remote_is_a_result(self):
+        # MCP test round u10: a project with no remote got a tool error at the session's start.
+        with mock.patch.dict(os.environ, {"FAKE_GH_NO_REMOTE": "1"}):
+            r = g.ci_status(repo=self.repo)
+            self.assertEqual(r["failing"], [])
+            self.assertIn("no GitHub remote", r["line"])
+            self.assertIsNone(r["repo"])
+            with self.assertRaises(g.ToolError):  # github_issues needs the repository
+                g.github_issues(branch="work", base="main", repo=self.repo)
 
     def test_a_branch_is_read_from_its_commits(self):
         r = g.github_issues(branch="work", base="main", milestone="Price labels", repo=self.repo)

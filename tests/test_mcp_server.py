@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 from pathlib import Path
 
@@ -245,6 +246,10 @@ class ToolTests(Fixtures):
         for name in WORKFLOW:
             self.assertRegex(MAIN_INSTRUCTIONS, rf"\b{name}\b")
         self.assertIn("proofmark:gates", MAIN_INSTRUCTIONS)
+        self.assertIn("review_package's file in the system temp folder", " ".join(MAIN_INSTRUCTIONS.split()))
+        # MCP test round u8: delegate_start's description said "poll"; the instructions and the skill say never poll.
+        self.assertNotIn("poll", d.delegate_start.__doc__)
+        self.assertIn("read delegate_status once you need the result", " ".join(d.delegate_start.__doc__.split()))
 
     def in_repo(self, scenario="fix"):
         """PROOFMARK_REPO names a fixture for the rest of the test: metrics records need a project."""
@@ -890,9 +895,112 @@ class InterleavedProofs(unittest.TestCase):
         self.run_git("commit", "-qam", "rewrite a")
         head = self.run_git("rev-parse", "HEAD")
         self.assertNotEqual(later, head)
-        with self.assertRaisesRegex(t.ToolError, "later commit"):
+        with self.assertRaisesRegex(t.ToolError, "later commit") as e:
             t.revert_proof(self.base, head, self.cmd("a"), repo=str(self.tmp), fix_commits=[self.fix_a])
+        # MCP test round b5: it said "the same lines" and named nothing. It names the later commits to those files.
+        self.assertIn("the same or adjacent lines", str(e.exception))
+        self.assertIn(f"{head[:7]} rewrite a", str(e.exception))
+        self.assertNotIn("fix b", str(e.exception))  # a later commit to another file isn't named
         self.assertEqual(self.run_git("worktree", "list").count("\n"), 0)  # cleaned up after the refusal
+
+    def test_a_reversed_range_is_refused(self):
+        # MCP test round b6: head older than base ran, and blamed the test ("fails on head too").
+        with self.assertRaisesRegex(t.ToolError, "isn't built on"):
+            t.revert_proof(self.head, self.base, self.cmd("a"), repo=str(self.tmp))
+        with self.assertRaisesRegex(t.ToolError, "isn't built on"):
+            t.revert_proof(self.fix_b, self.fix_a, self.cmd("a"), repo=str(self.tmp))
+
+    def test_a_timeout_must_be_more_than_zero(self):
+        # MCP test round b7: timeout=0 or -1 ran, and reported "didn't finish in -1s".
+        f = t.fixture_repo("fix")
+        self.addCleanup(shutil.rmtree, f["path"], True)
+        rc.trust(f["path"])
+        for bad in (0, -1, True, "600", 1.5):
+            with self.subTest(timeout=bad):
+                with self.assertRaisesRegex(t.ToolError, "timeout must be a whole number of seconds, more than 0"):
+                    t.revert_proof(self.base, self.head, self.cmd("a"), repo=str(self.tmp), timeout=bad)
+                with self.assertRaisesRegex(t.ToolError, "timeout must be"):
+                    t.test_first(self.base, self.head, self.cmd("a"), repo=str(self.tmp), timeout=bad)
+                with self.assertRaisesRegex(t.ToolError, "timeout must be"):
+                    t.verify(self.base, self.head, test_command=self.cmd("a"), repo=str(self.tmp), timeout=bad)
+                with self.assertRaisesRegex(t.ToolError, "timeout must be"):
+                    t.check_coverage(repo=f["path"], timeout=bad)
+
+    @unittest.skipUnless(os.name == "posix", "process groups")
+    def test_a_timeout_stops_the_commands_children(self):
+        # MCP test round w1: only sh was killed; its children kept running in the removed worktree.
+        pids = self.tmp.parent / f"{self.tmp.name}-pids.txt"
+        self.addCleanup(lambda: pids.exists() and pids.unlink())
+        r = t.revert_proof(self.base, self.head, f"sleep 30 & echo $! >> '{pids}'; wait", repo=str(self.tmp),
+                           timeout=1)
+        self.assertFalse(r["proved"])
+        self.assertIn("timed out", r["line"])
+        found = [int(x) for x in pids.read_text(encoding="utf-8").split()]
+        self.assertEqual(len(found), 2)  # the red run and the green run
+
+        def alive(pid):
+            try:
+                state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            except OSError:
+                return False
+            return state not in ("Z", "X")
+        deadline = time.time() + 5
+        while any(alive(p) for p in found) and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertEqual([p for p in found if alive(p)], [])
+
+    def test_verify_says_incomplete_for_interleaved_tasks_without_fix_commits(self):
+        # MCP test round u1: verify reverted both fixes at once and said PASS; an agent stops at that PASS.
+        r = t.verify(self.base, self.head, kind="fix", test_command=self.cmd("a"), repo=str(self.tmp))
+        self.assertEqual(r["steps"]["proof"]["status"], "incomplete", r)
+        self.assertEqual(r["verdict"], "incomplete", r)
+        self.assertIn("fix_commits", r["steps"]["proof"]["reason"])
+        self.assertIn("revert_proofs", r["steps"]["proof"]["reason"])
+        self.assertTrue(r["summary"].startswith("INCOMPLETE"), r["summary"])
+        ok = t.verify(self.base, self.head, kind="fix", test_command=self.cmd("a"), repo=str(self.tmp),
+                      fix_commits=[self.fix_a])
+        self.assertEqual(ok["steps"]["proof"]["status"], "pass", ok)
+        self.assertIn("fix a", ok["steps"]["proof"]["line"])
+        self.assertEqual(ok["verdict"], "pass", ok)
+        # One task's test then fix is not interleaved.
+        one = t.verify(self.base, self.fix_a, kind="fix", test_command=self.cmd("a") + "; true", repo=str(self.tmp))
+        self.assertNotEqual(one["steps"]["proof"]["status"], "incomplete", one)
+
+    def test_verify_runs_every_selected_test(self):
+        # MCP test round b1: verify ran select_tests' `command`, every test in one run_one; with a run_one that takes
+        # one file (`python3 {files}`) only the first test ran, and a broken b passed.
+        py = Path(sys.executable).as_posix()
+        (self.tmp / ".proofmark.toml").write_text(f"[tests]\nrun_one = '\"{py}\" {{files}}'\n", encoding="utf-8")
+        rc.trust(str(self.tmp))
+        (self.tmp / "src" / "b.py").write_text("def f():\n    return 7\n", encoding="utf-8", newline="\n")
+        self.run_git("commit", "-qam", "break b")
+        r = t.verify(self.base, "HEAD", kind="other", repo=str(self.tmp))
+        tests = r["steps"]["tests"]
+        self.assertEqual(tests["status"], "fail", r)
+        self.assertEqual(len(tests["commands"]), 2, tests)
+        self.assertEqual([f["command"] for f in tests["failures"]], [c for c in tests["commands"] if "test_b" in c])
+        self.assertEqual(r["verdict"], "fail")
+        self.assertIn("test_b", r["summary"])
+        # The description and the template say what each form is.
+        doc = " ".join(t.select_tests.__doc__.split())
+        self.assertIn("`commands` has one tests.run_one call per test file", doc)
+        self.assertIn("runs only the first test in `command`", doc)
+        template = (Path(t.PLUGIN_ROOT) / "templates" / "proofmark.toml").read_text(encoding="utf-8")
+        self.assertIn("one path per command in its `commands`", " ".join(template.replace("#", " ").split()))
+
+    def test_every_line_names_its_command(self):
+        # MCP test round b8/u6: a "not shown" line left out its command, so in a batch you couldn't tell which failed;
+        # and each result repeated its line.
+        proofs = [{"base": self.base, "head": self.head, "test_command": self.cmd("a"), "fix_commits": [self.fix_a]},
+                  {"base": self.base, "head": self.head, "test_command": self.cmd("b"), "fix_commits": [self.fix_a]},
+                  {"base": self.base, "head": self.head, "test_command": self.cmd("b"), "fix_commits": ["nope"]}]
+        r = t.revert_proofs(proofs, repo=str(self.tmp))
+        self.assertEqual([x["proved"] for x in r["results"]], [True, False, False])
+        for line, p in zip(r["lines"], proofs):
+            self.assertIn(p["test_command"], line)
+        self.assertTrue(r["lines"][1].startswith("REVERT PROOF: not shown"), r["lines"][1])
+        self.assertTrue(all("line" not in x for x in r["results"]), r["results"])
+        self.assertIn("malformed proof", t.revert_proofs.__doc__)
 
     def test_a_file_name_is_never_a_pattern(self):
         # Review: a fix file named `t*` matched tests/test_a.py as a pathspec, so the test was reverted too and a fix
@@ -1041,6 +1149,142 @@ class Verify(unittest.TestCase):
         f = self.fixture("fix")
         with self.assertRaises(t.ToolError):
             t.verify(f["base"], f["head"], kind="bugfix", repo=f["path"])
+
+
+class RoundB2(unittest.TestCase):
+    """The MCP test round's findings on review_package, select_tests, with_test_python and `repo` (b2-b4, b9, b10,
+    b14, u2, w2, w3)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="round-b2-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.git = git_repo(self.tmp)
+
+    def commit(self, msg, **files):
+        for rel, text in files.items():
+            p = self.tmp / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8", newline="\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", msg)
+        return self.git("rev-parse", "HEAD")
+
+    def review(self, *a, **kw):
+        r = t.review_package(*a, repo=str(self.tmp), **kw)
+        self.addCleanup(lambda: os.path.exists(r["path"]) and os.remove(r["path"]))
+        return r
+
+    def test_a_path_with_a_space_keeps_its_name(self):
+        # MCP test round b3/w2: git ends a ---/+++ name holding a space with a TAB, which stayed in the name.
+        toml = ("[tests]\nline_rules = [{paths = '^src/', lines = 'assert', tests = [\"tests/test_x.py\"], "
+                "why = \"an assert\"}]\n[review]\nguard_pattern = '^\\s*assert'\n")
+        base = self.commit("base", **{".proofmark.toml": toml, "src/sp ace.py": "x = 1\n",
+                                      "src/q\"uote.py": "x = 1\n", "tests/test_x.py": "pass\n",
+                                      "src/sql.py": "-- keep\nx = 1\n"})
+        rc.trust(str(self.tmp))
+        added = self.commit("add a guard", **{"src/sp ace.py": "x = 1\nassert x > 1\n",
+                                              "src/q\"uote.py": "x = 1\nassert x > 2\n"})
+        sel = t.select_tests(base, added, repo=str(self.tmp))
+        self.assertEqual(sel["tests"], ["tests/test_x.py"], sel)
+        self.assertIn("src/sp ace.py", sel["changed"])
+        self.assertIn('src/q"uote.py', sel["changed"])
+        self.assertIn("src/sp ace.py", t._added_lines(self.tmp, base, added))
+        removed = self.commit("drop it", **{"src/sp ace.py": "x = 1\n", "src/q\"uote.py": "x = 1\n",
+                                            "src/sql.py": "x = 1\n"})
+        r = self.review(added, removed)
+        by_path = {g["path"]: g for g in r["deleted_guards"]}
+        self.assertEqual(set(by_path), {"src/sp ace.py", 'src/q"uote.py'}, r["deleted_guards"])
+        for p in by_path.values():
+            self.assertEqual([x.split(" ", 1)[1] for x in p["added_by"]], ["add a guard"], p)
+        # A removed line that starts with "-- " is a line, not a file header.
+        self.assertEqual(t._removed_lines(self.tmp, added, removed)["src/sql.py"], ["-- keep"])
+
+    def test_review_package_twice_at_once(self):
+        # MCP test round b2: five calls on one `out` gave a file with the sections five times.
+        base = self.commit("base", **{"src/a.py": "def f():\n    assert True\n"})
+        head = self.commit("change", **{"src/a.py": "def f():\n    return 1\n"})
+        out = self.tmp.parent / f"review-{self.tmp.name}.md"
+        self.addCleanup(lambda: out.exists() and out.unlink())
+        one = t.review_package(base, head, out=str(out), repo=str(self.tmp))
+        want = out.read_bytes()
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            got = list(pool.map(lambda _: t.review_package(base, head, out=str(out), repo=str(self.tmp)), range(5)))
+        self.assertEqual({g["lines"] for g in got}, {one["lines"]})
+        self.assertEqual(out.read_bytes(), want)
+        self.assertEqual(want.count(b"## Risks"), 1)
+        self.assertEqual([p.name for p in out.parent.glob(f"review-*{self.tmp.name}*") if p != out], [])
+
+    def test_a_guard_line_with_backticks_stays_intact(self):
+        # MCP test round b14: `assert x != "`"` broke the inline code.
+        line = 'assert x != "`", "no ``backticks``"'
+        base = self.commit("base", **{"src/a.py": f"{line}\nassert y\n"})
+        head = self.commit("drop", **{"src/a.py": "pass\n"})
+        r = self.review(base, head)
+        text = Path(r["path"]).read_text(encoding="utf-8").split("## Diff")[0]
+        self.assertIn(f"- src/a.py: ``` {line} ```", text)
+        self.assertIn("- src/a.py: `assert y`", text)
+
+    def test_read_in_parts_is_a_whole_sentence(self):
+        # MCP test round u2: the sentence stopped at "and tell a reviewer to".
+        base = self.commit("base", **{"src/a.py": "x = 0\n"})
+        head = self.commit("change", **{"src/a.py": "x = 1\n"})
+        with mock.patch.object(t, "READ_IN_PARTS", 10):
+            r = self.review(base, head)
+        self.assertEqual(r["read_in_parts"], f"the file is {r['lines']} lines, more than one read takes: read it in "
+                                             "parts of 10 lines (offset and limit) to the end, and tell a reviewer "
+                                             "to do the same")
+
+    def test_an_out_in_a_missing_folder_names_the_folder(self):
+        # MCP test round b9: the error was sh's, with the script's path and line number.
+        base = self.commit("base", **{"src/a.py": "x = 0\n"})
+        head = self.commit("change", **{"src/a.py": "x = 1\n"})
+        missing = self.tmp.parent / f"{self.tmp.name}-missing"
+        with self.assertRaises(t.ToolError) as e:
+            t.review_package(base, head, out=str(missing / "review-z.md"), repo=str(self.tmp))
+        self.assertIn(str(missing), str(e.exception))
+        self.assertIn("doesn't exist", str(e.exception))
+        self.assertNotIn("scripts", str(e.exception))
+
+    def test_an_empty_repo_is_refused(self):
+        # MCP test round b4: repo="" used $PROOFMARK_REPO, a real project, without a word.
+        base = self.commit("base", **{"src/a.py": "x = 0\n"})
+        from proofmark_mcp import github as g
+        from proofmark_mcp import models as m
+        with mock.patch.dict(os.environ, {"PROOFMARK_REPO": str(self.tmp)}):
+            self.assertEqual(t.resolve_repo(None), self.tmp.resolve())
+            calls = (lambda: t.resolve_repo(""), lambda: t.project_config(""),
+                     lambda: t.select_tests(base, base, repo=""), lambda: t.metrics_report(repo=""),
+                     lambda: g.ci_status(repo=""), lambda: m.models(repo=""), lambda: t.resolve_repo("  "))
+            for i, call in enumerate(calls):
+                with self.subTest(call=i):
+                    with self.assertRaisesRegex(t.ToolError, "repo is empty"):
+                        call()
+
+    def test_with_test_python_rewrites_only_the_command_word(self):
+        # MCP test round w3: `echo python` and `grep -r python3 src` had the word rewritten too.
+        shim = self.tmp / "py"
+        shim.write_text("", encoding="utf-8")
+        s = str(shim)
+        with mock.patch.dict(os.environ, {"PROOFMARK_TEST_PYTHON": s}):
+            for cmd, want in (
+                    ("echo python", None), ("grep -r python3 src", None),
+                    ("python3 -c \"print('python')\"", f"{s} -c \"print('python')\""),
+                    ("echo 'a; python x'", None), ('echo "a && python3 x"', None),
+                    ("python3 a.py | python b.py", f"{s} a.py | {s} b.py"),
+                    ("true || python x", f"true || {s} x"), ("x & python y", f"x & {s} y"),
+                    ("A=1 B='x y' python t.py", f"A=1 B='x y' {s} t.py"),
+                    ("env A=1 python t.py", f"env A=1 {s} t.py"), ("env -i python t", f"env -i {s} t"),
+                    ("timeout 60 python t.py", f"timeout 60 {s} t.py"),
+                    ("timeout -s KILL 5m python t.py", f"timeout -s KILL 5m {s} t.py"),
+                    ('xvfb-run -a -s "-screen 0 1x1x24" python3 t.py', f'xvfb-run -a -s "-screen 0 1x1x24" {s} t.py'),
+                    ("nice -n 5 python t", f"nice -n 5 {s} t"), ("nohup python t", f"nohup {s} t"),
+                    ("time python t", f"time {s} t"), ("exec python3 t", f"exec {s} t"),
+                    ("$(python t)", f"$({s} t)"), ("python", s),
+                    ("timeout python t", None), ("nice python3 t", f"nice {s} t"),
+                    ("pytest --python python3", None), ("cd x; ./python t", None)):
+                with self.subTest(cmd=cmd):
+                    self.assertEqual(t.with_test_python(cmd), want or cmd)
+
 
 
 class CheckWeakenedCI(unittest.TestCase):
@@ -1269,6 +1513,7 @@ class ServerTests(Fixtures):
             async with Client(build_dev_server()) as c:
                 tools = {x.name: x for x in (await c.list_tools()).tools}
             self.assertTrue(tools["check_weakened"].annotations.read_only_hint)
+            self.assertFalse(tools["review_package"].annotations.read_only_hint)  # MCP test round b10: it writes a file
             self.assertFalse(tools["metrics_escaped"].annotations.read_only_hint)
             self.assertFalse(tools["delegate_start"].annotations.read_only_hint)
             self.assertTrue(tools["delegate_start"].annotations.open_world_hint)

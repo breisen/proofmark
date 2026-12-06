@@ -47,9 +47,13 @@ Which role each kind of agent asks for:
   medium.
 - **A second opinion** from Antigravity on the `second-opinion` model: when and how is in
   [review-rounds.md](review-rounds.md).
-- Claude models through Antigravity use Google's quota, not the owner's Anthropic plan. When the owner says Claude
-  usage is short, a self-contained `implement` or `fix` brief can go there (when delegation is on,
-  [delegation.md](delegation.md)). With `PROOFMARK_CLAUDE_SHORT=1` set, the tool says so itself
-  (`prefer: "antigravity"`) for those roles, so the owner needn't tell every session.
+- Claude models through Antigravity use Google's quota, not the owner's Anthropic plan. So when `models` answers
+  `prefer: "antigravity"` for `implement` or `fix` (their `prefer_antigravity_claude`), it has a Claude model there
+  with quota: send one self-contained brief to it with `delegate_start` ([delegation.md](delegation.md)). Only one
+  job runs at a time, so other slices of a batch, a brief that needs this session's context, and any brief while
+  `delegate_start` says busy take the Claude pick. Review its diff like any agent's. With
+  `PROOFMARK_CLAUDE_SHORT=1` set, those roles prefer Antigravity even when its pick is a Gemini model, so the owner
+  needn't tell every session when Claude usage is short. Antigravity is asked only when the project sets
+  `delegate.enabled`.
 - The owner can leave a model out with `PROOFMARK_CLAUDE_MODELS` (e.g. `opus,sonnet,haiku` where Fable costs credits).
 - Reorder models.json from what the metrics show each model found ([measuring.md](measuring.md)), not from guesses.

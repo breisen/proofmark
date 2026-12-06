@@ -234,14 +234,33 @@ class Picking(unittest.TestCase):
         p = m.pick(self.entry("fix"), ["opus", "sonnet"], self.AG, short=True)
         self.assertEqual(p["prefer"], "antigravity")
         self.assertEqual(p["antigravity"]["model"], "claude-sonnet-5-5-high")
-        self.assertNotIn("prefer", m.pick(self.entry("fix"), ["opus", "sonnet"], self.AG))
         self.assertNotIn("prefer", m.pick(self.entry("pr-review"), ["opus"], self.AG, short=True))
+        claude_spent = [dict(u, left_percent=10.0) if u["group"] == m.CLAUDE_GROUP else u for u in self.AG["usage"]]
+        p = m.pick(self.entry("implement"), ["opus"], {**self.AG, "usage": claude_spent}, short=True)
+        self.assertEqual((p["prefer"], p["antigravity"]["model"]), ("antigravity", "gemini-4-neon-high"))
         p = m.pick(self.entry("implement"), ["opus"], {"available": False, "reason": "no agy"}, short=True)
         self.assertNotIn("prefer", p)
         self.assertTrue(any("no Antigravity model is free" in n for n in p["notes"]))
         for v, want in (("1", True), ("yes", True), ("", False), ("0", False), ("false", False)):
             with mock.patch.dict(os.environ, {"PROOFMARK_CLAUDE_SHORT": v}):
                 self.assertEqual(m.claude_short(), want, v)
+
+    def test_implement_and_fix_prefer_claude_through_antigravity(self):
+        for role, want in (("implement", "claude-opus-5-5-high"), ("fix", "claude-sonnet-5-5-high")):
+            p = m.pick(self.entry(role), ["opus", "sonnet"], self.AG)
+            self.assertEqual((p["prefer"], p["antigravity"]["model"]), ("antigravity", want), role)
+            self.assertTrue(any("Google's quota" in n for n in p["notes"]), role)
+            self.assertIsNotNone(p["claude"], role)  # the fallback for further slices or a busy delegate
+        # Claude's group spent: a Gemini model is picked, but not preferred without PROOFMARK_CLAUDE_SHORT.
+        claude_spent = [dict(u, left_percent=10.0) if u["group"] == m.CLAUDE_GROUP else u for u in self.AG["usage"]]
+        p = m.pick(self.entry("implement"), ["opus"], {**self.AG, "usage": claude_spent})
+        self.assertEqual(p["antigravity"]["model"], "gemini-4-neon-high")
+        self.assertNotIn("prefer", p)
+        self.assertNotIn("prefer", m.pick(self.entry("implement"), ["opus"], {"available": False, "reason": "x"}))
+        for role in ("pr-review", "closing-check", "second-opinion", "design-judge", "pr-verifier"):
+            self.assertNotIn("prefer", m.pick(self.entry(role), ["opus"], self.AG), role)
+        marked = sorted(r["role"] for r in m.load_roles()["roles"] if r.get("prefer_antigravity_claude"))
+        self.assertEqual(marked, ["fix", "implement"])
 
     def test_the_first_listed_antigravity_model_with_quota_is_picked(self):
         p = m.pick(self.entry("second-opinion"), ["opus"], self.AG)

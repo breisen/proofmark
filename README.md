@@ -297,6 +297,11 @@ the jobs folder or the system temp folder.
 is good: review it like any agent's work. `delegate_cancel` stops a job and keeps its branch. One job runs at a time
 on a machine, because two agy processes at once can lose its sign-in.
 
+Claude models through Antigravity run on Google's quota, not the Anthropic plan. With delegation on, `models` answers
+`prefer: "antigravity"` for `implement` and `fix` whenever its Antigravity pick is a Claude model with quota, so one
+self-contained brief at a time goes there; other slices, and briefs that need the session's context, take the Claude
+pick.
+
 agy is not sandboxed: see [Delegation's permissions](#delegations-permissions).
 
 ## Configuration
@@ -453,7 +458,7 @@ it after changing one.
 | `PROOFMARK_PYTHON` | The Python 3.11+ that `check-weakened` uses to read `.proofmark.toml`. | `python3`, else `python` |
 | `PROOFMARK_AGY_CLI` | The Antigravity CLI. | `agy` on PATH, else `~/.local/bin/agy` |
 | `PROOFMARK_CLAUDE_MODELS` | The Claude Code models `models` may pick or offer, e.g. `opus,sonnet,haiku`. | `fable,opus,sonnet,haiku` |
-| `PROOFMARK_CLAUDE_SHORT` | Set while Claude usage is short: `models` prefers Antigravity for `implement` and `fix`. | unset |
+| `PROOFMARK_CLAUDE_SHORT` | Set while Claude usage is short: `models` prefers Antigravity for `implement` and `fix` even when its pick is a Gemini model. Without it, they prefer Antigravity only for its Claude models. | unset |
 | `PROOFMARK_GH_CLI` | The GitHub CLI. | `gh` on PATH |
 | `PROOFMARK_DELEGATE_DIR` | Delegated jobs' state and logs, and the models cache. | `~/.cache/proofmark/delegate` |
 | `PROOFMARK_DELEGATE_WORKTREES` | Where delegated jobs' worktrees go. | `<checkout>-delegate/` beside the checkout |

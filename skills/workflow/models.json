@@ -1,5 +1,5 @@
 {
-  "about": "Which model does which job in the proofmark workflow. A project can use its own table instead (`models.file` in .proofmark.toml). The `models` MCP tool reads this file, checks what Antigravity offers and how much of its quota is left, and picks. Without the tool, read it yourself: for each role, use the first `claude` entry your session can run, and the first `antigravity` entry `agy models` lists whose usage group has at least 20% left in both its five-hour and weekly windows. `antigravity_when` says when to use Antigravity at all, and never unless the project sets `delegate.enabled` and the owner has trusted its .proofmark.toml. Antigravity runs one job at a time. Optional keys: `small` replaces `claude` for a small change with no risk line; `risky` names the role to use instead when review_package lists a security risk; `escalate` is the ladder to climb, one step at a time, when the same class fails two rounds in a row; `ask_first` is a stronger model that is never picked, only offered, and used only when the owner approves it that time (the project's `models.ask_first` names which models are kept that way); `short` means that when PROOFMARK_CLAUDE_SHORT is set, the role's Antigravity choice comes first.",
+  "about": "Which model does which job in the proofmark workflow. A project can use its own table instead (`models.file` in .proofmark.toml). The `models` MCP tool reads this file, checks what Antigravity offers and how much of its quota is left, and picks. Without the tool, read it yourself: for each role, use the first `claude` entry your session can run, and the first `antigravity` entry `agy models` lists whose usage group has at least 20% left in both its five-hour and weekly windows. `antigravity_when` says when to use Antigravity at all, and never unless the project sets `delegate.enabled` and the owner has trusted its .proofmark.toml. Antigravity runs one job at a time. Optional keys: `small` replaces `claude` for a small change with no risk line; `risky` names the role to use instead when review_package lists a security risk; `escalate` is the ladder to climb, one step at a time, when the same class fails two rounds in a row; `ask_first` is a stronger model that is never picked, only offered, and used only when the owner approves it that time (the project's `models.ask_first` names which models are kept that way); `prefer_antigravity_claude` means the role's Antigravity choice comes first whenever it is a Claude model with quota, since that uses Google's quota rather than the owner's Anthropic plan; `short` means that when PROOFMARK_CLAUDE_SHORT is set, the role's Antigravity choice comes first whatever model it is.",
   "updated": "2026-12-05",
   "ask_first_policy": "Models in the project's `models.ask_first` (by default fable: not unless absolutely necessary, and ask first) are never picked; the roles where a stronger model would help most offer it under `ask_first`. The owner can change the list per project.",
   "trial": "One owner's trial, through agy at high effort: one review of a small diff with 5 planted bugs and a decoy, and one small implementation checked by 22 hidden tests. Review: Opus 5/5 in 26s, Carbon 5/5 in 356s, Sonnet 4/5 in 16s, Hydrogen 4/5 in 30s, Neon 4/5 in 105s; none flagged the decoy, and Carbon was the only Gemini model to catch the subtle one (Greek mu against the micro sign). Implementation: all 22/22; Sonnet 43s, Opus 49s, Hydrogen 87s, Neon 262s, Carbon 553s. One small trial: it orders the lists, it doesn't rank the models.",
@@ -76,9 +76,10 @@
       "small": [["sonnet", "high"], ["opus", "medium"]],
       "escalate": [["opus", "high"], ["opus", "xhigh"]],
       "antigravity": ["claude-opus-5-5-high", "gemini-4-neon-high", "gemini-4-hydrogen-high"],
-      "antigravity_when": "for one self-contained slice, when the owner says Claude usage is short or asks for it; review its diff like any agent's",
+      "antigravity_when": "when the project sets `delegate.enabled`: by default for one self-contained slice at a time, while a Claude model there has quota; a Gemini model only when the owner says Claude usage is short or asks for it. Further slices, and briefs that need this session's context, take the Claude pick. Review its diff like any agent's",
       "short": true,
-      "why": "Opus at medium for slices that cross modules; Sonnet for routine ones. Through Antigravity, Claude models use Google's quota, not the owner's Anthropic plan, and in the trial Opus there was as correct as any and five to ten times faster than the Gemini models."
+      "prefer_antigravity_claude": true,
+      "why": "Opus at medium for slices that cross modules; Sonnet for routine ones. Through Antigravity, Claude models use Google's quota, not the owner's Anthropic plan, and in the trial Opus there was as correct as any and five to ten times faster than the Gemini models, so it goes there first."
     },
     {
       "role": "fix",
@@ -86,9 +87,10 @@
       "claude": [["sonnet", "medium"], ["opus", "medium"]],
       "escalate": [["opus", "medium"], ["opus", "high"]],
       "antigravity": ["claude-sonnet-5-5-high", "gemini-4-hydrogen-high"],
-      "antigravity_when": "only when the owner says Claude usage is short",
+      "antigravity_when": "when the project sets `delegate.enabled`: by default for a self-contained fix, while a Claude model there has quota and no other job runs; a Gemini model only when the owner says Claude usage is short. A fix that needs this session's context takes the Claude pick",
       "short": true,
-      "why": "Narrow, well-specified work. Not below medium: Sonnet at low may skip running the check."
+      "prefer_antigravity_claude": true,
+      "why": "Narrow, well-specified work, which suits a brief handed to Antigravity's Sonnet on Google's quota. Not below medium: Sonnet at low may skip running the check."
     },
     {
       "role": "search",

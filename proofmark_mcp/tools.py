@@ -671,9 +671,9 @@ def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any
     runs only the first test in `command`, so run each of `commands` (verify does). Paths that long_check.paths
     covers get a `long_check` note instead of counting as unmapped. CI judges the full suite. When the project's
     .proofmark.toml is not trusted, the tests are still listed but `command` is None and `commands` empty, and `trust`
-    says why and how the user trusts it."""
+    says why and how the user trusts it. Refuses a head not built on the base."""
     r = resolve_repo(repo)
-    _commit(r, base), _commit(r, head)
+    _built_on(r, _commit(r, base), _commit(r, head), base, head)
     cfg = _cfg(r)
     at_head = sorted(set(git(r, "ls-tree", "-r", "--name-only", head).splitlines()))
     changed = _changed(r, base, head)
@@ -770,6 +770,32 @@ def _built_on(r: Path, b: str, h: str, base: str, head: str) -> None:
         raise ToolError(f"{head} isn't built on {base} (wrong branch, a reversed range, or rebase it first)")
 
 
+class SeparateFixes(ToolError):
+    """fix_commits names commits that look like separate fixes."""
+
+
+def _tests_only(r: Path, cfg: rc.Config, c: str) -> bool:
+    """Does commit c change files, and only tests?"""
+    files = [p for p in git(r, "diff-tree", "--no-commit-id", "-r", "--name-only", "--no-renames", "-z",
+                            c).split("\0") if p]
+    return bool(files) and all(_is_test(cfg, p) for p in files)
+
+
+def _separate_fixes(r: Path, cfg: rc.Config, fixes: list[tuple[str, str, list[str]]]) -> None:
+    """Refuse fix commits with a tests-only commit between the first and the last of them: by the signal _interleaved
+    uses, they are different tasks' fixes, and reverting them together proves no single one."""
+    if len(fixes) < 2:
+        return
+    (first, s1, _), (last, s2, _) = fixes[0], fixes[-1]
+    for c in git(r, "rev-list", "--reverse", "--no-merges", f"{first}..{last}^").split():
+        if _tests_only(r, cfg, c):
+            raise SeparateFixes(
+                f"fix_commits {first[:9]} ({s1}) and {last[:9]} ({s2}) look like separate fixes: "
+                f"{git(r, 'log', '-1', '--format=%h %s', c).strip()} between them changes only tests, so reverting "
+                "them together proves no single fix. fix_commits is one fix's commits: prove each fix with its own "
+                "call, or all of them at once with revert_proofs")
+
+
 def _fix_commits(r: Path, cfg: rc.Config, b: str, h: str, fix_commits: list[str]) -> list[tuple[str, str, list[str]]]:
     """Each fix commit, oldest first, as (sha, subject, its non-test files). Each must be a non-merge commit in b..h."""
     if not isinstance(fix_commits, list) or not all(isinstance(x, str) for x in fix_commits):
@@ -806,11 +832,12 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
     the diff changed is put back to its base version (added files removed) and the test command must fail; then the
     worktree is restored to head and the command must pass. Returns the REVERT PROOF line for the report. Tests are the
     files under tests.dirs or matching tests.files; the project's tests.run_one shows the usual command form.
-    fix_commits: when a branch interleaves several tasks' tests and fixes, the commits of the one fix to prove (in
-    base..head). Only their non-test changes are reverted, on top of head, so every test stays as it is at head; pick a
-    head after any later correction to the test. Refused when a later commit changed the same or adjacent lines (the
-    refusal names the later commits to those files: name the one that did in fix_commits too, or prove at an earlier
-    head). Refuses a head not built on the base."""
+    fix_commits: one fix's commits (in base..head), when a branch interleaves several tasks' tests and fixes. Only
+    their non-test changes are reverted, on top of head, so every test stays as it is at head; pick a head after any
+    later correction to the test. Refused when a later commit changed the same or adjacent lines (the refusal names
+    the later commits to those files: name the one that did in fix_commits too, or prove at an earlier head), and when
+    a commit that changes only tests comes between two of them: those look like separate fixes, so prove each with its
+    own call or with revert_proofs. Refuses a head not built on the base."""
     r = resolve_repo(repo)
     b, h = _commit(r, base), _commit(r, head)
     if not isinstance(test_command, str) or not test_command.strip():
@@ -821,6 +848,7 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
     changed = _changed(r, b, h, "ACMRD")
     tests = [p for p in changed if _is_test(cfg, p)]
     fixes = _fix_commits(r, cfg, b, h, fix_commits) if fix_commits else []
+    _separate_fixes(r, cfg, fixes)
     code = list(dict.fromkeys(p for _, _, files in fixes for p in files)) if fixes else \
         [p for p in changed if not _is_test(cfg, p)]
     if not code:
@@ -982,20 +1010,24 @@ def _unlink_inside(wt: Path, rel: str) -> None:
 
 def _run_in(cwd: Path, command: str, timeout: int, keep: int = 1500) -> dict[str, Any]:
     """Run a shell command in cwd: its exit code (None when it timed out) and the tail of its output."""
-    # Its own process group (on POSIX), so a timeout stops the command's children too, not just sh.
+    # Its own process group (on POSIX), so a timeout, or the command's end, stops its children too, not just sh.
     posix = os.name == "posix"
     p = subprocess.Popen([_sh(), "-c", with_test_python(command)], cwd=cwd, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                          start_new_session=posix, env=test_env())
+
+    def kill_group() -> None:
+        import signal
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:  # no such process: nothing of the run is left
+            pass
+
     try:
         out, _ = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         if posix:
-            import signal
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except OSError:
-                pass
+            kill_group()
         else:
             p.kill()
         try:
@@ -1003,6 +1035,8 @@ def _run_in(cwd: Path, command: str, timeout: int, keep: int = 1500) -> dict[str
         except subprocess.TimeoutExpired:
             pass
         return {"exit": None, "output": f"didn't finish in {timeout}s"}
+    if posix:
+        kill_group()  # children left in the background (`sleep 60 &`) end with the run, as on a timeout
     return {"exit": p.returncode, "output": _tail((out or "").strip(), keep)}
 
 
@@ -1132,14 +1166,30 @@ def _interleaved(r: Path, cfg: rc.Config, b: str, h: str) -> tuple[str, str] | N
     else None."""
     code_c = None
     for c in git(r, "rev-list", "--reverse", "--no-merges", f"{b}..{h}").split():
-        files = [p for p in git(r, "diff-tree", "--no-commit-id", "-r", "--name-only", "--no-renames", "-z",
-                                c).split("\0") if p]
-        if files and all(_is_test(cfg, p) for p in files):
+        if _tests_only(r, cfg, c):
             if code_c:
                 return code_c, c
-        elif any(_is_code(cfg, p) for p in files):
-            code_c = code_c or c
+        elif code_c is None and _changes_code(r, cfg, c):
+            code_c = c
     return None
+
+
+def _changes_code(r: Path, cfg: rc.Config, c: str) -> bool:
+    return any(_is_code(cfg, p) for p in git(r, "diff-tree", "--no-commit-id", "-r", "--name-only", "--no-renames",
+                                              "-z", c).split("\0") if p)
+
+
+def _fit(items: list[str], limit: int, where: str, sep: str = "; ") -> str:
+    """Whole items, up to `limit` characters, then where the rest is: never an item (a command) cut short."""
+    shown: list[str] = []
+    for x in items:
+        if len(sep.join([*shown, x])) > limit:
+            break
+        shown.append(x)
+    if not shown:  # the first item alone is too long: its whole sentences, when it has more than one
+        sentences = re.split(r"(?<=\.) (?=[A-Z])", items[0]) if items else []
+        return _fit(sentences, limit, where, " ") if len(sentences) > 1 else f"see {where}"
+    return sep.join(shown) + (f"{sep}… (the rest in {where})" if len(shown) < len(items) else "")
 
 
 def verify(base: str, head: str = "HEAD", kind: str = "fix", test_command: str | None = None,
@@ -1149,9 +1199,12 @@ def verify(base: str, head: str = "HEAD", kind: str = "fix", test_command: str |
     proof for `kind` ("fix": revert_proof, the test fails with the fix reverted; "feature": test_first with base as
     the branch point; "other": no proof, the tests' run is the check); and check_weakened. test_command overrides
     select_tests' commands (needed while the project's .proofmark.toml is untrusted, with the user's OK).
-    fix_commits goes to revert_proof: the commits of the one fix to prove when tasks' tests and fixes interleave.
-    Without it, a kind "fix" range where a tests-only commit comes after a code commit leaves the proof "incomplete":
-    reverting every fix at once proves no single one. Returns `verdict` (pass, fail, or incomplete when a step could
+    fix_commits goes to revert_proof: one fix's commits, to prove that fix alone when tasks' tests and fixes
+    interleave; name each fix in its own call, or prove them all with revert_proofs (a tests-only commit between the
+    commits named leaves the proof "incomplete"). Without it, a kind "fix" range where a tests-only commit comes after
+    a code commit leaves the proof "incomplete": reverting every fix at once proves no single one. When the proof
+    passes on such a range, the summary says it covers only the commits named and which other fixes need their own.
+    Refuses a head not built on the base. Returns `verdict` (pass, fail, or incomplete when a step could
     not run), a one-line `summary`, and `steps` with each step's status (pass, fail, incomplete, not run, none) and its
     failures or proof line. self_check's classes and the long-check parts (`long_check`) are still yours to do.
     timeout is per command run."""
@@ -1162,18 +1215,25 @@ def verify(base: str, head: str = "HEAD", kind: str = "fix", test_command: str |
     _check_timeout(timeout)
     r = resolve_repo(repo)
     b, h = _commit(r, base), _commit(r, head)
+    _built_on(r, b, h, base, head)
+    cfg = _cfg(r)
     sel = select_tests(b, h, repo=str(r))
     given = (test_command or "").strip()
     commands = [given] if given else list(sel.get("commands") or [])
     # The proof runs every selected test in one command: red when any fails with the fix reverted.
     command = given or (commands[0] if len(commands) == 1 else " && ".join(f"( {c} )" for c in commands))
     steps: dict[str, dict[str, Any]] = {}
+    briefs: dict[str, str] = {}
     # Tests
     if not sel["tests"] and not given:
         steps["tests"] = {"status": "none", "reason": "no test file maps to the change" +
                           (f"; unmapped: {', '.join(sel['unmapped'][:10])}" if sel["unmapped"] else "")}
     elif not commands:
         steps["tests"] = {"status": "not run", "reason": sel.get("trust") or "no test command"}
+        if sel.get("trust"):  # the summary points here rather than print the trust command
+            briefs["tests"] = (f"the project's {rc.FILENAME} isn't trusted, so it gives no test command: show the user "
+                               "tests.run_one and run it only with their OK (test_command), or have them trust the "
+                               "file with the command in steps.tests.reason")
     else:
         runs = _run_at(r, h, commands, timeout)
         failed = [{"command": c, "exit": x["exit"], "output": x["output"]} for c, x in zip(commands, runs)
@@ -1184,13 +1244,13 @@ def verify(base: str, head: str = "HEAD", kind: str = "fix", test_command: str |
             steps["tests"]["problems"] = [f"`{f['command']}` " + ("timed out" if f["exit"] is None else
                                                                   f"exit {f['exit']}") for f in failed]
     # Proof
-    mixed = _interleaved(r, _cfg(r), b, h) if kind == "fix" and not fix_commits and command else None
+    subject = lambda c: git(r, "log", "-1", "--format=%h %s", c).strip()  # noqa: E731
+    mixed = _interleaved(r, cfg, b, h) if kind == "fix" and command else None
     if kind == "other":
         steps["proof"] = {"status": "none", "reason": "kind other: no revert proof or test-first"}
     elif not command:
         steps["proof"] = {"status": "not run", "reason": "no test command (see tests)"}
-    elif mixed:
-        subject = lambda c: git(r, "log", "-1", "--format=%h %s", c).strip()  # noqa: E731
+    elif mixed and not fix_commits:
         steps["proof"] = {"status": "incomplete", "reason": (
             f"the range interleaves tasks: {subject(mixed[1])} changes only tests after {subject(mixed[0])} changed "
             "code, so reverting every fix at once proves no single fix. Pass fix_commits per fix (verify or "
@@ -1201,6 +1261,17 @@ def verify(base: str, head: str = "HEAD", kind: str = "fix", test_command: str |
                 if kind == "fix" else test_first(b, h, command, repo=str(r), timeout=timeout)
             steps["proof"] = {"status": "pass" if p["proved"] else "fail", "line": p.get("line", ""),
                               "problems": p.get("problems", [])}
+            named = set(p.get("fix_commits") or [])
+            others = [c for c in git(r, "rev-list", "--reverse", "--no-merges", f"{b}..{h}").split()
+                      if c not in named and _changes_code(r, cfg, c)] if p["proved"] and named and mixed else []
+            if others:
+                steps["proof"]["others"] = [subject(c) for c in others]
+                briefs["proof"] = (
+                    "it covers only " + "; ".join(subject(c) for c in p["fix_commits"]) + ": the range's other fixes "
+                    "need their own proof (" + _fit(steps["proof"]["others"], 200, "steps.proof.others") +
+                    "), with verify or revert_proof and their fix_commits, or revert_proofs")
+        except SeparateFixes as e:
+            steps["proof"] = {"status": "incomplete", "reason": str(e)}
         except ToolError as e:
             steps["proof"] = {"status": "fail", "line": "", "problems": [str(e)]}
     # Nothing weakened
@@ -1211,21 +1282,24 @@ def verify(base: str, head: str = "HEAD", kind: str = "fix", test_command: str |
     not_run = [k for k, s in steps.items() if s["status"] in ("not run", "incomplete")]
     verdict = "fail" if failed else ("incomplete" if not_run else "pass")
     parts = []
+    # Whole items or sentences only, then where the rest is: a command cut short reads as a command to run.
     for k, s in steps.items():
         if s["status"] == "fail":
-            detail = "; ".join(s.get("problems") or s.get("hits") or [f"exit {s.get('exit')}"])
-            parts.append(f"{k} failed ({str(detail)[:240]})")
+            field = "problems" if s.get("problems") else "hits"
+            items = [str(x) for x in s.get(field) or [f"exit {s.get('exit')}"]]
+            parts.append(f"{k} failed ({_fit(items, 240, f'steps.{k}.{field}')})")
         elif s["status"] in ("not run", "incomplete"):
-            parts.append(f"{k} {s['status']} ({str(s.get('reason'))[:400]})")
+            reason = briefs.get(k) or _fit([str(s.get("reason"))], 400, f"steps.{k}.reason")
+            parts.append(f"{k} {s['status']} ({reason})")
         else:
-            parts.append(f"{k} {s['status']}")
+            parts.append(f"{k} {s['status']}" + (f" ({briefs[k]})" if k in briefs else ""))
     if verdict == "pass" and steps["tests"]["status"] == "none" and steps["proof"]["status"] == "none":
         parts.insert(0, "nothing tested (no test file maps to the change)")
     out: dict[str, Any] = {"verdict": verdict, "summary": f"{verdict.upper()}: " + "; ".join(parts), "steps": steps,
                            "base": b, "head": h, "kind": kind, "unmapped": sel["unmapped"]}
     if sel.get("long_check"):
         out["long_check"] = sel["long_check"]
-    return _noted(out, _cfg(r))
+    return _noted(out, cfg)
 
 
 def check_coverage(repo: str | None = None, update: bool = False, timeout: int = 1800) -> dict[str, Any]:

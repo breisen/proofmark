@@ -171,13 +171,22 @@ def github_issues(pr: int | None = None, branch: str | None = None, base: str | 
     also set against that milestone (by default the pull request's): will_not_close (open issues on the milestone that
     nothing closes), not_on_milestone (issues it closes that sit on another milestone or none) and, once nothing else
     on it is open, the command that closes the milestone. It reads GitHub and changes nothing; run the commands only
-    once the owner agrees."""
-    if (pr is None) == (branch is None):
-        raise ToolError("give pr or branch, not both")
+    once the owner agrees. Without a GitHub remote (and no project.github_repo) there is nothing to read, and it says
+    so."""
     r = resolve_repo(repo)
+    if pr is None and branch is None:
+        raise ToolError("give pr or branch")
+    if pr is not None and branch is not None:
+        raise ToolError("give pr or branch, not both")
     cfg = _cfg(r)
     use_ms = bool(cfg.get("github.milestones")) or milestone is not None
-    slug = _slug(r, cfg)
+    try:
+        slug = _slug(r, cfg)
+    except ToolError as e:
+        if cfg.get("project.github_repo") or not NO_REMOTE.search(str(e)):
+            raise
+        raise ToolError("no GitHub remote (and no project.github_repo), so there are no pull requests or issues to "
+                        "read: add the GitHub remote, or set project.github_repo in .proofmark.toml") from None
     out: dict[str, Any] = {"repo": slug}
     if not use_ms:
         out["milestones"] = "off: the project doesn't set github.milestones, and no milestone was given"

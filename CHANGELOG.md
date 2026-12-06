@@ -76,6 +76,20 @@ From an MCP test round on the server:
 - `models`: a role whose picks are all null (second-opinion with delegation off) gets a note saying what to do.
   `delegate_start` says to read `delegate_status` once you need the result, not to poll it.
 
+From a second MCP test round:
+
+- **`revert_proof` and `verify` refuse `fix_commits` that look like separate fixes** (a tests-only commit between
+  two of them), naming that commit: reverting two tasks' fixes together reported a joint proof as proved when only
+  one test bit. `verify` gives the proof `incomplete`. Their descriptions say `fix_commits` is one fix's commits.
+- `verify` passing with `fix_commits` on a range that interleaves other fixes says in its summary that the proof
+  covers only the named commits, and names the fixes that need their own proof.
+- A test command's background children (`sleep 60 &`) are stopped when the run ends, not only on a timeout.
+- `select_tests` and `verify` refuse a head not built on the base, as `revert_proof` and `review_package` do.
+- `github_issues` checks `repo` first, says "give pr or branch" when neither is given, and without a GitHub remote
+  says so instead of passing on `gh`'s output.
+- `verify`'s summary never prints a command cut short: it keeps whole items and sentences and points to the step for
+  the rest; an untrusted file's trust command is referred to in `steps.tests.reason`.
+
 ## 0.8.0 - 2026-12-06
 
 ### Added

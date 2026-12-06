@@ -64,13 +64,15 @@ tools carry the use, and none of the 0.4.0 efficiency switches has data behind i
 | test_first | **Keep** | Unused as a tool, but it is revert_proof's twin for features; runs inside verify_change. |
 | models | **Keep**, smaller | Used; gains quota-aware fallback (below). |
 | delegate (agy): start, status, cancel | **Keep** | Second opinions find real bugs (#20). The hardest OS code; see §5. |
-| metrics_round and `metrics report` | **Keep** | The only way to tell whether the workflow pays. |
-| metrics_escaped, metrics_next, drift, weighted experiment comparison | **Cut** (later if wanted) | Unused. |
+| metrics_round and `metrics report` | **Keep** | The only way to tell whether the workflow pays. The report's headline is weighted cost per change (cache reads at 0.1, cache writes and output at their prices), so every saving in §3's token table is measured, not assumed. |
+| metrics_escaped, metrics_next, weighted experiment comparison | **Cut** (later if wanted) | Unused; escapes come back recorded from red CI. |
+| Model drift | **Keep**, one line of the report | Fixes ran on Opus 387 times in 389 against a Sonnet-first table. The report lists each agent that ran on another model or effort than its role's, from the subagents' metadata. |
 | github_issues | **Keep** as CLI, one GraphQL query | Used at landing; doesn't need to be an MCP tool. |
 | project_config | **CLI only** (`proofmark config`) | Never called as a tool. |
 | status_digest | **Cut**, replaced by the run ledger (§4) | Unused. |
 | verify_plan, review tiers, lane review, cheap_fix, `[experiments]` | **Cut** | No data after a day; the workflow skill keeps the review-round rules in prose. Revisit with metrics. |
-| brief and the five role agents | **Owner** | Role agents cut context cost, but never ran. Recommended: keep the agent files (markdown, no code), drop the brief tool; briefs come from lean-brief.md. |
+| The five role agents | **Keep** | The biggest token lever (§3, token use). Markdown, with a short tool list each. |
+| brief | **Keep as CLI** (`proofmark brief`) | Renders a role's brief with the stable part first and the task last, so parallel agents share a cached prefix. Not an MCP tool. |
 | verify_report | **Replaced** by reports filled from the ledger | Unused; the ledger makes it unnecessary. |
 | check_coverage, `[coverage]` | **Cut** | Sanguity doesn't set it. |
 | trust store and `trust` | **Replaced** (§6) | #24; one user's own repositories. |
@@ -106,6 +108,21 @@ From rust-port.md, "Efficiency in the architecture", "Context cost" and phase 6:
 | **Gateway adapter** (OmniRoute, OpenAI-compatible) | **Owner**; recommended cut | Only useful if the owner runs a gateway. |
 | **file_findings, release_bar, land_draft, `proofmark edit`, mined post-mortems** | **Later** | As in rust-port.md. |
 | **Agent-watching label on PRs** (#10) | **Keep**, small | land_check and ci_wait set and clear it. |
+
+### Token use
+
+Measured on the workflow's real use before proofmark was generic (rust-port.md, 2026-12-05): each agent starts with
+about 60k tokens of context, about 31% of all cost; cache reads are 59–66% of weighted cost; verifiers ran about one
+per finding (416, rejecting 2%, 20% of non-lead cost); output is 16–18%. The tools' own results are a small share, so
+1.0 goes after where the tokens are:
+
+| Feature | 1.0 | Notes |
+|---|---|---|
+| **Lean agent start-up** | **Keep** | Role agents (implementer, fixer, reviewer, verifier, check-runner) each with a short tool list and only the rules their role needs, so they don't load the workflow skill. A budget test starts an idle agent of each role and fails above about 15k tokens, with a breakdown by part (system prompt, tool definitions per MCP server, instruction files, memory, skill list) so the cause is visible. Sanguity's side, done at migration: trim what its instruction files make every subagent read, and keep MCP servers its subagents never use (Playwright, document connectors) out of their tool lists. |
+| **Batched verifiers** | **Keep**: a skill rule | One verifier per batch of at most eight findings, grouped by file, instead of one per finding; a gating, low-confidence security finding still gets its own. No audit machinery (verify_plan stays cut). |
+| **Model and effort enforced** | **Keep** | Every agent's model and effort come from the models tool into the agent's options; the report's drift line (§3) catches any that didn't. |
+| **Cache-friendly briefs** | **Keep** | `proofmark brief` puts the stable text first (role, rules, project context) and the task last, byte-identical across a stage's agents; the skill starts the first agent of a parallel stage a few seconds ahead so the rest read its cache. |
+| **Short fixed reports** | **Keep** | Agents' reports and review findings follow a fixed short format (verdict, failures with file:line, ledger ids); proofs and test runs are cited by ledger id, not restated, and the lead checks claims against the ledger instead of rerunning them. A test keeps each format's template under a budget. |
 
 ### Added in the design phase
 
@@ -185,7 +202,8 @@ enforcement.
   listings typed other ways, the escaped `select_tests` case (#19).
 - **Black-box suite** over the binary's CLI and stdio MCP (assert_cmd, insta snapshots, fixture repositories built by
   a helper), run on Linux and Windows in CI on every push.
-- **Budgets:** the tool list's size, the workflow skill's core, and a result's default size each have a test.
+- **Budgets:** the tool list's size, the workflow skill's core, a result's default size, each role agent's start-up
+  context and each report template have a test.
 - The workflow applies to the rebuild itself: test first per slice, revert proof per fix, review rounds per phase.
 
 ## 8. Migration
@@ -209,8 +227,9 @@ enforcement.
 6. **Composites**: verify_change, land_check (with the local CI run); compact results; review slices since the last
    round.
 7. **Metrics and suggestions**: rounds, index, reports, escapes recorded from red CI, the suggestion box; models with
-   quota fallback and the second-opinion role.
-8. **Skills rewritten** for the new tools, with the second opinion per gating round, landing per area and the mockup
+   quota fallback and the second-opinion role; weighted cost per change and the drift line; `proofmark brief`.
+8. **Skills and role agents rewritten** for the new tools, with the start-up budget test, batched verifiers and the
+   fixed report formats, and with the second opinion per gating round, landing per area and the mockup
    step; Sanguity's config migrated (and its part map written); one real change end to end.
 9. **Cutover**: release job, plugin switches to the binary, Python removed.
 
@@ -259,8 +278,7 @@ phase or listed here with its reason.
 
 1. **Security (§6):** read commands from the default branch's committed `.proofmark.toml` instead of a trust store?
 2. **Platforms (§5):** Linux and Windows only, or macOS too?
-3. **Role agents and the brief tool:** keep the agent files and drop the tool, as recommended?
-4. **Gateway:** do you run one (OmniRoute, LiteLLM, OpenRouter)? If not, it's cut.
-5. **Cut list:** anything in §3's cuts you use and want kept (coverage, experiments, metrics_next, the HTTP server for
+3. **Gateway:** do you run one (OmniRoute, LiteLLM, OpenRouter)? If not, it's cut.
+4. **Cut list:** anything in §3's cuts you use and want kept (coverage, experiments, metrics_next, the HTTP server for
    another client)?
-6. **Toolchain:** OK to install Rust (rustup, minimal profile) on the container?
+5. **Toolchain:** OK to install Rust (rustup, minimal profile) on the container?

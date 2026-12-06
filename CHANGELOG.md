@@ -37,6 +37,8 @@ From the Sanguity batch 2 session's report (suggestion box #16, #34, #35, #36, #
 
 - `plugin_check` reports a version not past origin/main's under `release`, not as a problem; `release=True` at
   release time makes it one. The suite is green on a branch again.
+- `.claude/settings.json` turns off the root `.mcp.json`'s server for sessions opened in this repository, where
+  `${CLAUDE_PLUGIN_ROOT}` is unset and it failed to connect every time.
 
 ### Fixed
 

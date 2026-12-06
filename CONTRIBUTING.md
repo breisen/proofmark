@@ -32,7 +32,8 @@ To use your working copy from an agent while you change it:
 - Or `python bootstrap.py connect claude --dev` for a stdio entry in Claude Code's local scope.
 
 The root [.mcp.json](.mcp.json) is the plugin's own file: it uses `${CLAUDE_PLUGIN_ROOT}`, which is set only when
-Claude Code loads it as a plugin. In this folder, use the installed plugin or `connect`, not that file.
+Claude Code loads it as a plugin. In this folder, use the installed plugin or `connect`, not that file;
+[.claude/settings.json](.claude/settings.json) turns it off for sessions opened here, where it can't start.
 
 ## Layout
 

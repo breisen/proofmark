@@ -1,7 +1,9 @@
 # Thin proofmark: plan
 
-Status: slices 1-5 done on branch `thin` (2026-12-06), waiting for the trial's end. Merged into `main` only after the Superpowers trial week ends
-(2026-12-13), so Sanguity's trial runs on 0.6.0 unchanged.
+Status: done and merged as 0.7.0 (2026-12-06). The owner dropped the planned trial week: day 1 showed Superpowers
+and the gates working together, and a week couldn't measure quality anyway. 2026-12-13 is a checkpoint on the first
+week's numbers. Reviewed before merging by a correctness reviewer and a security reviewer; their gating findings are
+fixed with tests and revert proof.
 
 proofmark becomes a thin layer on top of Superpowers (`superpowers@anthropic-plugin-directory`): the deterministic
 gates and the measurement Superpowers doesn't have, in Python, interfacing with Superpowers and never forking it.
@@ -68,7 +70,7 @@ test_skill.py and the round, next-step and experiment tests whose tools were rem
 Sizes, origin/main to `thin`: skill and agent text that loads into agents' context 1,610 to 280 lines; code 9,131 to
 8,199; tests 7,704 to 6,359.
 
-**Left for after the trial**, decided with its numbers:
+**Left for later**, decided with the first weeks' numbers:
 - The HTTP server, the dev endpoint's transport, and `bootstrap.py`'s setup for six clients (about 1,500 lines);
   agy delegation still needs its `.agents` setup.
 - The metrics script's `round` and `next` subcommands and its experiment-switch reading, now used only for records

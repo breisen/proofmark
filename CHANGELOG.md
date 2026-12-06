@@ -6,7 +6,7 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
-## 0.7.0 - 2026-12-13
+## 0.7.0 - 2026-12-06
 
 proofmark becomes a thin layer beside [Superpowers](https://github.com/obra/superpowers): Superpowers does the process
 (plans, test first, subagents per task with reviews, finishing a branch); proofmark keeps the checks it can't enforce

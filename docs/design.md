@@ -1,5 +1,11 @@
 # proofmark 1.0: design
 
+> **Parked (owner, 2026-12-06):** instead of this Rust rebuild, proofmark becomes a **thin Python layer of
+> deterministic gates and metrics on top of Superpowers** (`superpowers@claude-plugins-official`), interfacing with
+> it rather than forking it, with Gemini second opinions through agy kept. Sanguity runs a one-week trial of
+> Superpowers plus today's proofmark tools from 2026-12-06. This file stays as the record of the analysis; the
+> suggestion-box mapping (§10), the security rule (§6) and the token levers (§3) carry over to the thin build.
+
 Status: **draft for the owner's review** (2026-12-06). Nothing is built until this is approved. It replaces
 [rust-port.md](rust-port.md) as the plan: that file planned a module-by-module port; this is a rebuild from scratch in
 Rust, designed for the one user proofmark has, keeping what the Python build learned as tests rather than as code.

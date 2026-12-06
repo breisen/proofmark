@@ -152,6 +152,13 @@ class Connect(unittest.TestCase):
         self.assertIn(e["args"][3], py["scripts"])
         self.assertEqual(e["args"][4:], ["--stdio", "main"])
 
+    def test_sessions_in_this_repository_skip_the_plugins_own_mcp_json(self):
+        # Claude Code reads the root .mcp.json as this folder's project config, where ${CLAUDE_PLUGIN_ROOT} is unset,
+        # so its server failed to connect in every session here (suggestion box #26). The plugin's server is
+        # plugin:proofmark:proofmark, not this name, so turning this one off leaves it alone.
+        settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        self.assertIn(bootstrap.NAME, settings["disabledMcpjsonServers"])
+
     def test_licence_and_metadata(self):
         lic = (ROOT / "LICENSE").read_text(encoding="utf-8")
         self.assertTrue(lic.startswith("MIT License"))

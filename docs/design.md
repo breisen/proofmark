@@ -108,8 +108,8 @@ From rust-port.md, "Efficiency in the architecture", "Context cost" and phase 6:
 
 ### Added in the design phase
 
-Ideas to raise quality, efficiency, velocity, coverage and design work, weighed on 2026-12-06. The three kept ones
-reuse the ledger and job runner, so they add little code.
+Ideas to raise quality, efficiency, velocity, coverage and design work, weighed on 2026-12-06 by value against cost.
+The kept ones reuse the ledger, job runner and models table, or are skill changes, so they add little code.
 
 | Feature | 1.0 | Notes |
 |---|---|---|
@@ -117,15 +117,15 @@ reuse the ledger and job runner, so they add little code.
 | **Escapes recorded from red CI** | **Keep** | metrics_escaped was never called by hand. ci_wait and land_check see every red CI run: a failure on main, or one on a PR whose local checks were green, is recorded as an escape with its job, first error block and the change that caused it, keyed by a fingerprint of the error so repeats count. `proofmark metrics escapes` lists them by class; a class that escapes three times is proposed (never added silently) as a `selfcheck.notes` line or a `tests.rules` entry for the owner to accept. #11 and #19 are the model cases. |
 | **CI's jobs run locally first** | **Keep** | `proofmark ci local` reads the project's CI workflow (the same YAML parser as the CI diff), and runs the jobs and steps that can run here through the job runner, skipping steps that need secrets or services and saying which. land_check runs it before the push; ci_wait still judges the real CI. #11 and #19 each cost a CI round a local run would have caught. |
 | Mutation testing on changed lines | Later | Stronger than revert proof per line; needs a mutator per language (cargo-mutants, mutmut). |
-| A different model family on every gating round | Later | #20; needs quota-aware fallback first, then a switch. |
+| **A different model family on every gating round** | **Keep** | #20: Gemini found a gating bug three Opus rounds missed. A `second-opinion` role in the models table and a skill rule: every round with a gating finding, and round 1 of a risky change, also goes to the other family through delegation. Quota-aware fallback decides; when its quota is out, it runs on the final package before merge rather than being skipped. Never blocks a round from starting. |
 | Experiments that run themselves | Later | Alternate a switch across changes and compare in the report; once cut features come back. |
-| Land each area as it converges (#16) | Later | A skill change with land_check per area. |
-| Flaky-test quarantine | Later | A list in the ledger from `proofmark test`'s reruns (#2). |
+| **Land each area as it converges** | **Keep** | #16 (costly, twice): a batch's small fixes waited three rounds on one growing UI change. A skill change: a change to shared behaviour (navigation, history, a guard many pages use) is a feature of its own, never in a batch, and a batch lands one PR per area as each converges, each through land_check. |
+| **Flaky-test quarantine** | **Keep**, small | #2: `proofmark test` already reruns a failure once; a test that fails then passes is recorded in the ledger, and one flagged twice is listed as flaky, rerun automatically, and shown to the owner, never skipped silently. A test the change touched is never treated as flaky. |
 | Diff coverage | Later | Share of changed lines that a test runs, instead of a total ratchet. |
-| Browser-check parts mapped to files | Later | `long_check.part_paths`, so a change runs only its parts. |
+| **Long-check parts mapped to files** | **Keep** | #4: Sanguity's long check is 20–25 minutes. `long_check.part_paths` maps each part to the paths it exercises; a change runs only its parts (longest first), a change to shared code or an unmapped path runs all of them, and the full run happens once per combined branch before landing. |
 | Test-gap report | Later | Source files no test names or maps to, from select_tests' unmapped paths. |
 | Screenshot diffs per viewport | Later | Against main's, on one page the owner reviews from a phone; design-judge scores them against design.guide. |
-| A mockup step before UI features | Later | A skill change: the owner approves the design before code. |
+| **A mockup step before UI features** | **Keep** | A skill change: a feature that adds or changes pages starts with a mockup (screens at the project's ui.viewports, using design.guide), shown to the owner on one page they can open from a phone, approved before any code. Design rework moves ahead of review rounds. |
 
 ## 4. Architecture
 
@@ -202,12 +202,14 @@ enforcement.
 3. **Core**: config, git, processes, regex, ledger, with the edge-case tests.
 4. **Checks**: weakened (with the YAML diff), review package (sliced), selection, revert proof, test first,
    self-check; CLI first, then MCP.
-5. **Jobs**: job runner, `proofmark test`, ci_wait, delegation, `proofmark ci local`.
+5. **Jobs**: job runner (with part maps), `proofmark test` (with the flaky list), ci_wait, delegation,
+   `proofmark ci local`.
 6. **Composites**: verify_change, land_check (with the local CI run); compact results; review slices since the last
    round.
 7. **Metrics and suggestions**: rounds, index, reports, escapes recorded from red CI, the suggestion box; models with
-   quota fallback.
-8. **Skills rewritten** for the new tools; Sanguity's config migrated; one real change end to end.
+   quota fallback and the second-opinion role.
+8. **Skills rewritten** for the new tools, with the second opinion per gating round, landing per area and the mockup
+   step; Sanguity's config migrated (and its part map written); one real change end to end.
 9. **Cutover**: release job, plugin switches to the binary, Python removed.
 
 Steps 4, 5 and 7 can run in parallel lanes once the core exists.

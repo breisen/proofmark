@@ -86,8 +86,8 @@ From rust-port.md, "Efficiency in the architecture", "Context cost" and phase 6:
 | Planned feature | 1.0 | Notes |
 |---|---|---|
 | **Run ledger and result cache** | **Keep: the foundation** | Every test run, proof and check, keyed by command and the git tree id of its inputs, in `<git-common-dir>/proofmark/ledger.sqlite`. Passes are cached with a time limit. Reports, verify_change and landing read it. |
-| **Job runner** (`proofmark job`) | **Keep** | Long checks in the background in a snapshot worktree, notify on first failure or done, a digest of at most about 1,500 tokens; longest parts first. Shares process code with delegation. Fixes #4 by running every block's checks and listing what each failure hid. |
-| **`proofmark test`** | **Keep** | Select, run in parallel, exit code, failures, log path, one rerun to flag a flaky test. Absorbs `tests.mentions` (#19): tests that name a changed file are selected. |
+| **Job runner** (`proofmark job`) | **Keep** | Long checks in the background in a snapshot worktree, notify on first failure or done, a digest of at most about 1,500 tokens; longest parts first. Shares process code with delegation. Always in a detached worktree at the commit under test, so edits during the run can't leak in (#1). Its digest lists every part's result, not only the first failure; a check that stops a part early is the project's test code (#4 is a Sanguity fix). |
+| **`proofmark test`** | **Keep** | Select, run in parallel, exit code, failures, log path, one rerun to flag a flaky test; files in `tests.serial` never run beside others (#2). Absorbs `tests.mentions` (#19): tests that name a changed file are selected. |
 | **verify_change** (composite) | **Keep: the main tool** | review_package, check_weakened, selection and tests, revert_proof per fix commit, test_first per feature commit; one verdict, failures inline, ledger ids. |
 | **land_check** (composite) | **Keep** | verify_change at the combined head, changelog, clean tree, CI through ci_wait. |
 | **round_close** (composite) | **Later** | Depends on verify_plan, which is cut. |
@@ -150,7 +150,8 @@ skill's core keeps its budget test.
 
 - **Targets:** Linux x86_64 (the container), Windows x86_64 (the laptop). **Owner:** is macOS needed?
 - **Distribution:** the Claude Code plugin in this repository, with an `exe/` folder holding the binaries and a tiny
-  launcher, published by a GitHub Actions release job on a tag. No separate plugin repository and no installers
+  launcher, published by a GitHub Actions release job on a tag. The MCP server is declared in plugin.json, never in a
+  `.mcp.json` at the repository root, which Claude Code would also load as this repository's own config (#26). No separate plugin repository and no installers
   while there is one user. (rust-port.md's `bin/` vs `exe/` question: `exe/` works on claude.ai and Cowork too.)
 - **Phase 0 spike first:** a one-tool rmcp server shipped as the plugin, started by Claude Code on the laptop (the
   extensionless launcher path on Windows) and the container. This needs a Rust toolchain on the container, which
@@ -214,7 +215,46 @@ enforcement.
 
 Steps 4, 5 and 7 can run in parallel lanes once the core exists.
 
-## 10. Open questions for the owner
+## 10. The suggestion box: no repeats
+
+Every entry in the box as of 2026-12-06 (26), and where 1.0 handles it. An entry fixed in the Python build is kept
+fixed by a test or a skill rule written before the code that could break it again.
+
+| # | What happened | 1.0 |
+|---|---|---|
+| 1 | A browser check in the working tree picked up edits mid-run | Job runner: always a detached worktree at the commit under test. Test. |
+| 2 | A timing test fails when test files run in parallel | `tests.serial`: files `proofmark test` never runs beside others. Sanguity's test should still measure CPU time. |
+| 3, 6 | A handoff restated an outdated commit rule | Skill rewrite checklist: handoffs name the memory note for standing rules, never restate them. |
+| 4 | A stopped check hides the rest of its block | Sanguity's test code. The job runner reports every part, so nothing proofmark runs hides another. |
+| 5 | `pkill -f` killed the agent's own shell | The job runner and delegation stop processes by recorded PID and process identity, never by matching a command line. Test. |
+| 7 | Auto mode refused routine, approved git steps | Owner's allow rules (done). 1.0 is one binary, so one rule (`proofmark *`) covers its commands. |
+| 8 | A re-indent of a shared file collided with an open PR | Skill rewrite checklist: before a structural edit of a shared file, check open PRs touching it; land the edit alone and first. |
+| 9 | check-weakened flagged a CI line that was only extended | The YAML diff compares commands by tokens; the token-superset rule is a test. |
+| 10 | No way to tell an open PR is being watched | Agent-watching label, set and cleared by land_check and ci_wait. |
+| 11 | A CI-only layout hid a change to a shared line | `proofmark ci local` runs CI's own jobs before the push. The duplicate preludes are Sanguity's to fix. |
+| 12 | Regex guards over CI YAML kept missing edits | check_weakened parses the YAML (§3). Sanguity's own test should too. |
+| 13 | A bundle issue's label hid a security sub-item | Skill rewrite checklist: a bundle takes its most serious sub-item's label, or security items get their own issue. |
+| 14 | Fable was picked by default | The models table picks no Fable; it is ask-first only. Test. |
+| 15 | "200% text" didn't say how | Skill rewrite checklist: design-review.md keeps the method (double the type tokens; page zoom separately). |
+| 16 | A batch waited on its slowest piece | Landing per area (§3). |
+| 17 | The second opinion was offered with no quota left | Quota fallback in models, and delegate_start refuses before starting when the chosen model's window is under the minimum, with the reset time. Test. |
+| 18 | A fix's regression was caught only by the lead's full check | Skill rewrite checklist: a round whose fixes touch save, reload or navigation paths runs those paths' long-check parts (part maps make this cheap); the full run per combined head stays a gate. |
+| 19 | A test that reads a JS file's source wasn't selected | `proofmark test` selects tests that name a changed file. Test. |
+| 20 | The second opinion found what three rounds missed | Second opinion on every gating round (§3). |
+| 21 | A review package was longer than one Read | Packages are sliced; no slice is longer than one read. Test (a budget). |
+| 22 | AGENTS.md and a handoff disagreed about bumping the version | The rebuild's AGENTS.md says a handoff from the owner that says "release" is a release request. |
+| 23 | Settings cached by mtime missed edits on ZFS | Config is cached by content. Test (two writes in the same tick). |
+| 24 | Trust needed a terminal | No trust store (§6). |
+| 25 | The Rust toolchain install was blocked | Owner: install once, or allow it (§11). |
+| 26 | The repository-root `.mcp.json` fails in every session here | The plugin's MCP config lives in plugin.json or under `exe/`, never at the repository root. |
+
+**The skill rewrite checklist** is #3/6, #8, #13, #15, #18, #16 and #20: a test reads the rewritten skill files and
+fails while any of them is missing.
+
+**At the end of each phase**, the box is read again: a new entry in an area the phase touched is handled in that
+phase or listed here with its reason.
+
+## 11. Open questions for the owner
 
 1. **Security (§6):** read commands from the default branch's committed `.proofmark.toml` instead of a trust store?
 2. **Platforms (§5):** Linux and Windows only, or macOS too?

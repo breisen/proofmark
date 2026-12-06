@@ -6,6 +6,18 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-06
+
+### Added
+
+- **Lean agents for Superpowers' stages.** The routing hook runs Superpowers' implementer as `proofmark:sp-implementer`
+  (Bash, Read, Edit, Write, Grep, Glob) and its task reviewer, re-reviewer and code reviewer as `proofmark:sp-reviewer`
+  (Bash, Read, Grep, Glob), instead of general-purpose, including calls that leave the type out. A general-purpose
+  agent starts with every tool's definition: about 58k tokens of context in a Sanguity session, re-read on each of
+  its calls (a median of 113), about 15% of all general-purpose subagent cost on this machine. In an A/B on one small
+  implementer task the lean agent started at 5k instead of 17k and cost about half. Superpowers' prompt and its model
+  pick are kept; other general-purpose calls are left alone. `PROOFMARK_OFF=lean_agents` turns it off on its own.
+
 ## 0.7.0 - 2026-12-06
 
 proofmark becomes a thin layer beside [Superpowers](https://github.com/obra/superpowers): Superpowers does the process

@@ -122,7 +122,7 @@ def risks_named(cwd: str, prompt: str) -> list[str]:
 
 
 def decide(table: dict, call: dict, cwd: str) -> tuple[str, str | None, str, list[str]]:
-    """(stage, model to set or None, action, risks)."""
+    """(stage, model to set or None, action, risks). The stage's lean agent is applied separately (lean_agent)."""
     order = table["order"]
     rank = {m: i for i, m in enumerate(order)}
     stage = stage_of(table, call)
@@ -151,6 +151,12 @@ def decide(table: dict, call: dict, cwd: str) -> tuple[str, str | None, str, lis
     return stage, None, "kept", risks
 
 
+def lean_agent(table: dict, stage: str) -> str | None:
+    """The agent a stage runs as instead of general-purpose: a short tool list, so it starts lean."""
+    st = table["stages"].get(stage) or {}
+    return st.get("agent") if isinstance(st.get("agent"), str) and st.get("agent") else None
+
+
 def main() -> int:
     try:
         # Claude Code sends UTF-8; the locale encoding (cp1252 on Windows) would garble the prompt sent back.
@@ -173,13 +179,20 @@ def main() -> int:
     except Exception as e:  # weakened: fail open, the call goes ahead unchanged and the error is logged
         write_log({**entry, "stage": None, "model_out": None, "action": "error", "error": repr(e)[:200], "risk": []})
         return 0
-    if "routing" in off and model:
-        write_log({**entry, "stage": stage, "model_out": None, "action": "off", "would": model, "risk": risks})
+    # stage_of only names a stage for general-purpose calls (or a type left out), so a typed agent is never swapped.
+    agent = lean_agent(table, stage) if stage != "other" and "lean_agents" not in off else None
+    if "routing" in off and (model or agent):
+        write_log({**entry, "stage": stage, "model_out": None, "agent_out": None, "action": "off", "would": model,
+                   "would_agent": agent, "risk": risks})
         return 0
-    write_log({**entry, "stage": stage, "model_out": model, "action": action, "risk": risks})
-    if model:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                                 "updatedInput": {**call, "model": model}}}))
+    write_log({**entry, "stage": stage, "model_out": model, "agent_out": agent, "action": action, "risk": risks})
+    if model or agent:
+        updated = {**call}
+        if model:
+            updated["model"] = model
+        if agent:
+            updated["subagent_type"] = agent
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": updated}}))
     return 0
 
 

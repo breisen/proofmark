@@ -164,9 +164,13 @@ flowchart LR
   code reviewer by their descriptions and prompts, fills in the stage's model when the call names none (an omitted
   model inherits the session's, usually the most expensive), raises one below the stage's floor or below Opus for a
   review that names a path in the project's `review.risks` (in its prompt, or in a diff file the prompt names), and
-  never lowers a model or picks Fable. Other agents are left alone. It changes only the call's `model`, not its
-  permission prompt, and logs each Agent call it reads with its stage to `~/.claude/proofmark-routing.jsonl`. If it
-  fails or is missing, the call goes ahead unchanged. `PROOFMARK_OFF=routing` turns it off.
+  never lowers a model or picks Fable. It also runs those stages as lean agents: `proofmark:sp-implementer` (Bash,
+  Read, Edit, Write, Grep, Glob) and `proofmark:sp-reviewer` (read-only) instead of general-purpose, which starts with
+  every tool's definition (about 58k tokens of context in a Sanguity session, against about 5k). Superpowers' prompt
+  reaches them unchanged; a model it named is kept. Other agents are left alone. It never changes the call's
+  permission prompt, and logs each Agent call it reads with its stage and the agent it chose to
+  `~/.claude/proofmark-routing.jsonl`. If it fails or is missing, the call goes ahead unchanged.
+  `PROOFMARK_OFF=routing` turns it off; `PROOFMARK_OFF=lean_agents` keeps general-purpose but still routes models.
 - **Second opinions** from another model family: `models` picks a Gemini model when Antigravity's quota allows, and
   `delegate_start` with `kind="review"` runs it (see [Delegation to Antigravity](#delegation-to-antigravity)).
 - **Metrics** read Claude Code's transcripts on your machine, delegated jobs' results and a log of escaped bugs, to
@@ -401,7 +405,7 @@ it after changing one.
 |---|---|---|
 | `PROOFMARK_REPO` | The project checkout the tools use when a call names no `repo`. | none |
 | `PROOFMARK_ROUTING_LOG` | Where the model-routing hook logs each Agent call: stage, model in and out, action. | `~/.claude/proofmark-routing.jsonl` |
-| `PROOFMARK_OFF` | A comma list of behaviours to turn off; `routing` turns the model-routing hook off (it still logs what it would have picked). | empty |
+| `PROOFMARK_OFF` | A comma list of behaviours to turn off: `routing` turns the model-routing hook off (it still logs what it would have picked); `lean_agents` keeps Superpowers' stages on general-purpose. | empty |
 | `PROOFMARK_TRUST_FILE` | The trust store: hashes of the `.proofmark.toml` files you have trusted. | `~/.config/proofmark/trusted.json` on every platform |
 | `PROOFMARK_MCP_PORT`, `PROOFMARK_MCP_HOST` | Where the HTTP server listens. Any host but loopback needs `PROOFMARK_MCP_TOKEN`. | `8766`, `127.0.0.1` |
 | `PROOFMARK_MCP_TOKEN` | When set, every HTTP request needs `Authorization: Bearer <token>`. Required off loopback. | unset |

@@ -1,35 +1,57 @@
 {
-  "about": "Model routing for subagents (hooks/route_agent.py). A stage is recognised from the Agent call; when the call names no model the stage's default fills it, and a floor raises a lower model. Nothing is ever lowered, and Fable is never picked. Superpowers chooses most models itself (its Model Selection section); this fills gaps and keeps the owner's floors.",
+  "about": "Model routing for subagents (hooks/route_agent.py). A stage is recognised from the Agent call; when the call names no model the stage's default fills it, and a floor raises a lower model. Nothing is ever lowered, and Fable is never picked. Superpowers chooses most models itself (its Model Selection section); this fills gaps and keeps the owner's floors. A stage's `agent` replaces general-purpose (or a type left out), so the subagent starts with a short tool list instead of every tool's definition; PROOFMARK_OFF=lean_agents keeps general-purpose.",
   "updated": "2026-12-06",
-  "order": ["haiku", "sonnet", "opus", "fable"],
+  "order": [
+    "haiku",
+    "sonnet",
+    "opus",
+    "fable"
+  ],
   "stages": {
     "sp-implement": {
-      "match": {"description": "^Implement Task\\b", "prompt": "You are implementing Task\\b"},
+      "match": {
+        "description": "^Implement Task\\b",
+        "prompt": "You are implementing Task\\b"
+      },
       "default": "sonnet",
       "floor": null,
-      "why": "Superpowers implementer. Proofmark's gates and an Opus reviewer check its work; Superpowers' own pick is kept when it names one."
+      "why": "Superpowers implementer. Proofmark's gates and an Opus reviewer check its work; Superpowers' own pick is kept when it names one.",
+      "agent": "proofmark:sp-implementer"
     },
     "sp-task-review": {
-      "match": {"description": "^Review Task\\b"},
+      "match": {
+        "description": "^Review Task\\b"
+      },
       "default": "opus",
       "floor": "opus",
-      "why": "Per-task reviewer: kept on Opus for the Superpowers trial week (owner, 2026-12-06), since a weaker review shows up only as later escapes."
+      "why": "Per-task reviewer: kept on Opus (owner, 2026-12-06): task reviews were about 12% of a Superpowers session's cost on day 1, and a weaker review shows up only as later escapes.",
+      "agent": "proofmark:sp-reviewer"
     },
     "sp-re-review": {
-      "match": {"description": "^Re-review Task\\b"},
+      "match": {
+        "description": "^Re-review Task\\b"
+      },
       "default": "sonnet",
       "floor": null,
-      "why": "Scoped re-review of a small fix diff; Superpowers asks for a cheap-to-mid tier. Raised to Opus when it touches a risk path."
+      "why": "Scoped re-review of a small fix diff; Superpowers asks for a cheap-to-mid tier. Raised to Opus when it touches a risk path.",
+      "agent": "proofmark:sp-reviewer"
     },
     "sp-code-review": {
-      "match": {"prompt": "You are a Senior Code Reviewer"},
+      "match": {
+        "prompt": "You are a Senior Code Reviewer"
+      },
       "default": "opus",
       "floor": "opus",
-      "why": "Final whole-branch review and requested code reviews: Opus, as Superpowers itself asks for the final review; its template names no model."
+      "why": "Final whole-branch review and requested code reviews: Opus, as Superpowers itself asks for the final review; its template names no model.",
+      "agent": "proofmark:sp-reviewer"
     }
   },
   "risk_floor": {
-    "stages": ["sp-task-review", "sp-re-review", "sp-code-review"],
+    "stages": [
+      "sp-task-review",
+      "sp-re-review",
+      "sp-code-review"
+    ],
     "model": "opus",
     "why": "A review whose prompt names a path matching the project's review.risks runs on Opus at least."
   }

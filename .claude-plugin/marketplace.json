@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "proofmark",
-      "version": "0.7.0",
+      "version": "0.8.0",
       "source": "./",
       "description": "Gates and measurement for coding agents beside Superpowers: tests that bite, nothing quietly weakened, a chosen model per subagent, and what changes cost.",
       "license": "MIT",

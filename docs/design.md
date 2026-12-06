@@ -21,10 +21,10 @@ agent for second opinions and delegated work.
 HTTP server, public releases, signed binaries. Each can come back later; none shapes the core.
 
 What this removes compared with the Python build: `bootstrap.py` and multi-client `connect`, the HTTP transport (and
-with it bearer tokens and DNS-rebinding checks), the `/mcp/dev` endpoint, the portable skill copies, cargo-dist
-installers for other users. The Python build has about 8,900 lines of code and 7,500 of tests. With what the design
-phase added, 1.0 is about 15,000 lines of Rust and 10,000 of tests ([build-plan.md](build-plan.md)), more than
-rust-port.md's 11–13.5k for a full port.
+with it bearer tokens and DNS-rebinding checks), the `/mcp/dev` endpoint, the portable skill copies (except the
+minimal set a delegated agy job gets, §4), cargo-dist installers for other users. The Python build has about 8,900
+lines of code and 7,500 of tests. With what the design phase added, 1.0 is about 15,500 lines of Rust and 12,000–13,000
+of tests ([build-plan.md](build-plan.md)), more than rust-port.md's 11–13.5k for a full port.
 
 ## 2. Evidence
 
@@ -63,7 +63,7 @@ tools carry the use, and none of the 0.4.0 efficiency switches has data behind i
 |---|---|---|
 | revert_proof, check_weakened, review_package, select_tests, self_check | **Keep** | The core; most used. |
 | test_first | **Keep** | Unused as a tool, but it is revert_proof's twin for features; runs inside verify_change. |
-| models | **Keep**, smaller | Used; gains quota-aware fallback (below). |
+| models | **Keep** | Used. Everything it does today stays: roles with `size`, `risk` and the `escalate` ladder, `ask_first` (never picked), `prefer_antigravity_claude`, `PROOFMARK_CLAUDE_SHORT`, and the agy model list. It gains quota-aware fallback (below) and the ui-design and mcp-test roles; pr-verifier becomes the normal PR verifier. The project's own `models.file` goes (one bundled table). |
 | delegate (agy): start, status, cancel | **Keep** | Second opinions find real bugs (#20). The hardest OS code; see §5. |
 | metrics_round and `metrics report` | **Keep** | The only way to tell whether the workflow pays. The report's headline is weighted cost per change (cache reads at 0.1, cache writes and output at their prices), so every saving in §3's token table is measured, not assumed. |
 | metrics_escaped, metrics_next | **Keep** (owner, 2026-12-06) | metrics_next says what the round limits say to do next; escapes are logged by hand and also recorded from red CI. |
@@ -72,16 +72,17 @@ tools carry the use, and none of the 0.4.0 efficiency switches has data behind i
 | github_issues | **Keep** as CLI, one GraphQL query | Used at landing; doesn't need to be an MCP tool. |
 | project_config | **CLI only** (`proofmark config`) | Never called as a tool. |
 | status_digest | **Cut**, replaced by the run ledger (§4) | Unused. |
-| verify_plan, review tiers, lane review, cheap_fix, role agents | **Keep, always on** (owner, 2026-12-06) | The five 0.4.0 experiments become standard behaviour with no `[experiments]` table and no switch. Without a switch there is no with-and-without comparison: the report compares weighted cost per change and escapes per change before and after 1.0 instead, and a regression there is how one would come back out. verify_plan: verifier batches of at most eight by file, acceptance on an artifact, a 1-in-5 audit of the backlog, back to full verification when the audited rejection rate passes 10%. Review tiers: none, light, standard or deep from the diff's risks, only ever raised. Lane review: one size-capped review and one fix per lane in a batch. cheap_fix: a fixer only for gating findings, starting from the verifier's locations, and the pr-verifier role on a cheaper model. |
+| verify_plan, review tiers, lane review, cheap_fix, role agents | **Keep, always on** (owner, 2026-12-06) | The five 0.4.0 experiments become standard behaviour with no `[experiments]` table and no switch. Without a switch there is no with-and-without comparison: the report compares weighted cost per change and escapes per change before and after 1.0 instead, and a regression there is how one would come back out. verify_plan: verifier batches of at most eight by file, acceptance on an artifact, a 1-in-5 audit of the backlog, back to full verification when the audited rejection rate passes 10%, and nothing skipped for a reviewer model until 50 of its findings have been audited (so from day one everything is verified, in batches). Review tiers: none, light, standard or deep from the diff's risks, only ever raised. Lane review: one size-capped review and one fix per lane in a batch. cheap_fix: a fixer only for gating findings, starting from the verifier's locations, and the pr-verifier role on a cheaper model. **Kill switches** (added after the design review): `PROOFMARK_OFF`, a machine setting listing any of `verify_plan`, `review_tiers`, `lane_review`, `cheap_fix`, `role_agents`, turns that behaviour off without a release, so a regression can be traced to one of them; every metrics record stores which were off. Off by default: all five run. |
 | The five role agents | **Keep** | The biggest token lever (§3, token use). Markdown, with a short tool list each. |
 | brief | **Keep as CLI** (`proofmark brief`) | Renders a role's brief with the stable part first and the task last, so parallel agents share a cached prefix. Not an MCP tool. |
 | verify_report | **Replaced** by reports filled from the ledger | Unused; the ledger makes it unnecessary. |
 | check_coverage, `[coverage]` | **Keep** (owner, 2026-12-06) | The ratchet, as today: fails when coverage falls more than the tolerance below the baseline, raises the baseline only. Off until a project sets coverage.command. |
 | trust store and `trust` | **Replaced** (§6) | #24; one user's own repositories. |
 | HTTP server, tokens, host checks, `/mcp/dev`, `bootstrap.py`, `connect` for 6 clients | **Cut** | stdio from the Claude Code plugin is the only client. |
+| What replaces bootstrap and the dev endpoint | **Keep**, small | `proofmark doctor` (bootstrap's `check`: git, `sh`, agy, gh, the config and where it was read from), `proofmark status` (server_info and bootstrap's `status`: version, binary path, data paths, running jobs), `proofmark init` (writes a commented `.proofmark.toml`, never over one), `proofmark plugin check` (plugin_check: versions, manifests, links, `claude plugin validate`), and fixture repositories as a test helper plus `proofmark dev fixture` for the MCP testers. |
 | Suggestion box and post-mortem | **Keep** (`proofmark suggest`) | Used (about 40 calls); the owner reviews it. |
 | Workflow skill, app-test, mcp-test, design-review, post-mortem skills | **Keep**, rewritten for the new tools | Markdown; costs no code. |
-| Config keys Sanguity doesn't set (models.file, git, changelog, a11y_check) | **Cut** unless the owner wants one | Smaller schema, fewer branches to test. `[coverage]` stays; `[experiments]` goes (always on). |
+| Config keys | **Keep all but four** | Every key in today's schema stays, with its default, except `[experiments]` (always on), `models.file` (one bundled table), `ui.a11y_check` and `docs.code_graph_dir` (unused). `git.merge_method` and `git.open_prs` stay (Sanguity squash-merges; the default is rebase), and `[changelog]` stays (land_check reads it). |
 
 ### The features planned for the rewrite
 
@@ -89,11 +90,11 @@ From rust-port.md, "Efficiency in the architecture", "Context cost" and phase 6:
 
 | Planned feature | 1.0 | Notes |
 |---|---|---|
-| **Run ledger and result cache** | **Keep: the foundation** | Every test run, proof and check, keyed by command and the git tree id of its inputs, in `<git-common-dir>/proofmark/ledger.sqlite`. Passes are cached with a time limit. Reports, verify_change and landing read it. |
+| **Run ledger and result cache** | **Keep: the foundation** | Every test run, proof and check, in `<git-common-dir>/proofmark/ledger.sqlite`. A cached pass is keyed by the command, the git tree id of the inputs, a clean working tree, and an environment fingerprint: the OS, the versions of the tools the command starts (the interpreter it names, `cargo`, `node`), the hashes of the lockfiles present (`requirements*.txt`, `Cargo.lock`, `package-lock.json`, and `tests.env_files` if set) and the values of `tests.env_keys`. Only passes are cached, with a time limit; a pass after a rerun (a flaky pass) never is. The cache is never used by land_check or at the combined head, and `--force` skips it anywhere. Reports, verify_change and landing read the ledger. |
 | **Job runner** (`proofmark job`) | **Keep** | Long checks in the background in a snapshot worktree, notify on first failure or done, a digest of at most about 1,500 tokens; longest parts first. Shares process code with delegation. Always in a detached worktree at the commit under test, so edits during the run can't leak in (#1). Its digest lists every part's result, not only the first failure; a check that stops a part early is the project's test code (#4 is a Sanguity fix). |
 | **`proofmark test`** | **Keep** | Select, run in parallel, exit code, failures, log path, one rerun to flag a flaky test; files in `tests.serial` never run beside others (#2). Absorbs `tests.mentions` (#19): tests that name a changed file are selected. |
 | **verify_change** (composite) | **Keep: the main tool** | review_package, check_weakened, selection and tests, revert_proof per fix commit, test_first per feature commit; one verdict, failures inline, ledger ids. |
-| **land_check** (composite) | **Keep** | verify_change at the combined head, changelog, clean tree, CI through ci_wait. |
+| **land_check** (composite) | **Keep** | verify_change at the combined head (no cached results), the changelog entry (`[changelog]`), clean tree, CI through ci_wait, merged with `git.merge_method`. Refuses to merge a change that edits `.proofmark.toml` (§6). |
 | **round_close** (composite) | **Keep** | verify_plan, then metrics_round with the plan's counts, then metrics_next: the verifier batches and what to do next in one call. |
 | **ci_wait and CI-log triage** | **Keep** | One call instead of polling; first error block per failed job, red on main or not, flaky history. |
 | **Compact results with handles** | **Keep** | Every tool: a one-line verdict and failures inline; the rest behind a handle (`proofmark_read`). Fixes #21: a review package is sliced, never one 1,100-line file. |
@@ -110,6 +111,23 @@ From rust-port.md, "Efficiency in the architecture", "Context cost" and phase 6:
 | **Gateway adapter** (OmniRoute, OpenAI-compatible) | **1.1** (owner, 2026-12-06) | For extra usage from models a gateway serves, within each provider's terms: gateway models as fallback choices in models when a role's subscription model is low on quota, a delegation backend (an agent CLI configured for the gateway) for second opinions and search jobs, and the gateway's quota, cost and health in models, metrics and status. As in rust-port.md: machine settings only (`PROOFMARK_GATEWAY*`, never `.proofmark.toml`), a read-only key, no prompts routed through it by proofmark, no pooled accounts or limit rotation. Off until the owner sets it up. |
 | **file_findings, release_bar, land_draft, `proofmark edit`, mined post-mortems** | **Later** | As in rust-port.md. |
 | **Agent-watching label on PRs** (#10) | **Keep**, small | land_check and ci_wait set and clear it. |
+
+### Environment variables
+
+Machine settings stay environment variables, with the same names, so the owner's settings keep pointing 1.0 at the
+same data (the owner sets `PROOFMARK_METRICS_LOG`, `PROOFMARK_SUGGESTIONS_DB` and `PROOFMARK_DELEGATE_DIR` to
+non-default paths; falling back to the defaults would split the data). `proofmark status` prints each one in effect.
+
+| Variable | 1.0 |
+|---|---|
+| `PROOFMARK_REPO`, `PROOFMARK_METRICS_LOG`, `PROOFMARK_SUGGESTIONS_DB`, `PROOFMARK_DELEGATE_DIR`, `PROOFMARK_DELEGATE_WORKTREES`, `PROOFMARK_TRANSCRIPTS` | Keep, same meaning |
+| `PROOFMARK_DEV_DEPLOY`, `PROOFMARK_DEV_URL` | Keep: the owner's dev redeploy, which wins over `deploy.dev_command` |
+| `PROOFMARK_AGY_CLI`, `PROOFMARK_AGY_SKIP_PERMISSIONS`, `PROOFMARK_GH_CLI`, `PROOFMARK_CLAUDE_CLI`, `PROOFMARK_CLAUDE_MODELS`, `PROOFMARK_CLAUDE_SHORT` | Keep |
+| `PROOFMARK_OFF` | New: the kill switches (§3) |
+| `PROOFMARK_BIN` | New: the launcher runs this binary instead of the plugin's, for testing a working copy (replaces `connect claude --dev`) |
+| `PROOFMARK_SLOTS`, `PROOFMARK_STATE_DIR` | New: machine-wide job slots and the state folder (§4) |
+| `PROOFMARK_GATEWAY*` | 1.1 |
+| `PROOFMARK_TRUST_FILE`, `PROOFMARK_MCP_TOKEN`, `PROOFMARK_MCP_PORT`, `PROOFMARK_MCP_HOST`, `PROOFMARK_MCP_ALLOWED_HOSTS`, `PROOFMARK_PYTHON`, `PROOFMARK_TOML` | Cut (no trust store, no HTTP, no Python) |
 
 ### Token use
 
@@ -160,8 +178,41 @@ One binary, `proofmark`, in a Cargo workspace under `rust/` in this repository:
 - `proofmark` (bin): clap CLI and the rmcp stdio server, both generated from one set of parameter structs, so a tool
   and its CLI form can't drift.
 
-Every repository tool takes `repo` and reads that repository's `.proofmark.toml` on each call, as today. Results are
-`{verdict, failures[], handle}` by default, `verbose: true` for everything.
+Every repository tool takes `repo` and reads that repository's settings on each call, from where §6 says (not the
+working tree, which the Python build reads). Results are `{verdict, failures[], handle}` by default, `verbose: true` for everything, and
+every result names the config's commit and age.
+
+### Running beside other sessions
+
+Up to four sessions share the container (16 CPUs, 20 GB), each with many worktrees.
+
+- **State folder:** `~/.local/state/proofmark` (`%LOCALAPPDATA%\proofmark` on Windows, `PROOFMARK_STATE_DIR`
+  overrides): job slots, ports, the agy lock, logs.
+- **Job slots:** long checks and test runs take slots from one machine-wide pool (`PROOFMARK_SLOTS`, default: CPUs ÷
+  4), by OS file locks, so four sessions queue instead of overcommitting; each part takes one, longest parts first.
+  `long_check.parallel` becomes a per-run maximum within the pool.
+- **Ports:** parts and the app test get a free port from a range (default 8900–8999), claimed by a lock file, so two
+  runs never collide.
+- **Ledger:** SQLite in WAL mode with a 5-second busy timeout, shared by all worktrees of a repository; writes are short
+  transactions. Its schema is versioned; an older binary refuses a newer ledger with a message, as the suggestion box
+  does.
+- **agy:** one job per machine, by the same lock file the Python build uses (`delegate.lock` and its guard in the
+  delegate folder), so both builds respect it during the overlap. Second opinions and delegated implementation share
+  the one slot: a second opinion waits for a running job rather than taking another.
+
+### Operations
+
+- **Cleanup:** `proofmark gc` removes snapshot worktrees of finished jobs, delegate worktrees older than 14 days whose
+  branch is merged or deleted, ledger rows older than 90 days (keeping each change's final proofs), and logs older
+  than 30 days. land_check runs it for the change it landed; the owner can run it whenever. It never removes a
+  worktree with uncommitted changes, and lists what it skipped.
+- **Logs:** the stdio server writes only protocol to stdout; its log goes to the state folder (rotated by size) and
+  errors to stderr. A panic in a tool is caught and returned as an error result naming the log line.
+- **Plugin updates:** the launcher runs the binary of the plugin version that started it; detached runners copy their
+  binary to the state folder first, so an update (or a locked `.exe` on Windows) never breaks a running job.
+- **Delegation's minimal setup:** a delegated agy worktree gets `.agents/mcp_config.json` pointing at the binary's
+  stdio server and the workflow skill in `.agents/skills/proofmark`, both excluded from git, as today; nothing else
+  for other clients.
 
 Skills and agents stay markdown in `skills/` and `agents/`, rewritten so each step names one tool. The workflow
 skill's core keeps its budget test.
@@ -185,79 +236,103 @@ lead, from fingerprints), a docs-drift reviewer (a review area).
 ## 5. Platforms and distribution
 
 - **Targets:** Linux x86_64 (the container) and Windows x86_64 (the laptop); no macOS (owner, 2026-12-06).
-- **Distribution:** the Claude Code plugin in this repository, with an `exe/` folder holding the binaries and a tiny
-  launcher, published by a GitHub Actions release job on a tag. The MCP server is declared in plugin.json, never in a
-  `.mcp.json` at the repository root, which Claude Code would also load as this repository's own config (#26). No separate plugin repository and no installers
-  while there is one user. (rust-port.md's `bin/` vs `exe/` question: `exe/` works on claude.ai and Cowork too.)
+- **Distribution:** the Claude Code plugin in this repository, with a `bin/` folder holding the binaries and a tiny
+  launcher, published by a GitHub Actions release job on a tag. `bin/` puts `proofmark` on the agents' PATH in Claude
+  Code, so scripts call `proofmark tool …` and one allow rule (`proofmark *`) covers it; claude.ai and Cowork, which
+  refuse a plugin with `bin/`, are out of scope (this replaces rust-port.md's `exe/` choice). The MCP server is
+  declared in plugin.json, never in a `.mcp.json` at the repository root (#26). `PROOFMARK_BIN` points the launcher at
+  a working-copy build. No separate plugin repository and no installers while there is one user.
 - **Phase 0 spike first:** a one-tool rmcp server shipped as the plugin, started by Claude Code on the laptop (the
   extensionless launcher path on Windows) and the container. The container gets its Rust toolchain from its image
   (owner, 2026-12-06): rustup with the minimal profile plus clippy and rustfmt, installed for the `claude` user (or
   under `/opt/rust` if the home folder is a mounted volume), on the PATH. Debian 12's gcc and linker are already
   there. The laptop gets rustup's Windows installer.
-- **Delegation on Windows** is the riskiest code: detached processes, kill tree, the one-job lock. It gets its own
-  slice and tests on both systems.
+- **Windows:**
+  - Project commands run through a POSIX `sh`: Git Bash's, found as the Python build finds it, with a clear error
+    from `proofmark doctor` when it is missing.
+  - Sanguity's commands call `python3`, which Windows Python doesn't install. `doctor` says so; the owner adds a
+    `python3` alias, or the migrated config uses `python`.
+  - Worktrees proofmark creates go under a short root (`%LOCALAPPDATA%\pm\wt`), and `core.longpaths` is set for them,
+    to stay inside the 260-character limit.
+  - Delegation is the riskiest code here: detached processes, kill tree, the one-job lock. It gets its own lane and
+    Windows CI from its first commit.
 
 ## 6. Security model
 
-The threat is narrow with one user: a command proofmark runs that the owner didn't mean to run. Today's trust store
-guards against a cloned repository's `.proofmark.toml`; for the owner's own repositories the risk is an agent editing
-the file's commands on a branch.
+The threat with one user: proofmark running a command, or judging a change by settings, that the owner didn't
+approve. Today's trust store guards against a cloned repository's file; for the owner's own repositories the risk is
+an agent editing `.proofmark.toml` on a branch, to change a command or to loosen the checks that judge its own
+change.
 
-**Decided (owner, 2026-12-06):** proofmark reads the commands a `.proofmark.toml` sets from the **default branch's committed copy**
-(`origin/main:.proofmark.toml`), never the working tree. An agent's edit on a branch takes effect only after the owner
-merges it; no trust store, no terminal step, nothing to approve from a phone (#24 disappears). A repository whose
-default branch has no file uses the defaults. `proofmark config diff` shows the branch's pending changes.
+**Decided (owner, 2026-12-06), tightened after the design review:**
+
+- **Every setting is read from the default branch's committed `.proofmark.toml`**, never the working tree or the
+  branch: the commands, the settings trusting approved before (`delegate.enabled`, `handoff.dir`,
+  `coverage.baseline_file`), and the settings the checks judge by (`tests.skip_patterns`, `tests.assert_pattern`,
+  `review.guard_pattern`, `review.risks`, `ci.*`, `code.*`). A branch can't loosen the check that judges it.
+- **The default branch** is `project.default_branch` from that file, else `origin/HEAD`. proofmark fetches it before
+  reading (10-second limit; on failure it uses the local ref and says how old it is). Every result names the
+  config's commit and age. A repository with no remote reads the local default branch.
+- **Changes to the file are the owner's to merge.** check_weakened reports any change to `.proofmark.toml` as a
+  finding, `proofmark config diff` shows it, and land_check refuses to merge it: the owner merges such a change
+  themselves. A repository whose default branch has no file uses the defaults.
+- **What this doesn't cover, stated plainly:** the change's own code runs whenever its tests run (that is the point
+  of running them); revert_proof and test_first run the test command their caller passes, and the caller is the
+  agent; an agent with a shell can rewrite a local ref or run anything the owner's permissions allow. The rule stops
+  an edit on a branch from changing what proofmark runs or how it judges; it doesn't sandbox agents.
+- Placeholders (`{files}`, `{part}`, `{port}`) are always shell-quoted (a test).
 
 Everything else in rust-port.md's security notes still holds: refs starting with `-` are refused, paths stay inside the
-repository and the temp folder, text from issues, PRs and logs is data, and the skill's rules are guidance, not
-enforcement.
+repository, the state folder and the temp folder, text from issues, PRs and logs is data, and the skill's rules are
+guidance, not enforcement. Secrets: none are stored; job files and the ledger hold prompts and output on the owner's
+own machine.
 
 ## 7. Testing
 
 - **Lessons kept as tests, not code.** Before each module is written, its edge cases from the Python build are listed
-  from the Python tests and the CHANGELOG and become Rust tests first: the trust-hash BOM and CRLF rules, the ZFS
-  mtime cache bug (read by content), MSYS temp paths, refs starting with `-`, `|| true` and removed CI lines, the
-  coverage ratchet's loopholes (if coverage comes back), test_first's first-parent rules and refusals, long-check
-  listings typed other ways, the escaped `select_tests` case (#19).
+  from the Python tests and the CHANGELOG and become Rust tests first: BOM and CRLF read alike, the ZFS mtime cache bug
+  (read by content), MSYS temp paths, refs starting with `-`, `|| true` and removed CI lines, the coverage ratchet's
+  loopholes, test_first's first-parent rules and refusals, long-check listings typed other ways, the escaped
+  `select_tests` case (#19), quoted placeholders.
 - **Black-box suite** over the binary's CLI and stdio MCP (assert_cmd, insta snapshots, fixture repositories built by
   a helper), run on Linux and Windows in CI on every push.
+- **Local-only tests**, run by the lead at each phase's end and listed as such in the report: the role agents'
+  start-up budget (needs Claude Code), delegation to agy (needs a signed-in agy), github_issues and ci_wait against
+  GitHub (need `gh` and a token), and the Sanguity parity checks (need the Sanguity checkout).
 - **Budgets:** the tool list's size, the workflow skill's core, a result's default size, each role agent's start-up
-  context and each report template have a test.
+  context and each report template have a test. **Performance:** a tool call's overhead under 100 ms, reading the
+  config under 20 ms, an incremental metrics report under 2 s, github_issues under 2 s (rust-port.md measured 8.5 s
+  and 10.7 s in Python).
 - The workflow applies to the rebuild itself: test first per slice, revert proof per fix, review rounds per phase.
+  For that, proofmark's own `main` gets a Rust-aware `.proofmark.toml` in phase 0 (cargo commands, Rust test paths),
+  merged by the owner (§6).
 
-## 8. Migration
+## 8. Migration and rollback
 
 - The Python build stays on `main` and keeps working for Sanguity until 1.0 passes its suite and has run one real
   Sanguity change end to end. Only fixes go into it meanwhile; no new features.
+- **A last Python release, 0.5.1, before Sanguity's config changes:** it reports the keys 1.0 adds as notes, not
+  problems, and it merges the set-aside `trust_project` tool (`42675b2`, `d1f1811`, after its review), so the owner can
+  re-trust Sanguity's migrated file from a phone instead of a terminal (#24) while Python still serves Sanguity.
+- **`proofmark config migrate` is additive until Python is retired:** it adds 1.0's keys (`long_check.part_paths`,
+  `tests.serial`, `tests.mentions`) and leaves cut keys in place; `config migrate --finish` drops them after cutover.
+  It names every change. The owner merges the result (§6).
 - The rebuild happens on a branch (`rust`), merged when 1.0 is ready; the Python package is then removed.
-- Data: the metrics log and suggestion-box database keep their formats (schema 2); Sanguity's `.proofmark.toml` is
-  migrated by `proofmark config migrate`, which drops cut keys and says what each did. The Python build's two unmerged
-  commits (select_tests mentions, trust_project) are not merged: 1.0 covers both.
+- Data: the metrics log, the suggestion-box database (schema 2) and the delegate folder keep their formats and paths
+  (the same environment variables, §3); the ledger is new and Python ignores it. Sanguity's stale
+  `.agents/mcp_config.json`, which still points at sanguity-workflow, is removed.
+- **Rollback:** `v0.5.1` is tagged as the last Python release. If 1.0 misbehaves after cutover, the owner reinstalls
+  the plugin at that tag; every shared data file is still readable by it, and Sanguity's file still has the keys it
+  knows until `--finish` runs.
 
 ## 9. Order of work
 
-1. **Design approved** (this file), and the toolchain on the container.
-2. **Phase 0 spike** (half a day): plugin launcher on Linux and Windows.
-3. **Core**: config, git, processes, regex, ledger, with the edge-case tests.
-4. **Checks**: weakened (with the YAML diff), review package (sliced), selection, revert proof, test first,
-   self-check; CLI first, then MCP.
-5. **Jobs**: job runner (with part maps), `proofmark test` (with the flaky list), ci_wait, delegation.
-6. **Composites**: verify_change, land_check; compact results; review slices since the last
-   round.
-7. **Metrics and suggestions**: rounds, index, reports, escapes recorded from red CI, the suggestion box; models with
-   quota fallback and the second-opinion role; weighted cost per change and the drift line; `proofmark brief`.
-8. **Skills and role agents rewritten** for the new tools, with the start-up budget test, batched verifiers and the
-   fixed report formats, and with the second opinion per gating round, landing per area and the mockup
-   step; Sanguity's config migrated (and its part map written); one real change end to end.
-9. **Cutover**: release job, plugin switches to the binary, Python removed.
-10. **1.1**: the gateway (the OmniRoute adapter first, then the delegation backend), `proofmark ci local`, fuller CI
-    triage.
-
-Steps 4, 5 and 7 can run in parallel lanes once the core exists.
+The phases, their sizes, lanes and done-when lines are in [build-plan.md](build-plan.md); this file doesn't repeat
+them.
 
 ## 10. The suggestion box: no repeats
 
-Every entry in the box as of 2026-12-06 (26), and where 1.0 handles it. An entry fixed in the Python build is kept
+Every entry in the box as of 2026-12-06 (27), and where 1.0 handles it. An entry fixed in the Python build is kept
 fixed by a test or a skill rule written before the code that could break it again.
 
 | # | What happened | 1.0 |
@@ -267,7 +342,7 @@ fixed by a test or a skill rule written before the code that could break it agai
 | 3, 6 | A handoff restated an outdated commit rule | Skill rewrite checklist: handoffs name the memory note for standing rules, never restate them. |
 | 4 | A stopped check hides the rest of its block | Sanguity's test code. The job runner reports every part, so nothing proofmark runs hides another. |
 | 5 | `pkill -f` killed the agent's own shell | The job runner and delegation stop processes by recorded PID and process identity, never by matching a command line. Test. |
-| 7 | Auto mode refused routine, approved git steps | Owner's allow rules (done). 1.0 is one binary, so one rule (`proofmark *`) covers its commands. |
+| 7 | Auto mode refused routine, approved git steps | Owner's allow rules (done). 1.0 is one binary on the PATH (`bin/`, §5), so one rule (`proofmark *`) covers its commands. |
 | 8 | A re-indent of a shared file collided with an open PR | Skill rewrite checklist: before a structural edit of a shared file, check open PRs touching it; land the edit alone and first. |
 | 9 | check-weakened flagged a CI line that was only extended | The YAML diff compares commands by tokens; the token-superset rule is a test. |
 | 10 | No way to tell an open PR is being watched | Agent-watching label, set and cleared by land_check and ci_wait. |
@@ -286,7 +361,8 @@ fixed by a test or a skill rule written before the code that could break it agai
 | 23 | Settings cached by mtime missed edits on ZFS | Config is cached by content. Test (two writes in the same tick). |
 | 24 | Trust needed a terminal | No trust store (§6). |
 | 25 | The Rust toolchain install was blocked | Owner: install once, or allow it (§11). |
-| 26 | The repository-root `.mcp.json` fails in every session here | The plugin's MCP config lives in plugin.json or under `exe/`, never at the repository root. |
+| 26 | The repository-root `.mcp.json` fails in every session here | The plugin's MCP config lives in plugin.json, never at the repository root. |
+| 27 | Nothing triggered the MCP testers, so a new tool went untested by them | The black-box tester per phase that adds tools and the full run as the cutover gate (build-plan.md); the rewritten workflow names mcp-test whenever a change in this repository adds or changes a tool. |
 
 **The skill rewrite checklist** is #3/6, #8, #13, #15, #18, #16 and #20: a test reads the rewritten skill files and
 fails while any of them is missing.
@@ -298,13 +374,15 @@ phase or listed here with its reason.
 
 Decided by the owner on 2026-12-06:
 
-- **Security:** commands come from the default branch's committed `.proofmark.toml`; no trust store (§6).
+- **Security:** every setting comes from the default branch's committed `.proofmark.toml`; changes to it are the owner's to merge; no trust store (§6).
 - **Platforms:** Linux and Windows; no macOS (§5).
-- **Experiments:** all five always on, with no switch (§3).
+- **Experiments:** all five always on; `PROOFMARK_OFF` can turn one off without a release (§3).
 - **Kept from the cut list:** the coverage ratchet, metrics_next and metrics_escaped. The HTTP server stays cut.
-- **Gateway:** kept for extra usage from gateway-served models, as the last phase before cutover (§3).
+- **Gateway:** kept for extra usage from gateway-served models, in 1.1 (§3).
 - **Toolchain:** Rust comes with the container's image (§5), which the owner updates.
-- **Release split** ([build-plan.md](build-plan.md)): 1.0 replaces Python (about 15,000 lines); the gateway, `ci
+- **Release split** ([build-plan.md](build-plan.md)): 1.0 replaces Python (about 15,650 lines); the gateway, `ci
   local` and fuller CI triage follow in 1.1.
 
 Nothing is open. The design is ready for the owner's final read and approval.
+- **Design review applied** (2026-12-06): a fresh reviewer's six gating and six minor findings are folded into §1–§10
+  and build-plan.md.

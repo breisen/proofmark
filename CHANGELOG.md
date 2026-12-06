@@ -27,7 +27,8 @@ From the Sanguity batch 2 session's report (suggestion box #16, #34, #35, #36, #
 - `PROOFMARK_TEST_PYTHON`: the interpreter for `python`/`python3` in every test command the tools build or run.
 - `PROOFMARK_LONG_CHECK_PARALLEL`: how many long-check parts this machine runs at once, without a re-trust.
 - `PROOFMARK_SECOND_OPINION_MODEL`: this machine's second-opinion model.
-- `review_package` writes its risks and deleted guards into the review file, before the diff.
+- `review_package` writes its risks and deleted guards into the review file, before the diff, and past 800 lines
+  says to read the file in parts.
 - `delegate_start` with `kind="review"` adds a standard TASK or OUTPUT line when the brief has none.
 - `revert_proof` takes `fix_commits`: only those commits' non-test changes are reverted, on top of head, so one fix
   among interleaved test/fix commits can be proved, with its test as corrected later.

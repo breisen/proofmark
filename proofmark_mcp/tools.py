@@ -367,6 +367,10 @@ def _check_review_out(out: str, repo: Path) -> Path:
     return p
 
 
+# Past this many lines a reviewer's single read stops short, and the diff's tail goes unread (suggestion box #21).
+READ_IN_PARTS = 800
+
+
 def _write_risk_sections(path: Path, risks: list[dict], guards: list[dict]) -> int | None:
     """Put the risk lines into the review file, before its diff, where the reviewer reads them. Returns the file's new
     line count, or None when the file has no diff heading (left as it is)."""
@@ -421,7 +425,10 @@ def review_package(base: str, head: str, out: str | None = None, repo: str | Non
                 log = git(r, "log", "-S", needle, "--format=%h %s", "-n", "5", base, "--", path_, check=False)
                 guards.append({"path": path_, "line": needle, "added_by": [x for x in log.splitlines() if x]})
     lines = _write_risk_sections(Path(out if m else path), risks, guards) or lines
-    return _noted({
+    parts = {"read_in_parts": f"the file is {lines} lines, more than one read takes: read it in parts of "
+                              f"{READ_IN_PARTS} lines (offset and limit) to the end, and tell a reviewer to"} \
+        if lines and lines > READ_IN_PARTS else {}
+    return _noted({**parts,
         "path": out if m else path, "lines": lines, "base": b, "head": h,
         "commits": [x for x in git(r, "log", "--reverse", "--format=%h %s", f"{base}..{head}").splitlines() if x],
         "files": files, "risks": risks, "deleted_guards": guards,

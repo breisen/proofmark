@@ -4,7 +4,8 @@ Part of the proofmark workflow ([SKILL.md](SKILL.md)).
 
 For every class in `selfcheck.classes` that applies to the diff, answer `CLEAR file:line`, `FIXED` or `N/A (why)`.
 Reviewers sweep the same list. A11Y and DESIGN apply only when the project sets `ui.paths`. The rules file may add
-project-specific checks to any class. `self_check` scans the paths and added lines that `selfcheck.paths` and
+project-specific checks to any class, and `selfcheck.notes` gives one sentence per class saying what the class means
+in this project: `self_check` returns it for each class that applies, and briefs add it to the class's check. `self_check` scans the paths and added lines that `selfcheck.paths` and
 `selfcheck.lines` give, or generic ones where they give none.
 
 | Id | Class | Check |

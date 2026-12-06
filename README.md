@@ -330,7 +330,7 @@ problem, never ignored.
 | `[long_check]` | A slow suite: its command (with `{part}` when it runs in parts), how to list parts, how many run at once, which paths need it. | `command` |
 | `[coverage]` | The coverage command, the pattern that reads its total, the baseline file (`.proofmark-coverage.json`) and the tolerance (0.1 points). | `command` |
 | `[ui]` | Which paths are the user interface, the widths a page must work at, an accessibility command. | `paths` |
-| `[selfcheck]` | The classes the project uses, and per-class patterns that replace the generic ones. | |
+| `[selfcheck]` | The classes the project uses, per-class patterns that replace the generic ones, and per-class notes on what each class means in this project. | |
 | `[review]` | Actors, risk paths, the removed-guard pattern, classes that go to the security-review model, closing-check areas, round limits. | |
 | `[changelog]` | The changelog file and heading. `file = ""` means none. | `file` (on by default) |
 | `[git]` | `merge_method` and `open_prs` (ask, auto). | |

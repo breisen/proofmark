@@ -205,6 +205,17 @@ class Problems(Base):
         self.write(text)
         return rc.load(self.repo).problems
 
+    def test_selfcheck_notes_are_text_per_class(self):
+        self.assertEqual(self.problems('[selfcheck.notes]\nNET = "Only through src/net.py."\n'), [])
+        self.assertEqual(rc.load(self.repo).get("selfcheck.notes"), {"NET": "Only through src/net.py."})
+        p = self.problems('[selfcheck.notes]\nNOPE = "x"\nACC = 3\n')
+        self.assertEqual(len(p), 2, p)
+        self.assertIn("selfcheck.notes.NOPE is not a self-check class id", p[0])
+        self.assertIn("selfcheck.notes.ACC should be a string", p[1])
+        self.assertIn("should be a table of class id = text", self.problems('[selfcheck]\nnotes = "x"\n')[0])
+        self.assertIn("should be a table of class id = regex", self.problems('[selfcheck]\nlines = "x"\n')[0])
+        self.assertEqual(rc.load(self.repo).get("selfcheck.notes"), {})
+
     def test_github_repo_must_be_owner_name(self):
         for bad in ("o/r/milestones?a=$(id)#", "o/r x", "owner", "o/r;id", "-o/r/../x"):
             with self.subTest(bad=bad):

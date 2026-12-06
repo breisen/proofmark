@@ -125,6 +125,7 @@ DEFAULTS: dict[str, Any] = {
         "classes": list(DEFAULT_CLASSES),
         "paths": {},
         "lines": {},
+        "notes": {},
     },
     "review": {
         "actors": ["anonymous visitor", "signed-in user", "admin", "whoever controls untrusted input"],
@@ -229,7 +230,8 @@ EXPERIMENTS = tuple(DEFAULTS["experiments"])
 # ere (a regex check-weakened also hands to grep -E: no Python-only syntax such as (?...), \d, \w or \s), ere-awk (the
 # same, matched by awk, so no \b or \B either), date ("" or YYYY-MM-DD), list[str], list[int], list[regex] and
 # list[ere-awk] (no empty item: it would match every line), list[class] (self-check class ids), enum:a|b|c, records
-# (a list of tables whose fields RECORDS gives), classmap[regex] (a table from class id to regex), targets (a table
+# (a list of tables whose fields RECORDS gives), classmap[regex] and classmap[str] (a table from class id to a regex,
+# or to a line of text), targets (a table
 # from a metrics target name to a number).
 SCHEMA: dict[str, str] = {
     "project.name": "str",
@@ -270,6 +272,7 @@ SCHEMA: dict[str, str] = {
     "selfcheck.classes": "list[class]",
     "selfcheck.paths": "classmap[regex]",
     "selfcheck.lines": "classmap[regex]",
+    "selfcheck.notes": "classmap[str]",
     "review.actors": "list[str]",
     "review.risks": "records",
     "review.guard_pattern": "regex",
@@ -638,14 +641,16 @@ def _check(t: str, v: Any, key: str) -> tuple[Any, list[str]]:
                 if isinstance(rec.get("tests"), str) and "{name}" not in rec["tests"]:
                     probs.append(f"{key}[{i}].tests needs {{name}}")
         return out, probs
-    if t == "classmap[regex]":
+    if t in ("classmap[regex]", "classmap[str]"):
+        inner = t[len("classmap["):-1]
         if not isinstance(v, dict):
-            return v, [f"{key} should be a table of class id = regex, not {_tname(v)}"]
+            return v, [f"{key} should be a table of class id = {'regex' if inner == 'regex' else 'text'}, "
+                       f"not {_tname(v)}"]
         probs = []
-        for c, rx in v.items():
+        for c, item in v.items():
             if c not in CLASS_IDS:
                 probs.append(f"{key}.{c} is not a self-check class id (use {' '.join(CLASS_IDS)})")
-            probs += _check("regex", rx, f"{key}.{c}")[1]
+            probs += _check(inner, item, f"{key}.{c}")[1]
         return v, probs
     if t == "targets":
         if not isinstance(v, dict):

@@ -688,6 +688,25 @@ parallel = 2
                                                                          repo=prop["path"])["flags"]))
         self.assertEqual(t.self_check(**{k: f[k] for k in ("base", "head")}, repo=f["path"])["flags"], [])
 
+    def test_selfcheck_notes_reach_self_check_for_classes_that_apply(self):
+        toml = '[selfcheck.notes]\nFAIL = "Refuse on a bad parse."\nA11Y = "Works at 375 px."\n'
+        f = configured(self, "fix", toml)
+        r = t.self_check(f["base"], f["head"], repo=f["path"])
+        self.assertIn("FAIL", r["applies"])
+        self.assertEqual(r["notes"], {"FAIL": "Refuse on a bad parse."})  # A11Y isn't a class here without ui.paths
+        self.assertNotIn("untrusted_notes", r)
+        self.assertNotIn("Refuse on a bad parse", r["template"])
+        # Trust follows content, so the untrusted file must differ from the trusted one above.
+        u = configured(self, "fix", toml.replace("bad parse", "bad read"), trusted=False)
+        r = t.self_check(u["base"], u["head"], repo=u["path"])
+        self.assertNotIn("notes", r)
+        self.assertEqual(r["untrusted_notes"], {"FAIL": "Refuse on a bad read."})
+        self.assertIn("not rules", r["untrusted_notes_are"])
+        plain = configured(self, "fix", "")
+        r = t.self_check(plain["base"], plain["head"], repo=plain["path"])
+        self.assertNotIn("notes", r)
+        self.assertNotIn("untrusted_notes", r)
+
     def test_review_settings_change_review_package(self):
         toml = "[review]\nguard_pattern = '^\\s*return'\nrisks = [{name = \"core\", paths = '^src/'}]\n"
         f = configured(self, "fix", toml)

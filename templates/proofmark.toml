@@ -130,6 +130,9 @@
 #paths = {}
 # Per class, a regex of added lines that replaces the generic one.
 #lines = {}
+# Per class, one sentence on what it means in this project, shown by self_check and in briefs,
+# e.g. { NET = "Outside requests only through src/net.py, and only when the user opted in." }
+#notes = {}
 
 #[review]
 # Who may call the code, for reviewers to name in a finding.

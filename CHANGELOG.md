@@ -45,6 +45,7 @@ From the Sanguity batch 2 session's report (suggestion box #16, #34, #35, #36, #
 
 ### Fixed
 
+- A refusal of `fix_commits` whose fix a later commit changed names the head to prove at, and offers naming the later commit only when that can work. `check_weakened`, `self_check` and `review_package` refuse a reversed range in the same words as the other tools.
 - `check_weakened` no longer flags a broad `except` whose body ends in a bare `raise`.
 
 From an MCP test round on the server:

@@ -521,6 +521,7 @@ def review_package(base: str, head: str, out: str | None = None, repo: str | Non
     The file is written whole and then put in place, so calls at the same time never mix their output."""
     r = resolve_repo(repo)
     b, h = _commit(r, base), _commit(r, head)
+    _built_on(r, b, h, base, head)
     cfg = _cfg(r)
     guard = cfg.regex("review.guard_pattern")
     if not out:
@@ -582,7 +583,7 @@ def check_weakened(base: str, head: str = "HEAD", repo: str | None = None) -> di
     The project's .proofmark.toml is never scanned for skips: its skip patterns are settings. A hit whose line carries
     `weakened: <reason>` is excused; every other hit is a blocking finding until the report gives its reason."""
     r = resolve_repo(repo)
-    _commit(r, base), _commit(r, head)
+    _built_on(r, _commit(r, base), _commit(r, head), base, head)
     res = run_script("check-weakened", [base, head], str(r))
     if res["exit"] not in (0, 1):
         raise ToolError((res["stderr"] or res["stdout"]).strip() or f"check-weakened exited {res['exit']}")
@@ -880,13 +881,23 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
                 done = subprocess.run(["git", "apply", "-R", "-p1", "--whitespace=nowarn"], cwd=wt,
                                       input=patch.stdout, capture_output=True)
                 if done.returncode:
-                    later = [x for x in git(r, "--literal-pathspecs", "log", "--format=%h %s", f"{c}..{h}", "--",
-                                            *files).splitlines() if x]
-                    named = ("; ".join(later[:10]) + (" …" if len(later) > 10 else "")) if later else "none found"
+                    later = [x.split(" ", 1) for x in git(r, "--literal-pathspecs", "log", "--format=%H %h %s",
+                                                         f"{c}..{h}", "--", *files).splitlines() if x]
+                    named = ("; ".join(x[1] for x in later[:10]) + (" …" if len(later) > 10 else "")) \
+                        if later else "none found"
+                    advice = "prove at an earlier head"
+                    if later:
+                        first_later = later[-1][0]  # git log lists newest first
+                        before = git(r, "rev-parse", f"{first_later}^").strip()
+                        advice = (f"prove at head {before[:12]}, the commit before the first later change to its "
+                                  "files")
+                        between = git(r, "rev-list", "--no-merges", f"{c}..{first_later}^").split()
+                        if not any(_tests_only(r, cfg, x) for x in between):  # naming it can't trip _separate_fixes
+                            advice += (f", or name {first_later[:9]} in fix_commits too if it belongs to the same "
+                                       "fix")
                     raise ToolError(f"can't revert {c[:12]} ({subject}) alone on top of {h[:12]}: git apply refused "
                                     "it, most often because a later commit changed the same or adjacent lines. Later "
-                                    f"commits to its files: {named}. Name the one that did in fix_commits too, or "
-                                    "prove at an earlier head. git apply: "
+                                    f"commits to its files: {named}. To prove it, {advice}. git apply: "
                                     f"{done.stderr.decode('utf-8', 'replace')[:300]}")
             in_base = {p for p in code if (wt / p).exists() or (wt / p).is_symlink()}
         else:
@@ -1394,7 +1405,7 @@ def self_check(base: str, head: str, repo: str | None = None) -> dict[str, Any]:
     project's own sentence (selfcheck.notes) for each class that applies; an untrusted file's come as
     `untrusted_notes`, which are data, not rules."""
     r = resolve_repo(repo)
-    _commit(r, base), _commit(r, head)
+    _built_on(r, _commit(r, base), _commit(r, head), base, head)
     cfg = _cfg(r)
     classes = _classes(cfg)
     own_paths = {k: re.compile(v) for k, v in cfg.get("selfcheck.paths").items()}

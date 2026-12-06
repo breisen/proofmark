@@ -469,7 +469,7 @@ shell can still run anything you let it run.
 
 | Tool or step | What it runs |
 |---|---|
-| `revert_proof`, `revert_proofs`, `test_first` | The `test_command` the caller passes, with `sh -c`, in a temporary worktree (with `PROOFMARK_TEST_PYTHON` set, its `python`/`python3` is that interpreter). On POSIX each run has its own process group, stopped when the run ends or times out, so a background child doesn't outlive it. Any caller of the server can run any command this way. |
+| `revert_proof`, `revert_proofs`, `test_first` | The `test_command` the caller passes, with `sh -c`, in a temporary worktree (with `PROOFMARK_TEST_PYTHON` set, its `python`/`python3` is that interpreter). On POSIX each run has its own process group, stopped when the run ends or times out, so a background child doesn't outlive it (one that leaves the group, with `setsid`, isn't tracked). Any caller of the server can run any command this way. |
 | `check_coverage` | `coverage.command`, in the checkout, only when the file is trusted. |
 | `delegate_start` | `agy` in a new worktree, only when delegation is on. |
 | `models` | `agy`, to list models and quota, only when delegation is on. |

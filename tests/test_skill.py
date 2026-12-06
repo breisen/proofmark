@@ -107,6 +107,9 @@ class LeanAgentsAndBatches(unittest.TestCase):
         self.assertIn("proofmark:sp-implementer", text)
         self.assertIn("proofmark:sp-reviewer", text)
 
+    def test_a_session_starts_by_reading_ci(self):
+        self.assertIn("ci_status", flat(read(SKILL)))
+
     def test_independent_tasks_land_as_their_own_pull_requests(self):
         self.assertIn("a pull request per task when the tasks are independent", flat(read(SKILL)))
 

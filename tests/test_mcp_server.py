@@ -48,6 +48,7 @@ NEEDS: nothing
 WORKFLOW |= {"verify"}  # the gates in one call
 WORKFLOW |= {"trust_project"}  # the person trusts a project's file in the client's dialog
 WORKFLOW |= {"revert_proofs"}  # several revert proofs at once
+WORKFLOW |= {"ci_status"}  # failed scheduled CI runs on the default branch
 
 
 _TRUST_DIR = None

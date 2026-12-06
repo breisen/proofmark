@@ -33,6 +33,8 @@ elif args[:2] == ["issue", "list"]:
     if ms.isdigit():
         ms = next(m["title"] for m in data["milestones"] if m["number"] == int(ms))
     out = [i for i in data["issues"].values() if (i.get("milestone") or {}).get("title") == ms]
+elif args[:2] == ["run", "list"]:
+    out = data["runs"]
 elif args[:2] == ["issue", "view"]:
     out = data["issues"].get(args[2])
 elif args[0] == "api" and "milestones" in args[-1]:
@@ -73,6 +75,18 @@ DATA = {
               "closingIssuesReferences": [{"number": 30}]},
     },
     "commits": {"5": ["Names (#11)\n\nResolves other/repo#12", "Tidy\n\nFixes #14"]},
+    "runs": [  # newest first, as gh lists them
+        {"databaseId": 905, "workflowName": "nightly", "status": "in_progress", "conclusion": "",
+         "createdAt": "2026-12-06T03:00:00Z", "url": "https://x/905", "headSha": "abc1234def"},
+        {"databaseId": 904, "workflowName": "nightly", "status": "completed", "conclusion": "failure",
+         "createdAt": "2026-12-05T03:00:00Z", "url": "https://x/904", "headSha": "abc1234def"},
+        {"databaseId": 903, "workflowName": "deps", "status": "completed", "conclusion": "success",
+         "createdAt": "2026-12-05T02:00:00Z", "url": "https://x/903", "headSha": "abc1234def"},
+        {"databaseId": 902, "workflowName": "nightly", "status": "completed", "conclusion": "success",
+         "createdAt": "2026-12-04T03:00:00Z", "url": "https://x/902", "headSha": "0001234def"},
+        {"databaseId": 901, "workflowName": "deps", "status": "completed", "conclusion": "timed_out",
+         "createdAt": "2026-12-04T02:00:00Z", "url": "https://x/901", "headSha": "0001234def"},
+    ],
     "milestones": [{"number": 7, "title": "Price labels", "state": "open"},
                    {"number": 3, "title": "Redesign backlog", "state": "open"},
                    {"number": 9, "title": "Small", "state": "open"}],
@@ -119,6 +133,31 @@ class Tool(unittest.TestCase):
 
     def nums(self, rows):
         return [r["number"] for r in rows]
+
+    def test_ci_status_names_failed_scheduled_runs(self):
+        # Sanguity batch 2: nothing told the session the nightly had failed; the owner had to.
+        r = g.ci_status(repo=self.repo)
+        self.assertEqual(r["branch"], "main")
+        self.assertEqual([x["workflow"] for x in r["failing"]], ["nightly"])  # deps' failure was fixed since
+        self.assertEqual(r["failing"][0]["run"], 904)
+        self.assertEqual(r["failing"][0]["conclusion"], "failure")
+        self.assertIn("gh run view 904 --repo owner/app --log-failed", r["failing"][0]["log"])
+        self.assertEqual(r["passing"], ["deps"])
+        self.assertIn("failing", r["line"])
+        call = [c for c in self.calls.read_text(encoding="utf-8").splitlines() if c.startswith("run list")][0]
+        for part in ("--branch main", "--event schedule", "--repo owner/app"):
+            self.assertIn(part, call)
+
+    def test_ci_status_all_clear(self):
+        data = json.loads((self.tmp / "data.json").read_text(encoding="utf-8"))
+        data["runs"] = [x for x in data["runs"] if x["conclusion"] != "failure"]
+        (self.tmp / "data.json").write_text(json.dumps(data), encoding="utf-8")
+        r = g.ci_status(repo=self.repo)
+        self.assertEqual(r["failing"], [])
+        self.assertTrue(r["line"].startswith("CI: "), r["line"])
+        data["runs"] = []
+        (self.tmp / "data.json").write_text(json.dumps(data), encoding="utf-8")
+        self.assertIn("no scheduled runs", g.ci_status(repo=self.repo)["line"])
 
     def test_a_branch_is_read_from_its_commits(self):
         r = g.github_issues(branch="work", base="main", milestone="Price labels", repo=self.repo)

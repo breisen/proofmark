@@ -6,7 +6,14 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+## 0.9.0 - 2026-12-06
+
 From the Sanguity batch 2 session's report (suggestion box #16, #34, #35, #36, #45 to #49).
+
+- **Breaking:** the routing hook refuses a Superpowers implementer or reviewer call started as general-purpose,
+  naming the fields to resend; pass `proofmark:sp-implementer` or `proofmark:sp-reviewer` from the start. An empty
+  `repo` is refused by every tool instead of meaning `PROOFMARK_REPO`. `revert_proofs`' results no longer carry
+  `line` (use `lines`).
 
 ### Changed
 

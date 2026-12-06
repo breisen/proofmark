@@ -15,7 +15,7 @@ Superpowers gives an agent a good process: a plan, test first, a fresh subagent 
 verification before completion. It enforces that process with instructions. proofmark adds what instructions can't
 enforce: checks against git and the project's own settings, run as tools, and the numbers to see whether it all pays.
 
-What you get:
+### Quality: catching what agents miss
 
 - **A "done" you can trust.** "Tests pass" means little if the new test would pass without the fix. proofmark takes
   the fix back out in a scratch worktree and runs the test: it has to fail there and pass with the fix, or the fix
@@ -23,17 +23,29 @@ What you get:
   one-line verdict, and your working tree is never touched.
 - **No quiet shortcuts.** A skipped test, a deleted assertion, `|| true` in CI, a lowered coverage baseline or an
   edit to proofmark's own settings is flagged, and blocks until the agent says why it's safe.
-- **Fast checks, even on big branches.** Only the tests a change touches run. A slow suite (a browser suite, say) runs
-  in parts, and a batch's fix proofs run side by side.
-- **Lower cost, same quality.** A hook puts each subagent on the model its job needs and keeps reviews on the strong
-  one, so nothing quietly inherits your most expensive model. Superpowers' implementers and reviewers run as lean
-  agents: in one A/B, the lean implementer started with 5k tokens of context instead of 17k and cost about half.
+- **Review depth follows risk.** A change to a path your project marks risky (`review.risks`) gets its review on the
+  strong model and a deep pass, and every guard line a change deletes is listed with the commit that added it.
 - **A second pair of eyes from another model family.** The final review can go to Gemini through Antigravity. On
   one security batch it found two real issues the Claude review had missed, with no overlap.
-- **Numbers, not impressions.** Cost per change, before and after adopting proofmark, and the bugs that got past
-  review, read from your own transcripts and logs and kept on your machine.
+
+### Efficiency: less spent per change, and less waiting
+
+- **The right model for each job.** A hook puts each subagent on the model its job needs, so nothing quietly
+  inherits your most expensive one. Superpowers' implementers and reviewers run as lean agents: in one A/B, the lean
+  implementer started with 5k tokens of context instead of 17k and cost about half.
+- **Only the checks that matter, run at once.** Only the tests a change touches run. A slow suite (a browser suite,
+  say) runs in parts, and a batch's fix proofs run side by side, each in its own worktree.
+- **Fewer round trips.** The gates are one tool call, not a dozen improvised commands. A reviewer reads one prepared
+  file instead of crawling the repository. A scheduled CI run that failed overnight is named at the start of a
+  session, not found by you hours later.
 - **Friction gets fixed, not repeated.** Agents note what got in their way in a local suggestion box. You review it
-  after a run of work and fix the causes.
+  after a run of work and fix the causes, so the next session doesn't stumble on the same thing.
+
+### Measured, so you know it pays
+
+Cheaper only counts if no more bugs get through. proofmark reports each change's cost (weighted by model price, from
+your own Claude Code transcripts) and the bugs that got past review, before and after the day you adopted it, and
+keeps it on your machine. Keep the steps that pay off and drop the ones that don't: see [Measuring](#measuring).
 
 A project adopts it by committing one settings file, `.proofmark.toml`, at its repository root. proofmark is built
 for Claude Code with Superpowers; its tools also work over MCP from other agents.

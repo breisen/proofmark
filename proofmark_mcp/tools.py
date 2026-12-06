@@ -401,11 +401,43 @@ def check_weakened(base: str, head: str = "HEAD", repo: str | None = None) -> di
     }, _cfg(r))
 
 
+def _naming_tests(repo: Path, head: str, sources: list[str], test_files: list[str]) -> dict[str, list[tuple[str, str]]]:
+    """For each source path, the test files at head that name it: (test, the name found), its path first, else its
+    file name as a whole word (`medlog.js` in `os.path.join(ROOT, "www", "js", "medlog.js")`, not in `medlog.json`).
+    __init__.py is too common a name to mean one file, so only its path counts."""
+    names: dict[str, list[str]] = {}
+    for p in sources:
+        base = p.rsplit("/", 1)[-1]
+        names[p] = [p] + ([base] if base != p and base != "__init__.py" else [])
+    needles = sorted({n for ns in names.values() for n in ns})
+    if not needles or not test_files:
+        return {}
+    hits: dict[str, set[str]] = {}  # test file -> the needles on its lines
+    rx = {n: re.compile(r"(?<![\w.-])" + re.escape(n) + r"(?![\w-])") for n in needles}
+    pre = f"{head}:"
+    for i in range(0, len(test_files), 200):  # a pathspec per file; batches keep the command line short on Windows
+        args = ["grep", "-I", "-z", "-F", *(a for n in needles for a in ("-e", n)), head, "--", *test_files[i:i + 200]]
+        for rec in git(repo, *args, check=False).split("\n"):
+            path, sep, text = rec.partition("\0")
+            if not sep or not path.startswith(pre):
+                continue
+            path = path[len(pre):]
+            hits.setdefault(path, set()).update(n for n in needles if n in text and rx[n].search(text))
+    out: dict[str, list[tuple[str, str]]] = {}
+    for p, ns in names.items():
+        for test in sorted(hits):
+            found = next((n for n in ns if n in hits[test]), None)
+            if found:
+                out.setdefault(p, []).append((test, found))
+    return out
+
+
 def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any]:
     """The test files a diff touches, from the project's .proofmark.toml: a changed file that tests.files calls a test
     runs itself; tests.map turns a source path into test files (by default src/x.py or x.py gives tests/**/test_x*.py);
-    tests.rules name tests for matching paths, and tests.line_rules for matching paths with a matching added line. Only
-    files that exist at head are listed. `command` runs them all with tests.run_one. Paths that long_check.paths
+    tests.rules name tests for matching paths, and tests.line_rules for matching paths with a matching added line; with
+    tests.mentions (on by default) a test file that names a changed file, by its path or its file name as a whole word,
+    is listed too. Only files that exist at head are listed. `command` runs them all with tests.run_one. Paths that long_check.paths
     covers get a `long_check` note instead of counting as unmapped. CI judges the full suite. When the project's
     .proofmark.toml is not trusted, the tests are still listed but `command` is None and `commands` empty, and `trust`
     says why and how the user trusts it."""
@@ -429,6 +461,9 @@ def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any
         return bool(found)
 
     added = _added_lines(r, base, head)
+    sources = [p for p in changed if not (files_rx and files_rx.search(p)) and p != rc.FILENAME]
+    test_files = [x for x in at_head if files_rx and files_rx.search(x)]
+    named = _naming_tests(r, head, sources, test_files) if cfg.get("tests.mentions") else {}
     for p in changed:
         hit = False
         is_test = bool(files_rx and files_rx.search(p))
@@ -449,6 +484,8 @@ def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any
                 if any(lrx.search(ln) for ln in added.get(p, [])):
                     for t in rule["tests"]:
                         hit = add(t, rule["why"] or f"{p} adds a line that tests.line_rules names") or hit
+        for test, name in named.get(p, []):
+            hit = add(test, f"names {p}" if name == p else f"names {name} ({p} changed)") or hit
         if not hit and not (long_rx and long_rx.search(p)) and p != rc.FILENAME:  # settings, not code
             unmapped.append(p)
     tests = sorted(reasons)
@@ -481,7 +518,7 @@ def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any
                                  "once per combined branch.")
         out["long_check_paths"] = long_hits
     if unmapped:
-        out["note"] = ("unmapped paths have no test file in tests.map, tests.rules or tests.line_rules; say so in the "
+        out["note"] = ("unmapped paths have no test file in tests.map, tests.rules or tests.line_rules, and no test names them; say so in the "
                        "report (not run, with the reason)")
     return _noted(out, cfg)
 

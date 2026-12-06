@@ -578,6 +578,36 @@ parallel = 2
         self.assertIn("python long_check.py --part <part>", r["long_check"])
         self.assertIn("2 at a time", r["long_check"])
 
+    def test_select_tests_finds_tests_that_name_a_changed_file(self):
+        # A test that reads a file's source (os.path.join(ROOT, "www", "js", "medlog.js")) has no tests.map rule
+        # pointing at it; select_tests finds it by the file's name, as a whole word, or by its path.
+        def setup(toml):
+            f = configured(self, "clean", toml)
+            repo = Path(f["path"])
+            git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a],
+                                            cwd=repo, check=True, capture_output=True)
+            (repo / "www" / "js").mkdir(parents=True)
+            (repo / "www" / "js" / "medlog.js").write_text("let a = 1;\n", encoding="utf-8")
+            (repo / "tests" / "test_med_log.py").write_text(
+                'src = open(os.path.join(ROOT, "www", "js", "medlog.js")).read()\n', encoding="utf-8")
+            (repo / "tests" / "test_paths.py").write_text("P = 'www/js/medlog.js'\n", encoding="utf-8")
+            (repo / "tests" / "test_json.py").write_text('P = "medlog.json"  # a different file\n', encoding="utf-8")
+            (repo / "tests" / "test_other.py").write_text('P = "xmedlog.js"\n', encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            (repo / "www" / "js" / "medlog.js").write_text("let a = 2;\n", encoding="utf-8")
+            git("commit", "-q", "-am", "change medlog.js")
+            return t.select_tests("HEAD~1", "HEAD", repo=f["path"])
+
+        r = setup('[tests]\nrun_one = "pytest -q {files}"\n')
+        self.assertEqual(r["tests"], ["tests/test_med_log.py", "tests/test_paths.py"])
+        self.assertEqual(r["reasons"]["tests/test_med_log.py"], ["names medlog.js (www/js/medlog.js changed)"])
+        self.assertEqual(r["reasons"]["tests/test_paths.py"], ["names www/js/medlog.js"])
+        self.assertEqual(r["unmapped"], [])
+        r = setup('[tests]\nrun_one = "pytest -q {files}"\nmentions = false\n')
+        self.assertEqual(r["tests"], [])
+        self.assertEqual(r["unmapped"], ["www/js/medlog.js"])
+
     def test_selfcheck_settings_change_the_classes(self):
         f = configured(self, "fix", '[selfcheck]\nclasses = ["TEST", "FAIL", "DOC"]\n')
         r = t.self_check(f["base"], f["head"], repo=f["path"])

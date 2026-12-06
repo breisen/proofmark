@@ -73,6 +73,9 @@
 #rules = []
 # The same, when an added line in a matching path matches `lines`: {paths, lines, tests, why}.
 #line_rules = []
+# select_tests also lists every test file that names a changed file, by its path or its file name as a whole word
+# (a test that reads www/js/app.js's source). false turns it off.
+#mentions = true
 # How check-weakened counts assertions.
 #assert_pattern = '(self\.assert|\bassert\b|expect\()'
 # How check-weakened spots a skipped test (regexes).

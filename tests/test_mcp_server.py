@@ -701,6 +701,11 @@ parallel = 2
         self.assertIn("core: src/app.py", text)
         self.assertIn("`return s.strip()`", text.split("## Diff")[0])
         self.assertEqual(r["lines"], len(text.splitlines()))
+        self.assertNotIn("read_in_parts", r)  # short: one read
+        with mock.patch.object(t, "READ_IN_PARTS", 10):
+            long = t.review_package(f["base"], f["head"], repo=f["path"])
+        self.assertIn("in parts", long["read_in_parts"])
+        self.assertIn(str(long["lines"]), long["read_in_parts"])
         plain = configured(self, "fix", "")
         p = t.review_package(plain["base"], plain["head"], repo=plain["path"])
         self.addCleanup(lambda: os.path.exists(p["path"]) and os.remove(p["path"]))

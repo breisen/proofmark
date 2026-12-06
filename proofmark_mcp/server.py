@@ -69,7 +69,9 @@ ASKS_USER = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempoten
 
 MAIN_INSTRUCTIONS = """proofmark's gates, beside Superpowers' process (the proofmark:gates skill says when to call
 each). project_config first: the project's .proofmark.toml as the tools read it (its firm rules, test commands,
-optional features, trust, and any problems in the file). At verification before completion: select_tests (which test
+optional features, trust, and any problems in the file). At verification before completion, verify runs the gates
+in one call (select_tests and its tests, revert_proof or test_first, check_weakened) with a one-line verdict; each
+is also a tool of its own: select_tests (which test
 files a diff touches, and the command to run them), revert_proof (a fix's test fails with the fix reverted, in a
 temporary worktree), test_first (a feature's test was committed alone first and fails there, passes at head),
 check_weakened (nothing quietly weakened), check_coverage (the coverage ratchet, when the project sets
@@ -129,6 +131,7 @@ def _register_workflow_tools(server: MCPServer) -> None:
     server.tool(annotations=READ)(t.select_tests)
     server.tool(annotations=WRITES_TMP)(t.revert_proof)
     server.tool(annotations=WRITES_TMP)(t.test_first)
+    server.tool(annotations=RUNS_PROJECT)(t.verify)
     server.tool(annotations=RUNS_PROJECT)(t.check_coverage)
     server.tool(annotations=READ)(t.self_check)
     server.tool(annotations=WRITES_LOG)(t.metrics_escaped)

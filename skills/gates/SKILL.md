@@ -20,7 +20,9 @@ can't ask), give them that to run.
 
 ## At "verification before completion"
 
-The command that proves "done" is these, not only the suite:
+The command that proves "done" is these, not only the suite. `verify` runs steps 1 to 3 in one call (`kind` fix,
+feature or other, base the branch point) and returns a one-line verdict with each step's failures; call the tools one
+by one only to look closer at a step.
 
 1. `select_tests` from the branch point to HEAD, then run its `command`. Capture the exit code; never judge a run
    piped into `tail` or `grep`. Unmapped paths are reported as not run, with the reason.

@@ -733,6 +733,80 @@ def _read_baseline(path: Path) -> dict[str, Any] | None:
     return data
 
 
+def _run_at(r: Path, commit: str, command: str, timeout: int) -> dict[str, Any]:
+    """Run a shell command in a temporary detached worktree at commit, so the working tree is never touched."""
+    tmp = Path(tempfile.mkdtemp(prefix="proofmark-verify-"))
+    wt = tmp / "wt"
+    try:
+        git(r, "worktree", "add", "--detach", str(wt), commit)
+        return _run_in(wt, command, timeout)
+    finally:
+        git(r, "worktree", "remove", "--force", str(wt), check=False)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def verify(base: str, head: str = "HEAD", kind: str = "fix", test_command: str | None = None,
+           repo: str | None = None, timeout: int = 600) -> dict[str, Any]:
+    """The gates at Superpowers' "verification before completion", in one call, without touching the working tree:
+    select_tests for base..head and a run of its command; the proof for `kind` ("fix": revert_proof, the test fails
+    with the fix reverted; "feature": test_first with base as the branch point; "other": no proof, the tests' run is
+    the check); and check_weakened. test_command overrides select_tests' command (needed while the project's
+    .proofmark.toml is untrusted, with the user's OK). Returns `verdict` (pass, fail, or incomplete when a step could
+    not run), a one-line `summary`, and `steps` with each step's status (pass, fail, not run, none) and its failures
+    or proof line. self_check's classes and the long-check parts (`long_check`) are still yours to do."""
+    if kind not in ("fix", "feature", "other"):
+        raise ToolError("kind must be fix, feature or other")
+    r = resolve_repo(repo)
+    b, h = _commit(r, base), _commit(r, head)
+    sel = select_tests(b, h, repo=str(r))
+    command = (test_command or "").strip() or sel.get("command")
+    steps: dict[str, dict[str, Any]] = {}
+    # Tests
+    if not sel["tests"] and not test_command:
+        steps["tests"] = {"status": "none", "reason": "no test file maps to the change" +
+                          (f"; unmapped: {', '.join(sel['unmapped'][:10])}" if sel["unmapped"] else "")}
+    elif not command:
+        steps["tests"] = {"status": "not run", "reason": sel.get("trust") or "no test command"}
+    else:
+        run = _run_at(r, h, command, timeout)
+        steps["tests"] = {"status": "pass" if run["exit"] == 0 else "fail", "exit": run["exit"], "command": command,
+                          "files": sel["tests"], **({"failures": run["output"]} if run["exit"] != 0 else {})}
+    # Proof
+    if kind == "other":
+        steps["proof"] = {"status": "none", "reason": "kind other: no revert proof or test-first"}
+    elif not command:
+        steps["proof"] = {"status": "not run", "reason": "no test command (see tests)"}
+    else:
+        try:
+            p = revert_proof(b, h, command, repo=str(r), timeout=timeout) if kind == "fix" else \
+                test_first(b, h, command, repo=str(r), timeout=timeout)
+            steps["proof"] = {"status": "pass" if p["proved"] else "fail", "line": p.get("line", ""),
+                              "problems": p.get("problems", [])}
+        except ToolError as e:
+            steps["proof"] = {"status": "fail", "line": "", "problems": [str(e)]}
+    # Nothing weakened
+    cw = check_weakened(b, h, repo=str(r))
+    steps["weakened"] = {"status": "pass" if not cw["unexcused"] else "fail", "hits": cw["unexcused"],
+                         "excused": len(cw["excused"])}
+    failed = [k for k, s in steps.items() if s["status"] == "fail"]
+    not_run = [k for k, s in steps.items() if s["status"] == "not run"]
+    verdict = "fail" if failed else ("incomplete" if not_run else "pass")
+    parts = []
+    for k, s in steps.items():
+        if s["status"] == "fail":
+            detail = (s.get("problems") or s.get("hits") or [f"exit {s.get('exit')}"])[0]
+            parts.append(f"{k} failed ({str(detail)[:160]})")
+        elif s["status"] == "not run":
+            parts.append(f"{k} not run ({str(s.get('reason'))[:120]})")
+        else:
+            parts.append(f"{k} {s['status']}")
+    out: dict[str, Any] = {"verdict": verdict, "summary": f"{verdict.upper()}: " + "; ".join(parts), "steps": steps,
+                           "base": b, "head": h, "kind": kind, "unmapped": sel["unmapped"]}
+    if sel.get("long_check"):
+        out["long_check"] = sel["long_check"]
+    return _noted(out, _cfg(r))
+
+
 def check_coverage(repo: str | None = None, update: bool = False, timeout: int = 1800) -> dict[str, Any]:
     """The coverage ratchet. Runs the project's coverage.command in the checkout, reads the total percentage from its
     output with coverage.pattern (the last match), and compares it with the committed baseline

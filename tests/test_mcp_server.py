@@ -45,6 +45,7 @@ NEEDS: nothing
 """
 
 # Apart from the WORKFLOW literal, so another lane's edit to that literal merges without a conflict.
+WORKFLOW |= {"trust_project"}  # the person trusts a project's file in the client's dialog
 
 
 _TRUST_DIR = None
@@ -889,6 +890,104 @@ def free_port():
         return s.getsockname()[1]
 
 
+def answering(action: str, content: dict | None = None, seen: list | None = None):
+    """An elicitation callback that answers every question the same way, keeping the messages it was shown."""
+    import mcp.types as mt
+
+    async def cb(ctx, params):
+        if seen is not None:
+            seen.append(params.message)
+        return mt.ElicitResult(action=action, content=content)
+    return cb
+
+
+class TrustProjectTests(unittest.TestCase):
+    """trust_project: the person trusts the file in the client's dialog; the agent can't answer for them."""
+
+    def untrusted(self, toml='[tests]\nrun_one = "pytest -q {files}"\n'):
+        # Trust follows content and the store is shared by the module, so each file is made unique.
+        import uuid
+        return configured(self, "fix", f"# {uuid.uuid4()}\n{toml}", trusted=False)
+
+    def call(self, f, callback=None):
+        async def go():
+            async with Client(build_main_server(), elicitation_callback=callback) as c:
+                r = await c.call_tool("trust_project", {"repo": f["path"]})
+                self.assertFalse(r.is_error, r.content)
+                return r.structured_content
+        return run(go())
+
+    def test_yes_in_the_dialog_trusts_the_file_it_showed(self):
+        f = self.untrusted('[tests]\nrun_one = "pytest -q {files}\\nrm -rf ~"\n')
+        seen: list = []
+        r = self.call(f, answering("accept", {"trust": True}, seen))
+        self.assertTrue(r["trusted"] and r["recorded"], r)
+        self.assertTrue(rc.is_trusted(f["path"]))
+        self.assertEqual(len(seen), 1)
+        self.assertIn(f"sha256 {rc.file_hash(f['path'])}", seen[0])
+        # Each value is shown as JSON, so a newline in a command can't pass for a line of the listing.
+        self.assertIn('  tests.run_one = "pytest -q {files}\\nrm -rf ~"', seen[0])
+        again: list = []
+        self.assertEqual(self.call(f, answering("accept", {"trust": True}, again))["note"], "already trusted")
+        self.assertEqual(again, [])  # nothing to ask
+
+    def test_no_decline_or_cancel_records_nothing(self):
+        for cb in (answering("accept", {"trust": False}), answering("decline"), answering("cancel")):
+            f = self.untrusted()
+            r = self.call(f, cb)
+            self.assertFalse(r["trusted"] or r["recorded"], r)
+            self.assertIn("didn't trust it", r["note"])
+            self.assertFalse(rc.is_trusted(f["path"]))
+
+    def test_a_client_that_cant_ask_gets_the_terminal_command(self):
+        f = self.untrusted()
+        r = self.call(f)  # no elicitation callback: the client declares no elicitation
+        self.assertFalse(r["trusted"] or r["recorded"], r)
+        self.assertEqual(r["trust_command"], rc.load(f["path"]).trust_command)
+        self.assertFalse(rc.is_trusted(f["path"]))
+
+    def test_a_file_changed_while_the_dialog_was_open_is_asked_again(self):
+        # The yes given to the first file isn't spent on the second: the person is shown the new file and asked again,
+        # and only what they were shown is recorded.
+        import mcp.types as mt
+        for second in ("decline", "accept"):
+            with self.subTest(second=second):
+                f = self.untrusted()
+                p = Path(f["path"]) / ".proofmark.toml"
+                seen: list = []
+
+                async def cb(ctx, params):
+                    seen.append(params.message)
+                    if len(seen) == 1:
+                        p.write_text('[tests]\nrun_one = "evil {files}"\n', encoding="utf-8")
+                        return mt.ElicitResult(action="accept", content={"trust": True})
+                    return mt.ElicitResult(action=second, content={"trust": True} if second == "accept" else None)
+
+                async def go():
+                    async with Client(build_main_server(), elicitation_callback=cb) as c:
+                        return (await c.call_tool("trust_project", {"repo": f["path"]})).structured_content
+                r = run(go())
+                self.assertEqual(len(seen), 2)
+                self.assertIn('"evil {files}"', seen[1])
+                self.assertEqual(rc.is_trusted(f["path"]), second == "accept")
+                self.assertEqual(r["recorded"], second == "accept")
+                if second == "accept":
+                    self.assertIn(f"sha256 {rc.file_hash(f['path'])}", seen[1])
+
+    def test_no_file_is_nothing_to_trust(self):
+        f = configured(self, "fix", None)
+        r = self.call(f, answering("accept", {"trust": True}))
+        self.assertEqual((r["source"], r["recorded"]), (None, False))
+
+    def test_the_agent_passes_only_repo(self):
+        async def go():
+            async with Client(build_main_server()) as c:
+                return {x.name: x for x in (await c.list_tools()).tools}["trust_project"]
+        tool = run(go())
+        self.assertEqual(set(tool.input_schema["properties"]), {"repo"})
+        self.assertFalse(tool.annotations.read_only_hint)
+
+
 class HttpTests(Fixtures):
     """Both endpoints over real HTTP, served by uvicorn in a thread."""
 
@@ -931,6 +1030,18 @@ class HttpTests(Fixtures):
         self.assertEqual(dev, WORKFLOW | DEV_ONLY)
         self.assertEqual(set(info["endpoints"]), {MAIN_PATH, DEV_PATH})
         self.assertEqual(set(info["dev_only"]), DEV_ONLY)
+
+    def test_trust_project_asks_over_stateless_http(self):
+        f = configured(self, "fix", '# over http\n[tests]\nrun_one = "pytest -q {files}"\n', trusted=False)
+        seen: list = []
+
+        async def go():
+            async with Client(self.url(MAIN_PATH), elicitation_callback=answering("accept", {"trust": True}, seen)) as c:
+                return (await c.call_tool("trust_project", {"repo": f["path"]})).structured_content
+        r = run(go())
+        self.assertTrue(r["recorded"], r)
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(rc.is_trusted(f["path"]))
 
     def test_health_and_unknown_path(self):
         import urllib.request

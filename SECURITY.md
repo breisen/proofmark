@@ -31,8 +31,8 @@ The full version is the README's [Security model](README.md#security-model). In 
   server to a network without a token.
 - **A repository's settings are untrusted until you trust them.** The commands a `.proofmark.toml` sets are withheld
   by the tools, and run by the workflow only with your OK, until you run `bootstrap.py trust` (or
-  `proofmark_config.py trust`). That records a SHA-256 of the file's content in `~/.config/proofmark/trusted.json`.
-  Any change to the file untrusts it. Delegation also needs the file trusted, and the trust prompt lists the
+  `proofmark_config.py trust`), or say yes in the dialog the `trust_project` tool has your client show you. That
+  records a SHA-256 of the file's content in `~/.config/proofmark/trusted.json`. Any change to the file untrusts it. Delegation also needs the file trusted, and the trust prompt lists the
   settings that trusting approves besides commands (`delegate.enabled`, `handoff.dir`, `models.file`,
   `coverage.baseline_file`).
 - **Delegation is not sandboxed.** agy can do anything you can. It keeps its own permission prompts unless you set

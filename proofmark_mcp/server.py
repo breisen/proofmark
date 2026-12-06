@@ -64,6 +64,8 @@ READS_JOB = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotent
 # Runs the project's own command in the checkout, and with update=True writes the coverage baseline file.
 RUNS_PROJECT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 KILLS_JOB = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
+# Records a .proofmark.toml in the trust store, only when the person says yes in the client's dialog.
+ASKS_USER = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
 MAIN_INSTRUCTIONS = """proofmark's gates, beside Superpowers' process (the proofmark:gates skill says when to call
 each). project_config first: the project's .proofmark.toml as the tools read it (its firm rules, test commands,
@@ -74,14 +76,17 @@ check_weakened (nothing quietly weakened), check_coverage (the coverage ratchet,
 coverage.command), self_check (a line per self-check class the project enables). For a second opinion from another
 model family: models (which model takes which job, from models.json's roles), review_package (the review file for a
 range), and, when the project sets delegate.enabled, delegate_start with kind "review" on Antigravity's agy; read
-delegate_status when its result is needed (never poll it in a loop); delegate_cancel stops it. metrics_report (cost
+delegate_status when its result is needed (never poll it in a loop); delegate_cancel stops it. trust_project asks
+the user, in the client's own dialog, to trust the project's .proofmark.toml (only they can answer); use it only when
+they ask for the file to be trusted. metrics_report (cost
 and quality per agent, period or change) and metrics_escaped (log a bug that got past review). github_issues lists
 the issues a branch or pull request will close, and after the merge the commands that close the rest (it reads GitHub
 and changes nothing).
 Every repository tool takes `repo`, the checkout or worktree to work in; without it $PROOFMARK_REPO is used. Each call
 reads that repository's .proofmark.toml; without one the defaults apply and the result says so under "config". Only
 delegate_start changes the repository (a new branch and worktree), and check_coverage with update=True raises the
-committed coverage baseline; otherwise only the metrics log and the models cache are written."""
+committed coverage baseline; otherwise only the metrics log, the models cache, and the trust store when the user says
+yes to trust_project are written."""
 
 DEV_INSTRUCTIONS = MAIN_INSTRUCTIONS + """
 
@@ -133,6 +138,8 @@ def _register_workflow_tools(server: MCPServer) -> None:
     server.tool(annotations=KILLS_JOB)(d.delegate_cancel)
     server.tool(annotations=NETWORK)(m.models)
     server.tool(annotations=NETWORK)(gh.github_issues)
+    from . import trust as tr  # the person trusts a project's file in the client's dialog
+    server.tool(annotations=ASKS_USER)(tr.trust_project)
 
 
 def build_main_server() -> MCPServer:

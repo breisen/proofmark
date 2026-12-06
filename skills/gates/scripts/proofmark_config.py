@@ -1116,26 +1116,32 @@ def _interactive() -> bool:
         return False
 
 
+def trust_listing(cfg: Config) -> list[str]:
+    """What a person approves by trusting the file: its path and hash, every command it sets and the settings trust
+    approves besides, each value as JSON (so a newline in one can't pass for a line of this listing), and its
+    problems. `trust` prints it; the trust_project tool shows it in the client's dialog."""
+    out = [f"{cfg.source}", f"sha256 {cfg.file_hash}"]
+    cmds = cfg.commands
+    if cmds:
+        out.append("It sets these commands, which proofmark's tools and agents will run without asking once it is "
+                   "trusted:")
+        out += [f"  {key} = {json.dumps(v)}" for key, v in cmds.items()]
+    else:
+        out.append("It sets no commands.")
+    sets = cfg.settings
+    if sets:
+        out.append("Trusting it also approves these settings:")
+        out += [f"  {key} = {json.dumps(v)} ({TRUST_SETTING_NOTES[key]})" for key, v in sets.items()]
+    out += [f"problem: {json.dumps(msg)[1:-1]}" for msg in cfg.problems]
+    return out
+
+
 def _trust_cli(cfg: Config, yes: bool) -> int:
     if cfg.source is None:
         print(f"no {FILENAME} in {cfg.root}; nothing to trust (the defaults are proofmark's own)")
         return 0
-    print(f"{cfg.source}")
-    print(f"sha256 {cfg.file_hash}")
-    cmds = cfg.commands
-    if cmds:
-        print("It sets these commands, which proofmark's tools and agents will run without asking once it is trusted:")
-        for key, v in cmds.items():
-            print(f"  {key} = {json.dumps(v)}")
-    else:
-        print("It sets no commands.")
-    sets = cfg.settings
-    if sets:
-        print("Trusting it also approves these settings:")
-        for key, v in sets.items():
-            print(f"  {key} = {json.dumps(v)} ({TRUST_SETTING_NOTES[key]})")
-    for msg in cfg.problems:
-        print(f"problem: {msg}")
+    for line in trust_listing(cfg):
+        print(line)
     if cfg.trusted:
         print("already trusted")
         return 0

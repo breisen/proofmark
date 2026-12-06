@@ -114,6 +114,10 @@ asks you to confirm, and records a hash of the file in
 `~/.config/proofmark/trusted.json`. Run it yourself rather than asking an agent to: the point is that a person has
 read the commands. Any later edit to the file makes it untrusted until you trust it again.
 
+Without a terminal (from a phone, or a Remote Control session), ask the agent to trust it: its `trust_project` tool
+shows you the same listing in your client's own dialog, and records the file only when you answer yes there. The
+agent can start the question but can't answer it.
+
 **Commit it**, so every worktree, clone and agent gets the same settings.
 
 ### 3. First use
@@ -263,6 +267,7 @@ proofmark itself.
 | `verify_plan` | §6 step 4, with `experiments.verify_plan`: which findings go to verifiers, in batches of at most eight by file, which are accepted on their artifact, and an audit of the backlog: every backlog finding until 50 have been audited for the reviewer model (`model`), then one in five (a fresh sample each round with `salt`); back to verifying everything when the audited rejection rate passes 10%, or when the history can't be read. |
 | `status_digest` | The lead's state in about 500 tokens: branch, ahead and behind, dirty files, worktrees, running delegated jobs, the change's last logged round, the experiment switches that are on. |
 | `brief` | The task-only brief for a role agent, rendered from the project's settings, trust state and the task. |
+| `trust_project` | Asks you, in your client's own dialog (an MCP elicitation), to trust the project's `.proofmark.toml`: it lists every command and approved setting with the file's hash, and records that hash only when you say yes. A file that changed while the dialog was open is shown again. A client that can't show the dialog gets the `trust_command` for your terminal, and nothing is recorded. |
 | `metrics_round` | Logs a review round's findings, with who reviewed, which model found each one, the round's tier and action, and how findings were verified. Refuses a record that doesn't add up. |
 | `metrics_escaped` | Logs a bug that got past review. |
 | `metrics_report` | Per agent and period, or `by="change"` for what each branch or pull request cost, with a weighted cost column and an experiments comparison: weighted cost per change and gating findings per round, by tier and by which switches were on. |
@@ -492,6 +497,10 @@ them. The command keys are `tests.run_one`, `tests.run_all`, `long_check.command
   recording it.
   `project_config` gives the same step as `trust_command`, which runs `proofmark_config.py trust` from wherever the
   plugin is installed. Without a terminal it refuses unless given `--yes`. It is for you to run, not an agent.
+- The `trust_project` tool is the same step for a person without a terminal: the agent calls it, and your client
+  shows you the listing and asks. The answer comes from the client's dialog, never from the tool's arguments, and only
+  the hash shown is recorded. It is as honest as your client: a client that answered dialogs by itself would answer
+  this one too.
 - The store, `~/.config/proofmark/trusted.json` (or `PROOFMARK_TRUST_FILE`), holds the SHA-256 of each approved
   file's content, with the path and time it was approved. Trust follows content: every clone and worktree of the same
   file is trusted, and any edit, pull or rebase that changes it makes it untrusted. A missing or unreadable store
@@ -545,7 +554,7 @@ That is a machine setting, never a repository key, and every result reports whic
 | Untracked files in the checkout, listed in `.git/info/exclude` | the skill copies and MCP configs for agents other than Claude Code | `bootstrap.py skills` and `connect` |
 | `<checkout>-delegate/` | delegated jobs' worktrees | `delegate_start` |
 | The system temp folder | review files; the temporary worktrees of `revert_proof` and `test_first`, removed afterwards | the tools |
-| `~/.config/proofmark/trusted.json` | the trust store | `trust` |
+| `~/.config/proofmark/trusted.json` | the trust store | `trust`, and `trust_project` when you say yes |
 | `~/.cache/proofmark/delegate/` | each job's `job.json` (with the full prompt and agy's arguments), `prompt.md` and logs; the models cache | `delegate_start`, `models` |
 | `~/.claude/proofmark-metrics.jsonl` | logged review rounds and escaped bugs | `metrics_round`, `metrics_escaped` |
 | `~/.claude/proofmark-suggestions.db` | post-mortem entries, only where the post-mortem is used | the `suggestion-box` script |

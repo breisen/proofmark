@@ -6,6 +6,23 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+### Added
+
+- **`trust_project`**, a tool on `/mcp`: the person trusts a project's `.proofmark.toml` in their client's own
+  dialog (an MCP form elicitation), so an owner working from a phone or a Remote Control session needs no terminal.
+  The dialog lists every command and approved setting with the file's hash, as `trust` prints them, and only that
+  hash is recorded; a file that changes while the dialog is open is shown again. The agent can start the question
+  but not answer it. A client without form elicitation gets the `trust_command` for a terminal, and nothing is
+  recorded.
+- **`tests.mentions`**, on by default: `select_tests` also lists every test file that names a changed file, by its
+  path or its file name as a whole word, with the reason (`names medlog.js (www/js/medlog.js changed)`). A test that
+  reads a file's source had no `tests.map` rule, so it ran only on CI. `false` turns it off.
+
+### Changed
+
+- The `problem:` lines `trust` prints quote each problem's control characters (as JSON does), so a problem can't
+  pass for a line of the listing.
+
 ## 0.6.0 - 2026-12-06
 
 ### Added

@@ -89,6 +89,26 @@ class Agents(unittest.TestCase):
             self.assertNotRegex(fm.group(1), r"(?m)^model:\s*inherit\s*$", p.name)
 
 
+class MaintainerTooling(unittest.TestCase):
+    def test_the_mcp_test_skill_names_agents_that_exist(self):
+        # Project agents in .claude/agents/ are named without the plugin's prefix.
+        skill = read(ROOT / ".claude" / "skills" / "mcp-test" / "SKILL.md")
+        named = set(re.findall(r"`([\w:-]*mcp-[\w-]+-tester)`", skill))
+        self.assertTrue(named)
+        have = {p.stem for p in (ROOT / ".claude" / "agents").glob("*.md")}
+        self.assertEqual(named - have, set())
+
+
+class Delegation(unittest.TestCase):
+    def test_a_change_jobs_footer_gives_the_report_it_is_checked_against(self):
+        # delegate_status checks a change job's REPORT with verify_report; the brief no longer comes from the removed
+        # lean-brief.md, so the footer agy gets must give the shape itself.
+        from proofmark_mcp import delegate as d
+        for line in ("STATUS:", "HEAD:", "RAN:", "REVERT PROOF:", "TEST FIRST:", "SELF-CHECK:", "DEVIATIONS:",
+                     "NOTICED, NOT FIXED:", "NEEDS:"):
+            self.assertIn(line, d.FOOTER)
+
+
 class Readme(unittest.TestCase):
     def test_readme_compares_weighted_not_fresh(self):
         readme = read(ROOT / "README.md")

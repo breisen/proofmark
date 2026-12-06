@@ -611,6 +611,22 @@ parallel = 2
         self.assertEqual(r["tests"], [])
         self.assertEqual(r["unmapped"], ["www/js/medlog.js"])
 
+    def test_mentions_find_a_changed_file_with_a_non_ascii_name(self):
+        f = configured(self, "clean", '[tests]\nrun_one = "pytest -q {files}"\n')
+        repo = Path(f["path"])
+        git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a],
+                                        cwd=repo, check=True, capture_output=True)
+        (repo / "www").mkdir()
+        (repo / "www" / "médlog.js").write_text("a\n", encoding="utf-8")
+        (repo / "tests" / "test_med.py").write_text('P = "médlog.js"\n', encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "-m", "base")
+        (repo / "www" / "médlog.js").write_text("b\n", encoding="utf-8")
+        git("commit", "-q", "-am", "change")
+        r = t.select_tests("HEAD~1", "HEAD", repo=f["path"])
+        self.assertEqual(r["changed"], ["www/médlog.js"])
+        self.assertEqual(r["tests"], ["tests/test_med.py"])
+
     def test_selfcheck_settings_change_the_classes(self):
         f = configured(self, "fix", '[selfcheck]\nclasses = ["TEST", "FAIL", "DOC"]\n')
         r = t.self_check(f["base"], f["head"], repo=f["path"])

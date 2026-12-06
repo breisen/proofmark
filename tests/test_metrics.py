@@ -597,6 +597,24 @@ class Efficiency(unittest.TestCase):
     def set_toml(self, text):
         (self.repo / ".proofmark.toml").write_text('[project]\nname = "app"\n' + text, encoding="utf-8")
 
+    def test_old_records_are_still_grouped_by_their_switches(self):
+        # 0.7.0 removed the [experiments] table, but records written before it keep their switches, and the report
+        # still tells changes made with a cut on from those made without it.
+        self.assertEqual(self.round("old-a", 1, 1).returncode, 0)
+        self.assertEqual(self.round("old-b", 1, 1).returncode, 0)
+        recs = self.records()
+        recs[0]["experiments"] = {"role_agents": True, "verify_plan": True, "cheap_fix": False}
+        recs[1]["experiments"] = {"role_agents": False, "verify_plan": False}
+        self.log.write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+        r = self.metrics("report", "--json", "--since", "2000-01-01")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        groups = json.loads(r.stdout)["experiments"]
+        self.assertIn("role_agents+verify_plan", groups)
+        self.assertIn("none", groups)
+        # New records carry no switches.
+        self.round("new", 1, 0)
+        self.assertEqual(self.records()[-1].get("experiments", {}), {})
+
     # ------------------------------------------------------------------------------------------------ weighted cost
 
     def test_weighted_cost_prices_each_kind_of_token(self):

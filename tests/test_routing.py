@@ -54,16 +54,17 @@ class RouteAgent(unittest.TestCase):
         # updatedInput replaces the tool's input, so every field must be copied, not only the model.
         call = dict(SP_IMPLEMENT, run_in_background=True, isolation="worktree")
         out = self.run_hook(call)
-        self.assertEqual({k: v for k, v in out.items() if k != "model"}, call)
+        self.assertEqual({k: v for k, v in out.items() if k not in ("model", "subagent_type")},
+                         {k: v for k, v in call.items() if k != "subagent_type"})
 
     def test_an_explicit_model_is_kept_unless_under_a_floor(self):
-        self.assertIsNone(self.run_hook(dict(SP_IMPLEMENT, model="haiku")))  # Superpowers' own pick stands
+        self.assertEqual(self.run_hook(dict(SP_IMPLEMENT, model="haiku"))["model"], "haiku")  # Superpowers' pick stands
         self.assertEqual(self.run_hook(dict(SP_REVIEW, model="sonnet"))["model"], "opus")  # raised to the floor
-        self.assertIsNone(self.run_hook(dict(SP_REVIEW, model="opus")))
+        self.assertEqual(self.run_hook(dict(SP_REVIEW, model="opus"))["model"], "opus")
 
     def test_nothing_is_ever_lowered_and_fable_is_never_picked(self):
-        self.assertIsNone(self.run_hook(dict(SP_IMPLEMENT, model="opus")))
-        self.assertIsNone(self.run_hook(dict(SP_REVIEW, model="fable")))
+        self.assertEqual(self.run_hook(dict(SP_IMPLEMENT, model="opus"))["model"], "opus")
+        self.assertEqual(self.run_hook(dict(SP_REVIEW, model="fable"))["model"], "fable")
         for call in (SP_IMPLEMENT, SP_REVIEW, SP_RE_REVIEW, SP_CODE_REVIEW):
             out = self.run_hook(call)
             self.assertNotEqual((out or {}).get("model"), "fable")
@@ -146,7 +147,43 @@ class RouteAgent(unittest.TestCase):
 
     def test_an_unknown_model_value_still_meets_the_floor(self):
         self.assertEqual(self.run_hook(dict(SP_REVIEW, model="inherit"))["model"], "opus")
-        self.assertIsNone(self.run_hook(dict(SP_IMPLEMENT, model="inherit")))  # no floor: left as it is
+        self.assertEqual(self.run_hook(dict(SP_IMPLEMENT, model="inherit"))["model"], "inherit")  # no floor: as it is
+
+    def test_superpowers_stages_run_as_lean_agents(self):
+        # A general-purpose agent starts with every tool's definition (about 58k tokens in a Sanguity session); the
+        # lean agents start with a short tool list, and Superpowers' prompt reaches them unchanged.
+        self.assertEqual(self.run_hook(SP_IMPLEMENT)["subagent_type"], "proofmark:sp-implementer")
+        for call in (SP_REVIEW, SP_RE_REVIEW, SP_CODE_REVIEW):
+            self.assertEqual(self.run_hook(call)["subagent_type"], "proofmark:sp-reviewer", call["description"])
+        out = self.run_hook({k: v for k, v in SP_IMPLEMENT.items() if k != "subagent_type"})  # type left out
+        self.assertEqual(out["subagent_type"], "proofmark:sp-implementer")
+        self.assertEqual(out["prompt"], SP_IMPLEMENT["prompt"])
+        # A model Superpowers named is kept while the type changes.
+        out = self.run_hook(dict(SP_IMPLEMENT, model="haiku"))
+        self.assertEqual((out["subagent_type"], out["model"]), ("proofmark:sp-implementer", "haiku"))
+        self.assertEqual(self.logged()[-1]["agent_out"], "proofmark:sp-implementer")
+
+    def test_lean_agents_can_be_turned_off_alone(self):
+        out = self.run_hook(SP_IMPLEMENT, env={"PROOFMARK_OFF": "lean_agents"})
+        self.assertEqual(out["subagent_type"], "general-purpose")
+        self.assertEqual(out["model"], "sonnet")  # routing itself still on
+        self.assertIsNone(self.run_hook(dict(SP_IMPLEMENT, model="sonnet"), env={"PROOFMARK_OFF": "lean_agents"}))
+
+    def test_other_general_purpose_calls_keep_their_type(self):
+        call = {"subagent_type": "general-purpose", "description": "Answer a question", "prompt": "What?"}
+        self.assertIsNone(self.run_hook(call))
+
+    def test_the_lean_agents_exist_with_short_tool_lists(self):
+        def tools(name):
+            text = (ROOT / "agents" / f"{name}.md").read_text(encoding="utf-8")
+            fm = text.split("---", 2)[1]
+            line = next(l for l in fm.splitlines() if l.startswith("tools:"))
+            return {t.strip() for t in line.split(":", 1)[1].split(",")}
+        self.assertEqual(tools("sp-implementer"), {"Bash", "Read", "Edit", "Write", "Grep", "Glob"})
+        self.assertEqual(tools("sp-reviewer"), {"Bash", "Read", "Grep", "Glob"})  # reviewers change nothing
+        table = json.loads((ROOT / "hooks" / "routing.json").read_text(encoding="utf-8"))
+        for st in table["stages"].values():
+            self.assertTrue((ROOT / "agents" / f"{st['agent'].split(':', 1)[1]}.md").exists(), st["agent"])
 
     def test_a_folder_outside_git_still_routes(self):
         plain = tempfile.mkdtemp(prefix="proofmark-routing-plain-")

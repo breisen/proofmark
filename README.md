@@ -282,12 +282,12 @@ proofmark itself.
 | `revert_proofs` | Several `revert_proof` runs at once, each in its own temporary worktree, `parallel` at a time (default `long_check.parallel`, or `PROOFMARK_LONG_CHECK_PARALLEL`). For a batch whose tests are slow. A malformed proof refuses the call; an error while running one is reported in its result. Each line in `lines` names its test command. |
 | `test_first` | With `base` the feature's branch point, finds the first commit in `base..head` that changes code (merges skipped), checks that the commit before it changed only tests, and runs the test command there (it must fail) and at head (it must pass), in a temporary worktree. A test file that lost lines after the code fails the proof. |
 | `check_coverage` | The coverage ratchet. Runs `coverage.command`, reads the total, and fails when it falls more than `coverage.tolerance` below the baseline. With `update=True` it raises the baseline in `coverage.baseline_file`, never lowers it. Off while `coverage.command` is empty; refused while the file is untrusted. |
-| `self_check` | One line per class in `selfcheck.classes`, with N/A filled in where the diff can't touch a class. |
+| `self_check` | One line per class in `selfcheck.classes`, with N/A filled in where the diff can't touch a class. FAIL and TEST follow code changes (`code.paths`), DOC follows `docs.paths`, A11Y and DESIGN follow `ui.paths`; `selfcheck.paths` and `selfcheck.lines` replace a class's generic pattern. |
 | `trust_project` | Asks you, in your client's own dialog (an MCP elicitation), to trust the project's `.proofmark.toml`: it lists every command and approved setting with the file's hash, and records that hash only when you say yes. A file that changed while the dialog was open is shown again. A client that can't show the dialog gets the `trust_command` for your terminal, and nothing is recorded. |
 | `metrics_escaped` | Logs a bug that got past review. |
 | `metrics_report` | Per agent and period, or `by="change"` for what each branch or pull request cost, with a weighted cost column. |
 | `delegate_start`, `delegate_status`, `delegate_cancel` | Hand a review (a second opinion) or a self-contained change to the Antigravity CLI (`agy`), check on it, stop it. Off unless the project sets `delegate.enabled` and the file is trusted. See [Delegation to Antigravity](#delegation-to-antigravity). |
-| `models` | The model and effort for each role, and the `agent_options` to pass into the agent call. `size`, `risk` and `escalate` shift the pick for the job at hand. When delegation is on, it also checks which Antigravity models are available and their quota. |
+| `models` | The model and effort for each role, and the `agent_options` to pass into the agent call. `size`, `risk` and `escalate` shift the pick for the job at hand. When delegation is on, it also checks which Antigravity models are available and their quota, skipping a usage group under 20% left; agy is asked at most every ten minutes (`refresh` asks now) and never while a delegated job runs. |
 | `ci_status` | Each scheduled workflow's last finished run on the default branch, and which failed, with the `gh` command that prints a failed run's log. For the start of a session; a project with no GitHub remote gets a line saying so. It reads GitHub through `gh` and changes nothing. |
 | `github_issues` | For a pull request or branch: which issues it will close, and with `github.milestones` what is left on its milestone. After the merge, the `gh` commands that close the rest. Without a GitHub remote (or `project.github_repo`) it says so. It reads GitHub through `gh` and changes nothing. |
 
@@ -306,6 +306,7 @@ configuration it sees). These are for working on proofmark; see [CONTRIBUTING.md
   still runs.
 - A wrong input comes back as a tool error with the reason, never a traceback. A git ref starting with `-` is refused
   before git sees it, since git would read it as an option.
+- Each tool's description says what it does, when to use it, and what it refuses or writes; each parameter's meaning is in the tool's input schema. A test holds the listing and the server's instructions under a size budget (`LISTING_BUDGET` in tests/test_mcp_server.py), since every session that loads the server pays for them.
 - `GET /health` answers when the HTTP server is up.
 
 ### Delegation to Antigravity

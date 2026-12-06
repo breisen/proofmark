@@ -21,6 +21,11 @@ From the Sanguity batch 2 session's report (suggestion box #16, #34, #35, #36, #
 - **The gates skill** says to plan a pull request per task when tasks are independent.
 - **`sp-implementer`** stays on its branch (no `git checkout`/`switch`/`worktree`, the branch checked before each
   commit) and checks its change against the project's `review.actors` before reporting.
+- **A leaner tool listing.** Each tool's description says what it does, when to use it, and what it refuses or
+  writes, on one line. Its parameters carry their own descriptions in the schema, and the server's instructions only
+  say when to call which tool. Mechanics an agent rarely needs moved to code comments and the README. /mcp's
+  listing plus instructions went from 32,898 characters (about 8,200 tokens) to 27,876 (about 7,000), and /mcp/dev's
+  from 38,108 to 32,254. A test holds each under a budget.
 
 ### Added
 

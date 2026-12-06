@@ -28,7 +28,7 @@ import ipaddress
 import os
 import sys
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Any
+from typing import Any, Callable
 
 from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
@@ -67,36 +67,19 @@ KILLS_JOB = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotent
 # Records a .proofmark.toml in the trust store, only when the person says yes in the client's dialog.
 ASKS_USER = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
-MAIN_INSTRUCTIONS = """proofmark's gates, beside Superpowers' process (the proofmark:gates skill says when to call
-each). project_config first: the project's .proofmark.toml as the tools read it (its firm rules, test commands,
-optional features, trust, and any problems in the file). At verification before completion, verify runs the gates
-in one call (select_tests and its tests, revert_proof or test_first, check_weakened) with a one-line verdict; each
-is also a tool of its own: select_tests (which test
-files a diff touches, and the command to run them), revert_proof (a fix's test fails with the fix reverted, in a
-temporary worktree; fix_commits picks one fix among interleaved commits), revert_proofs (several at once, in parallel), test_first (a feature's test was committed alone first and fails there, passes at head),
-check_weakened (nothing quietly weakened), check_coverage (the coverage ratchet, when the project sets
-coverage.command), self_check (a line per self-check class the project enables). For a second opinion from another
-model family: models (which model takes which job, from models.json's roles), review_package (the review file for a
-range), and, when the project sets delegate.enabled, delegate_start with kind "review" on Antigravity's agy; read
-delegate_status when its result is needed (never poll it in a loop); delegate_cancel stops it. trust_project asks
-the user, in the client's own dialog, to trust the project's .proofmark.toml (only they can answer); use it only when
-they ask for the file to be trusted. metrics_report (cost
-and quality per agent, period or change) and metrics_escaped (log a bug that got past review). ci_status, at a session's start, names
-failed scheduled CI runs on the default branch. github_issues lists
-the issues a branch or pull request will close, and after the merge the commands that close the rest (it reads GitHub
-and changes nothing).
-Every repository tool takes `repo`, the checkout or worktree to work in; without it $PROOFMARK_REPO is used. Each call
-reads that repository's .proofmark.toml; without one the defaults apply and the result says so under "config". Only
-delegate_start changes the repository (a new branch and worktree), and check_coverage with update=True raises the
-committed coverage baseline; otherwise only the metrics log, the models cache, review_package's file in the system
-temp folder, and the trust store when the user says yes to trust_project are written."""
+MAIN_INSTRUCTIONS = """proofmark's gates beside Superpowers' process; the proofmark:gates skill says when. At a
+session's start: ci_status, then project_config. At verification before completion: verify, one call for
+select_tests, revert_proof or test_first, and check_weakened (call those alone to look closer; revert_proofs proves a
+batch's fixes at once), then check_coverage and self_check. For a second opinion: models, review_package, then
+delegate_start with kind "review"; read delegate_status once you need the result; delegate_cancel stops it.
+trust_project only when the user asks for the file to be trusted. metrics_escaped logs a bug that got past review;
+github_issues at finishing a branch; metrics_report when the owner asks. Pass `repo` to every repository tool. Only
+delegate_start and check_coverage with update=True change the repository."""
 
 DEV_INSTRUCTIONS = MAIN_INSTRUCTIONS + """
 
-This is the development endpoint. It adds: fixture_repo (a throwaway repository with a base and head commit to run the
-other tools against), run_script (the plugin's scripts raw), plugin_check (the plugin's own checks before a commit),
-metrics_log (the raw log) and server_info (this server and the configuration it sees). Agents doing project work
-connect to /mcp, not here."""
+The development endpoint, for working on proofmark itself: it adds fixture_repo, run_script, plugin_check,
+metrics_log and server_info. Project work connects to /mcp."""
 
 
 def homepage() -> str:
@@ -125,27 +108,37 @@ def version() -> str:
         return ""
 
 
+def described(fn: Callable[..., Any]) -> str:
+    """A tool's description: its docstring on one line. The SDK would send the docstring's indentation and line breaks
+    as they are."""
+    return " ".join((fn.__doc__ or "").split())
+
+
+def add(server: MCPServer, fn: Callable[..., Any], annotations: ToolAnnotations) -> None:
+    server.add_tool(fn, description=described(fn), annotations=annotations)
+
+
 def _register_workflow_tools(server: MCPServer) -> None:
-    server.tool(annotations=READ)(t.project_config)
-    server.tool(annotations=WRITES_TMP)(t.review_package)  # it writes its review file in the temp folder
-    server.tool(annotations=READ)(t.check_weakened)
-    server.tool(annotations=READ)(t.select_tests)
-    server.tool(annotations=WRITES_TMP)(t.revert_proof)
-    server.tool(annotations=WRITES_TMP)(t.revert_proofs)
-    server.tool(annotations=WRITES_TMP)(t.test_first)
-    server.tool(annotations=RUNS_PROJECT)(t.verify)
-    server.tool(annotations=RUNS_PROJECT)(t.check_coverage)
-    server.tool(annotations=READ)(t.self_check)
-    server.tool(annotations=WRITES_LOG)(t.metrics_escaped)
-    server.tool(annotations=NETWORK)(t.metrics_report)
-    server.tool(annotations=STARTS_AGENT)(d.delegate_start)
-    server.tool(annotations=READS_JOB)(d.delegate_status)
-    server.tool(annotations=KILLS_JOB)(d.delegate_cancel)
-    server.tool(annotations=NETWORK)(m.models)
-    server.tool(annotations=NETWORK)(gh.github_issues)
-    server.tool(annotations=NETWORK)(gh.ci_status)
+    add(server, t.project_config, READ)
+    add(server, t.review_package, WRITES_TMP)  # it writes its review file in the temp folder
+    add(server, t.check_weakened, READ)
+    add(server, t.select_tests, READ)
+    add(server, t.revert_proof, WRITES_TMP)
+    add(server, t.revert_proofs, WRITES_TMP)
+    add(server, t.test_first, WRITES_TMP)
+    add(server, t.verify, RUNS_PROJECT)
+    add(server, t.check_coverage, RUNS_PROJECT)
+    add(server, t.self_check, READ)
+    add(server, t.metrics_escaped, WRITES_LOG)
+    add(server, t.metrics_report, NETWORK)
+    add(server, d.delegate_start, STARTS_AGENT)
+    add(server, d.delegate_status, READS_JOB)
+    add(server, d.delegate_cancel, KILLS_JOB)
+    add(server, m.models, NETWORK)
+    add(server, gh.github_issues, NETWORK)
+    add(server, gh.ci_status, NETWORK)
     from . import trust as tr  # the person trusts a project's file in the client's dialog
-    server.tool(annotations=ASKS_USER)(tr.trust_project)
+    add(server, tr.trust_project, ASKS_USER)
 
 
 def build_main_server() -> MCPServer:
@@ -159,12 +152,11 @@ def build_dev_server() -> MCPServer:
     server = MCPServer(name="proofmark-dev", title="proofmark workflow (development)", version=version(),
                        instructions=DEV_INSTRUCTIONS, website_url=homepage())
     _register_workflow_tools(server)
-    server.tool(annotations=WRITES_TMP)(t.fixture_repo)
-    server.tool(annotations=WRITES_LOG)(t.run_script)
-    server.tool(annotations=READ)(t.plugin_check)
-    server.tool(annotations=READ)(t.metrics_log)
+    add(server, t.fixture_repo, WRITES_TMP)
+    add(server, t.run_script, WRITES_LOG)
+    add(server, t.plugin_check, READ)
+    add(server, t.metrics_log, READ)
 
-    @server.tool(annotations=READ)
     async def server_info() -> dict[str, Any]:
         """This server: version, endpoints, the tools on each, and the configuration it sees: the default repository
         ($PROOFMARK_REPO) and its .proofmark.toml (source, notes, problems), the metrics log, the transcripts glob and how
@@ -204,6 +196,7 @@ def build_dev_server() -> MCPServer:
             },
         }
 
+    add(server, server_info, READ)
     return server
 
 

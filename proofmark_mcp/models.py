@@ -27,11 +27,13 @@ import re
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
 
 from . import config as rc
+from .params import Repo
 from . import delegate as d
 from .tools import PLUGIN_ROOT, resolve_repo
 
@@ -337,25 +339,28 @@ def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, esca
     return res
 
 
-def models(role: str | None = None, refresh: bool = False, size: str | None = None, risk: bool = False,
-           escalate: int = 0, repo: str | None = None) -> dict[str, Any]:
-    """Which model to use for a job in the workflow. For each role in the table (models.json, or the project's
-    `models.file`), or only `role`: the Claude Code model and effort to give an agent or workflow stage, and, when the
-    project sets delegate.enabled and its .proofmark.toml is trusted, the Antigravity model to pass to delegate_start
-    when the role's antigravity_when says
-    to use it, chosen from what `agy models` lists now and skipping any usage group under 20% left. Antigravity is
-    checked at most every ten minutes unless refresh is true, and not while a delegated job runs.
-    size: "small" (a Small task in §1's table, with no risk line) or "normal". risk: true when review_package lists a
-    risk (the project's review.risks), or the change touches a class in review.risk_classes; a review role then takes
-    the security-review model. escalate: 1, 2, … for each time the same class has failed two rounds in a row; it climbs
-    the role's ladder. A model in the project's models.ask_first is offered, never picked: ask the owner before using
-    it. repo: the project whose .proofmark.toml applies (default $PROOFMARK_REPO; defaults without either).
-    Each role has `model` and `effort` (the Claude pick) and `agent_options` ({"model", "effort"}): pass those into the
-    agent or workflow stage's options, never letting an agent inherit the session's model. They are null for a role
-    with no Claude pick (second-opinion is another family's); when its Antigravity pick is null too, a note says what
-    to do (for second-opinion: skip it and say so in the report).
-    A `role` the project's own table lacks but the bundled table has (pr-verifier, for a table from before 0.4.0)
-    comes from the bundled table, with a note saying so."""
+def models(role: Annotated[str | None, Field(description="one role of the table; default every role")] = None,
+           refresh: Annotated[bool, Field(description="ask agy again now rather than use its last answer")] = False,
+           size: Annotated[str | None, Field(
+               description="small (a small change with no risk line: the role's `small` list) or normal")] = None,
+           risk: Annotated[bool, Field(
+               description="the change touches a review.risks path or a review.risk_classes class: a review role "
+                           "takes the security-review model")] = False,
+           escalate: Annotated[int, Field(
+               description="how many times the same class has failed two rounds in a row; climbs the role's "
+                           "ladder")] = 0,
+           repo: Repo = None) -> dict[str, Any]:
+    """Which model and effort to give each workflow role (or only `role`), from the role table (models.json, or the
+    project's models.file). Pass a role's `agent_options` ({"model", "effort"}) into the agent or stage's options;
+    never let an agent inherit the session's model. When the project sets delegate.enabled and its file is trusted,
+    also the Antigravity model to pass to delegate_start, from what agy offers now with quota left. A model in
+    models.ask_first is offered, never picked: ask the owner first. A role with no pick carries a note saying what to
+    do (second-opinion: skip it and say so in the report)."""
+    # Antigravity's pick follows the role's antigravity_when and skips any usage group under 20% left. agy is asked at
+    # most every ten minutes unless refresh is true, and not while a delegated job runs. A `role` the project's own
+    # table lacks but the bundled table has (pr-verifier, for a table from before 0.4.0) comes from the bundled table,
+    # with a note saying so. `model` and `effort` are null for a role with no Claude pick (second-opinion is another
+    # family's).
     cfg = project_config(repo)
     path = roles_file(cfg)
     table = load_roles(path)

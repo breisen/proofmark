@@ -246,7 +246,11 @@ class ToolTests(Fixtures):
         for name in WORKFLOW:
             self.assertRegex(MAIN_INSTRUCTIONS, rf"\b{name}\b")
         self.assertIn("proofmark:gates", MAIN_INSTRUCTIONS)
-        self.assertIn("review_package's file in the system temp folder", " ".join(MAIN_INSTRUCTIONS.split()))
+        # MCP test round u9: the instructions are the routing; what each tool writes is in its own description (b10).
+        self.assertIn("Only delegate_start and check_coverage with update=True change the repository",
+                      " ".join(MAIN_INSTRUCTIONS.split()))
+        self.assertIn("in the system temp folder", " ".join(t.review_package.__doc__.split()))
+        self.assertLessEqual(len(MAIN_INSTRUCTIONS), 900)
         # MCP test round u8: delegate_start's description said "poll"; the instructions and the skill say never poll.
         self.assertNotIn("poll", d.delegate_start.__doc__)
         self.assertIn("read delegate_status once you need the result", " ".join(d.delegate_start.__doc__.split()))

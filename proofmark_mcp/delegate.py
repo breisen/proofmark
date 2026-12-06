@@ -42,11 +42,13 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Annotated, Any, Iterator
 
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
 
 from . import config as rc
+from .params import Repo
 from .tools import PLUGIN_ROOT, _commit, git, resolve_repo, verify_report
 
 WINDOWS = os.name == "nt"
@@ -539,22 +541,29 @@ def _launch_runner(d: Path) -> dict:
     return runner
 
 
-def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, model: str | None = None,
-                   effort: str | None = None, timeout_minutes: float | None = None, kind: str = "change",
-                   read_paths: list[str] | None = None) -> dict[str, Any]:
+def delegate_start(brief: Annotated[str, Field(description="the task, or for kind review the review request")],
+                   base: Annotated[str, Field(
+                       description="the commit the new branch starts from; for a review, the commit under review")],
+                   branch: Annotated[str, Field(description="a new short branch name no tag or other ref uses")],
+                   repo: Repo = None,
+                   model: Annotated[str | None, Field(description="an agy model id; models picks one for a role")] = None,
+                   effort: Annotated[str | None, Field(description="low, medium, high, xhigh or max")] = None,
+                   timeout_minutes: Annotated[float | None, Field(
+                       description="kill the job after this; default the project's delegate.timeout_minutes")] = None,
+                   kind: Annotated[str, Field(
+                       description='"change" (agy commits its work and ends with a REPORT) or "review" (agy changes '
+                                   "nothing and ends with its findings)")] = "change",
+                   read_paths: Annotated[list[str] | None, Field(
+                       description="files or folders outside the worktree agy may read, such as a review package: in "
+                                   "the repository, its worktrees, the jobs folder or the system temp folder")] = None
+                   ) -> dict[str, Any]:
     """Start agy (Antigravity CLI) on a brief in a new git worktree on a new branch from base, and return at once;
-    read delegate_status once you need the result. kind "change" (a lean brief: agy commits its work and ends with a REPORT) or
-    "review" (a review-round prompt: base is the commit under review, agy changes nothing and ends with its findings;
-    use it for the second-opinion role; a review brief without a TASK or OUTPUT line gets the standard ones). The worktree gets the proofmark skills and MCP tools. agy runs headless;
-    it gets --dangerously-skip-permissions (acts without asking) only when the user has set
-    PROOFMARK_AGY_SKIP_PERMISSIONS=1, otherwise it keeps its prompts and may stall on one (the result's `permissions`
-    says which). One job at a time per machine: refuses
-    while another runs. branch must be a new short branch name that no tag or other ref uses. model is an agy model
-    id (the models tool picks one for a role); effort is low, medium, high, xhigh or max. read_paths are files or
-    folders outside the worktree agy may read, such as a review package (their folders are added to its workspace);
-    each must be inside the repository, one of its worktrees, the jobs folder or the system temp folder.
-    The job is killed after timeout_minutes (default: the project's delegate.timeout_minutes). Refuses unless the
-    project's .proofmark.toml sets delegate.enabled and the user has trusted that file."""
+    read delegate_status once you need the result. kind "review" is the second-opinion role. One job at a time per
+    machine. Refuses unless the project's .proofmark.toml sets delegate.enabled and the user has trusted that file.
+    agy gets --dangerously-skip-permissions only when the user set PROOFMARK_AGY_SKIP_PERMISSIONS=1; otherwise it may
+    stall on a prompt (the result's `permissions` says which)."""
+    # The worktree gets the proofmark skills and MCP tools; read_paths' folders are added to agy's workspace. A review
+    # brief without a TASK or OUTPUT line gets the standard ones. agy runs headless.
     if not brief.strip():
         raise ToolError("brief is empty")
     if kind not in KINDS:
@@ -775,15 +784,15 @@ def _verify(meta: dict, response: str, wt: Path, uncommitted: list[str] | None) 
     return v
 
 
-def delegate_status(job: str | None = None) -> dict[str, Any]:
-    """With no job: the 10 most recent delegated jobs, newest first. With a job: its state (running, done, failed,
-    timed_out, cancelled) and elapsed time; once it ends, agy's status, duration and usage, its final reply (the
-    report), the branch's commits and diff stat, files left uncommitted in the worktree, and `verification`:
-    verify_report on the reply's REPORT block, plus whether the reported HEAD is the branch tip and the worktree is
-    clean. Then review the diff, and merge the branch or remove it; `remove` is the command that drops it. For a
-    review job (kind "review"), verification instead checks that it changed nothing: the branch is still at base, the
-    worktree on that branch and clean, the reply not empty. Sort its findings with the round's, then remove it;
-    never merge it."""
+def delegate_status(job: Annotated[str | None, Field(
+        description="the id delegate_start returned; leave it out for the recent jobs")] = None) -> dict[str, Any]:
+    """With no job: the 10 most recent delegated jobs. With a job: its state (running, done, failed, timed_out,
+    cancelled); once it ends, agy's reply, the branch's commits and diff stat, and `verification` of the reply against
+    git. A change: review the diff, then merge the branch or drop it with `remove`. A review: verification checks it
+    changed nothing; sort its findings with the round's, then remove it, never merge it."""
+    # Also: elapsed time, agy's status, duration and usage, files left uncommitted. For a change, verification is
+    # verify_report on the reply's REPORT block, plus whether the reported HEAD is the branch tip and the worktree is
+    # clean. For a review: the branch is still at base, the worktree on that branch and clean, the reply not empty.
     if job is None:
         root = jobs_dir()
         dirs = sorted((p for p in root.iterdir() if JOB_ID.fullmatch(p.name) and (p / "job.json").is_file()),
@@ -862,7 +871,7 @@ def delegate_status(job: str | None = None) -> dict[str, Any]:
 
 # ----------------------------------------------------------------------------------------------------- cancel
 
-def delegate_cancel(job: str) -> dict[str, Any]:
+def delegate_cancel(job: Annotated[str, Field(description="the id delegate_start returned")]) -> dict[str, Any]:
     """Stop a running delegated job: kill agy and its runner, mark the job cancelled, free the lock. The worktree and
     branch stay, with any commits; `remove` is the command that drops them."""
     d = _job_dir(job)

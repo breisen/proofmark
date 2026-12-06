@@ -13,11 +13,13 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
 
 from . import config as rc
+from .params import Repo
 from .tools import _cfg, _commit, _noted, git, resolve_repo
 
 # An issue reference: a full issue URL, owner/name#N, or #N; not part of a word, an HTML entity (&#7;) or a path.
@@ -114,12 +116,12 @@ FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
 RUN_LIMIT = 100
 
 
-def ci_status(repo: str | None = None) -> dict[str, Any]:
-    """Scheduled CI on the default branch (project.default_branch), for the start of a session: each workflow's latest
-    finished scheduled run, and in `failing` the ones that failed (failure, timed out, startup failure, action
-    required), with the run, its commit, its URL and the `gh` command that prints the failed steps' log. A run still
-    going is left out until it finishes. A project with no GitHub remote (and no project.github_repo) gets a normal
-    result whose line says so. It reads GitHub through `gh` and changes nothing."""
+def ci_status(repo: Repo = None) -> dict[str, Any]:
+    """Scheduled CI on the default branch, for the start of a session: each workflow's latest finished scheduled run,
+    and in `failing` the ones that failed, each with its URL and the `gh` command that prints the failed steps' log. A
+    project with no GitHub remote gets a normal result saying so. It reads GitHub through `gh` and changes nothing."""
+    # The default branch is project.default_branch. Failed means failure, timed out, startup failure or action
+    # required; a run still going is left out until it finishes.
     r = resolve_repo(repo)
     cfg = _cfg(r)
     branch = cfg.get("project.default_branch")
@@ -159,20 +161,21 @@ def ci_status(repo: str | None = None) -> dict[str, Any]:
                    "shell": SHELL_NOTE}, cfg)
 
 
-def github_issues(pr: int | None = None, branch: str | None = None, base: str | None = None,
-                  milestone: str | None = None, repo: str | None = None) -> dict[str, Any]:
-    """Which issues a pull request (or, before there is one, a branch's commits) will close, for the workflow's
-    "Issues and milestones". Give pr, or branch (commits base..branch are read for Closes/Fixes #N; base defaults to
-    origin/<project.default_branch>, or that branch when there is no origin copy). The repository is
-    project.github_repo (by default read from the origin remote), else what `gh repo view` says. Returns will_close
-    (for a pull request GitHub's own list, plus issues its commits close), mentioned_only (named without a closing
-    keyword), and once the pull request is merged, still_open (issues it named that are still open) with the `gh`
-    commands that close them. When the project sets github.milestones, or a milestone title is given, the issues are
-    also set against that milestone (by default the pull request's): will_not_close (open issues on the milestone that
-    nothing closes), not_on_milestone (issues it closes that sit on another milestone or none) and, once nothing else
-    on it is open, the command that closes the milestone. It reads GitHub and changes nothing; run the commands only
-    once the owner agrees. Without a GitHub remote (and no project.github_repo) there is nothing to read, and it says
-    so."""
+def github_issues(pr: Annotated[int | None, Field(description="the pull request number; or give branch")] = None,
+                  branch: Annotated[str | None, Field(
+                      description="a branch whose commits base..branch are read for Closes/Fixes #N")] = None,
+                  base: Annotated[str | None, Field(description="default origin/<project.default_branch>")] = None,
+                  milestone: Annotated[str | None, Field(
+                      description="a milestone title; default the pull request's when github.milestones is set")] = None,
+                  repo: Repo = None) -> dict[str, Any]:
+    """Which issues a pull request (or, before there is one, a branch's commits) will close: `will_close` and
+    `mentioned_only`; once it is merged, `still_open` with the `gh` commands that close them. With github.milestones
+    or a milestone, also `will_not_close` (open issues on the milestone nothing closes), `not_on_milestone`, and the
+    command that closes the milestone once nothing on it is open. It reads GitHub and changes nothing; run the commands
+    only once the owner agrees. Without a GitHub remote (or project.github_repo) it says so."""
+    # base falls back to the default branch itself when there is no origin copy. The repository is project.github_repo
+    # (by default read from the origin remote), else what `gh repo view` says. For a pull request, will_close is
+    # GitHub's own list plus the issues its commits close; mentioned_only are named without a closing keyword.
     r = resolve_repo(repo)
     if pr is None and branch is None:
         raise ToolError("give pr or branch")

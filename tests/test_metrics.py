@@ -590,6 +590,42 @@ command_pattern = '(script:|npm )'
         self.assertNotIn("Broad excepts", p.stdout)
 
     @unittest.skipUnless(shutil.which("sh"), "check-weakened is a POSIX shell script")
+    def test_a_handler_that_swallows_before_its_raise_is_still_flagged(self):
+        # Review: a `continue`, `return`, `break`, `pass` or `yield` anywhere in the body can swallow the error.
+        repo = git_repo(self.tmp() / "py", None, {"src/a.py": "x = 1\n"})
+        base = git(repo, "rev-parse", "HEAD")
+        self.commit(repo, {"src/a.py": (
+            "for x in items:\n"
+            "    try:\n"
+            "        go(x)\n"
+            "    except Exception:\n"
+            "        if x:\n"
+            "            continue\n"
+            "        raise\n"
+            "def g():\n"
+            "    try: go()\n"
+            "    except BaseException: return None; raise\n")})
+        out = self.run_check(repo, base).stdout
+        self.assertIn("src/a.py:     except Exception:", out)
+        self.assertIn("src/a.py:     except BaseException: return None; raise", out)
+
+    @unittest.skipUnless(shutil.which("sh"), "check-weakened is a POSIX shell script")
+    def test_a_form_feed_doesnt_shift_the_handler_judged(self):
+        # Review: str.splitlines() splits on \x0c and others, git only on \n, so the wrong line was judged.
+        repo = git_repo(self.tmp() / "py", None, {"src/a.py": "x = 1\n"})
+        base = git(repo, "rev-parse", "HEAD")
+        self.commit(repo, {"src/a.py": (
+            "# page\x0cbreak\n"
+            "def g():\n"
+            "    try:\n"
+            "        go()\n"
+            "    except ValueError: raise\n"
+            "    except Exception:\n"
+            "        return None\n")})
+        out = self.run_check(repo, base).stdout
+        self.assertIn("src/a.py:     except Exception:", out)
+
+    @unittest.skipUnless(shutil.which("sh"), "check-weakened is a POSIX shell script")
     def test_a_broad_handler_that_carries_on_is_still_flagged(self):
         repo = git_repo(self.tmp() / "py", None, {"src/a.py": "x = 1\n"})
         base = git(repo, "rev-parse", "HEAD")

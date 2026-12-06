@@ -68,12 +68,18 @@ class RouteAgent(unittest.TestCase):
         self.assertEqual(self.logged()[-1]["action"], "kept")
         self.assertEqual(self.logged()[-1]["stage"], "sp-implement")
 
+    def test_a_lean_agent_without_a_model_runs_on_its_own(self):
+        # Review: the skill says to pass the lean type; its frontmatter model already meets the stage, so no refusal.
+        self.assertIsNone(self.run_hook(dict(SP_IMPLEMENT, subagent_type="proofmark:sp-implementer")))
+        for call in (SP_REVIEW, SP_RE_REVIEW, SP_CODE_REVIEW):
+            self.assertIsNone(self.run_hook(dict(call, subagent_type="proofmark:sp-reviewer")), call["description"])
+            self.assertIsNone(self.run_hook(dict(call, subagent_type="proofmark:sp-reviewer", model="")))
+
     def test_a_lean_agent_call_is_still_routed(self):
         # The lead passes the lean agent from the start; its model still meets the stage's floor.
         typed = dict(SP_REVIEW, subagent_type="proofmark:sp-reviewer", model="sonnet")
         self.assertEqual(self.run_hook(typed)["model"], "opus")
         self.assertIsNone(self.run_hook(dict(typed, model="opus")))
-        self.assertEqual(self.run_hook(dict(SP_IMPLEMENT, subagent_type="proofmark:sp-implementer"))["model"], "sonnet")
         # A lean agent's type on a call that is no stage of its own is left alone.
         self.assertIsNone(self.run_hook({"subagent_type": "proofmark:sp-reviewer", "description": "Look", "prompt": "?"}))
 

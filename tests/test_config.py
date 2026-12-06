@@ -193,7 +193,7 @@ class FullFile(Base):
             self.assertEqual(cfg.get("long_check.parallel"), 7)
             self.assertEqual(cfg.get("long_check")["parallel"], 7)
             self.assertEqual(cfg.overridden, {"long_check.parallel": "PROOFMARK_LONG_CHECK_PARALLEL"})
-        for bad in ("0", "many", "-2"):
+        for bad in ("0", "many", "-2", "\u00b2", "\u0663"):
             with mock.patch.dict(os.environ, {"PROOFMARK_LONG_CHECK_PARALLEL": bad}):
                 self.assertEqual(cfg.get("long_check.parallel"), 4, bad)  # ignored, not an error
                 self.assertEqual(cfg.overridden, {}, bad)

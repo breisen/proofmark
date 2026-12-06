@@ -398,7 +398,7 @@ class Delegate(unittest.TestCase):
 
     def test_a_review_brief_without_its_lines_and_a_bad_kind(self):
         os.environ["FAKE_AGY_MODE"] = "review"
-        r = self.start("review/bare", brief="look at it", kind="review")
+        r = self.start("review/bare", brief="look at it; OUTPUT_DIR and TASK: are words here", kind="review")
         # A review's TASK and OUTPUT are the same every time, so the tool adds the missing lines itself.
         self.assertEqual(r["warnings"], [])
         self.wait(r["job"])
@@ -407,6 +407,7 @@ class Delegate(unittest.TestCase):
         self.assertTrue(prompt.startswith("TASK: "), prompt[:80])
         self.assertIn("\nOUTPUT: ", prompt)
         self.assertIn("look at it", prompt)
+        self.assertIn("\nOUTPUT: one line per finding", prompt)  # OUTPUT_DIR isn't an OUTPUT line
         with self.assertRaises(t.ToolError):
             self.start("review/bad", kind="audit")
 

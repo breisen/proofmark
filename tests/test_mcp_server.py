@@ -696,6 +696,19 @@ parallel = 2
         self.assertIn("## Risks\n\nnone", head)
         self.assertIn("## Deleted guards\n\nnone", head)
 
+    def test_review_package_keeps_a_diff_that_isnt_utf8(self):
+        toml = "[review]\nrisks = [{name = \"core\", paths = '^src/'}]\n"
+        f = configured(self, "fix", toml)
+        repo = Path(f["path"])
+        (repo / "src" / "latin.txt").write_bytes(b"caf\xe9\n")
+        t.git(repo, "add", "-A")
+        t.git(repo, "commit", "-q", "-m", "Latin-1 file")
+        r = t.review_package(f["base"], "HEAD", repo=f["path"])
+        self.addCleanup(lambda: os.path.exists(r["path"]) and os.remove(r["path"]))
+        raw = Path(r["path"]).read_bytes()
+        self.assertIn(b"+caf\xe9", raw)  # the diff's bytes are kept as they are
+        self.assertLess(raw.index(b"## Risks"), raw.index(b"## Diff"))
+
     @unittest.skipUnless(os.name == "posix", "the test interpreter is a shell shim")
     def test_the_machines_test_python_runs_every_command(self):
         # A machine whose test interpreter isn't the python3 on the server's PATH (Playwright only in /opt/venv).
@@ -716,9 +729,31 @@ parallel = 2
             self.assertEqual(t.with_test_python("cd x && python -m pytest; python3 y.py"),
                              f"cd x && {shim} -m pytest; {shim} y.py")
             self.assertEqual(t.with_test_python("pythonista run"), "pythonista run")
+            for cmd, want in (("PYTHONPATH=src python -m pytest a.py", f"PYTHONPATH=src {shim} -m pytest a.py"),
+                              ("timeout 60 python t.py", f"timeout 60 {shim} t.py"),
+                              ("xvfb-run -a python3 -m pytest", f"xvfb-run -a {shim} -m pytest"),
+                              ("(python t.py)", f"({shim} t.py)"),
+                              ("a\npython3 t.py", f"a\n{shim} t.py"),
+                              ("pip install python-dateutil python.txt ./python /x/python", None)):
+                self.assertEqual(t.with_test_python(cmd), want or cmd, cmd)
         with mock.patch.dict(os.environ, {"PROOFMARK_TEST_PYTHON": str(shim_dir / "missing")}):
             with self.assertRaises(t.ToolError):
                 t.revert_proof(f["base"], f["head"], "python3 tests/test_app.py", repo=f["path"])
+        # A relative path is made absolute (the commands run in a temporary worktree), never through a symlink: a
+        # venv's python is a link to the system one, and resolving it would lose the venv.
+        link = shim_dir / "venvpy"
+        link.symlink_to(shim)
+        cwd = os.getcwd()
+        os.chdir(shim_dir)
+        self.addCleanup(os.chdir, cwd)
+        with mock.patch.dict(os.environ, {"PROOFMARK_TEST_PYTHON": "venvpy"}):
+            self.assertEqual(t.test_python(), os.path.join(os.getcwd(), "venvpy"))
+        # A path the shell would have to quote is refused rather than half-quoted inside a quoted command.
+        spaced = shim_dir / "my py"
+        spaced.symlink_to(shim)
+        with mock.patch.dict(os.environ, {"PROOFMARK_TEST_PYTHON": str(spaced)}):
+            with self.assertRaises(t.ToolError):
+                t.test_python()
         self.assertEqual(t.with_test_python("python3 y.py"), "python3 y.py")  # unset: unchanged
 
     def test_long_check_parallel_follows_the_machine(self):

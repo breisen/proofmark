@@ -1,8 +1,9 @@
 # proofmark
 
-Gates and measurement for coding agents, beside [Superpowers](https://github.com/obra/superpowers): every change
-proves its tests bite, nothing is quietly weakened, each subagent runs on a chosen model, and what changes cost is
-measured.
+Know when your coding agent's "done" is really done. proofmark sits beside
+[Superpowers](https://github.com/obra/superpowers) and checks each change against git: the fix's test fails without
+the fix, nothing was quietly weakened on the way, each subagent ran on the model its job needs, and you can see what
+the change cost.
 
 ## Why
 
@@ -14,15 +15,25 @@ Superpowers gives an agent a good process: a plan, test first, a fresh subagent 
 verification before completion. It enforces that process with instructions. proofmark adds what instructions can't
 enforce: checks against git and the project's own settings, run as tools, and the numbers to see whether it all pays.
 
-- **Tests that bite.** A fix's test must fail with the fix reverted and pass with it (revert proof). For a feature,
-  the failing test is committed first, then the code (test-first).
-- **Nothing gets weaker.** Deleted tests, removed assertions, new skips, dropped CI steps, falling coverage and edits
-  to the project's own settings file are caught.
-- **The project's tests, not all of them.** Test selection from the project's map, rules, and tests that name a
-  changed file; slow suites in parts.
-- **Models chosen per subagent.** A hook fills in and floors each subagent's model, so nothing silently runs on the
-  session's most expensive one.
-- **Measured.** Weighted cost per change and escaped bugs, read from your local transcripts.
+What you get:
+
+- **A "done" you can trust.** "Tests pass" means little if the new test would pass without the fix. proofmark takes
+  the fix back out in a scratch worktree and runs the test: it has to fail there and pass with the fix, or the fix
+  isn't proved. A feature's test has to have been committed, and failed, before the code. One `verify` call gives a
+  one-line verdict, and your working tree is never touched.
+- **No quiet shortcuts.** A skipped test, a deleted assertion, `|| true` in CI, a lowered coverage baseline or an
+  edit to proofmark's own settings is flagged, and blocks until the agent says why it's safe.
+- **Fast checks, even on big branches.** Only the tests a change touches run. A slow suite (a browser suite, say) runs
+  in parts, and a batch's fix proofs run side by side.
+- **Lower cost, same quality.** A hook puts each subagent on the model its job needs and keeps reviews on the strong
+  one, so nothing quietly inherits your most expensive model. Superpowers' implementers and reviewers run as lean
+  agents: in one A/B, the lean implementer started with 5k tokens of context instead of 17k and cost about half.
+- **A second pair of eyes from another model family.** The final review can go to Gemini through Antigravity. On
+  one security batch it found two real issues the Claude review had missed, with no overlap.
+- **Numbers, not impressions.** Cost per change, before and after adopting proofmark, and the bugs that got past
+  review, read from your own transcripts and logs and kept on your machine.
+- **Friction gets fixed, not repeated.** Agents note what got in their way in a local suggestion box. You review it
+  after a run of work and fix the causes.
 
 A project adopts it by committing one settings file, `.proofmark.toml`, at its repository root. proofmark is built
 for Claude Code with Superpowers; its tools also work over MCP from other agents.

@@ -47,6 +47,7 @@ NEEDS: nothing
 # Apart from the WORKFLOW literal, so another lane's edit to that literal merges without a conflict.
 WORKFLOW |= {"verify"}  # the gates in one call
 WORKFLOW |= {"trust_project"}  # the person trusts a project's file in the client's dialog
+WORKFLOW |= {"revert_proofs"}  # several revert proofs at once
 
 
 _TRUST_DIR = None
@@ -305,6 +306,17 @@ class ToolTests(Fixtures):
             found = t.broken_anchors(md, text)
         self.assertEqual(found, ["README.md links to a heading that isn't there: #gone",
                                  "README.md links to a heading that isn't there: other.md#missing"])
+
+    def test_a_version_to_bump_is_a_release_note_until_release(self):
+        # CONTRIBUTING: the version is bumped at release, so on a branch it is a note, not a problem.
+        note = "origin/main already has version 9.9.9 ..."
+        with mock.patch.object(t, "version_against_origin", return_value=note):
+            r = t.plugin_check(validate=False)
+            self.assertNotIn(note, r["problems"])
+            self.assertEqual(r["release"], note)
+            r = t.plugin_check(validate=False, release=True)
+            self.assertIn(note, r["problems"])
+            self.assertFalse(r["ok"])
 
     def test_plugin_check_passes_here(self):
         r = t.plugin_check()
@@ -816,6 +828,93 @@ def git_repo(tmp: Path) -> callable:
     run("init", "-q", "-b", "main")
     run("config", "core.autocrlf", "false")
     return run
+
+
+class InterleavedProofs(unittest.TestCase):
+    """revert_proof's fix_commits and revert_proofs: a task's test/fix pairs interleaved in one branch (Sanguity
+    batch 2: one proof reverted 19 files, another couldn't be made because its test was corrected after the fix)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="interleaved-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        run = self.run_git = git_repo(self.tmp)
+        py = Path(sys.executable).as_posix()
+        self.cmd = lambda name: f'"{py}" tests/test_{name}.py'
+
+        def write(rel, text):
+            p = self.tmp / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8", newline="\n")
+
+        def commit(msg, **files):
+            for rel, text in files.items():
+                write(rel.replace("__", "/").replace("_DOT_", "."), text)
+            run("add", "-A")
+            run("commit", "-q", "-m", msg)
+            return run("rev-parse", "HEAD")
+
+        test = ("import sys\nsys.path.insert(0, 'src')\nfrom {m} import f\nassert f() == {want}, f()\n")
+        self.base = commit("base", src__a_DOT_py="def f():\n    return 0\n", src__b_DOT_py="def f():\n    return 0\n",
+                           tests__keep_DOT_txt="")
+        self.test_a = commit("test a", tests__test_a_DOT_py=test.format(m="a", want=2))  # wrong at first: 2
+        self.fix_a = commit("fix a", src__a_DOT_py="def f():\n    return 1\n")
+        self.test_b = commit("test b", tests__test_b_DOT_py=test.format(m="b", want=1))
+        self.fix_b = commit("fix b", src__b_DOT_py="def f():\n    return 1\n")
+        self.head = commit("correct test a", tests__test_a_DOT_py=test.format(m="a", want=1))
+
+    def test_only_the_named_commits_are_reverted(self):
+        whole = t.revert_proof(self.base, self.head, self.cmd("a"), repo=str(self.tmp))
+        self.assertEqual(sorted(whole["reverted_files"]), ["src/a.py", "src/b.py"])
+        r = t.revert_proof(self.base, self.head, self.cmd("a"), repo=str(self.tmp), fix_commits=[self.fix_a[:9]])
+        self.assertTrue(r["proved"], r)
+        self.assertEqual(r["reverted_files"], ["src/a.py"])
+        self.assertEqual(r["fix_commits"], [self.fix_a])
+        self.assertIn("fix a", r["line"])
+        # Its test, as corrected after the fix, is the one run: head's tests stay in place.
+        self.assertEqual(self.run_git("status", "--porcelain"), "")
+        self.assertEqual(self.run_git("worktree", "list").count("\n"), 0)
+
+    def test_a_fix_commit_outside_the_range_or_that_later_commits_rewrote_is_refused(self):
+        with self.assertRaisesRegex(t.ToolError, "isn't in"):
+            t.revert_proof(self.fix_a, self.head, self.cmd("a"), repo=str(self.tmp), fix_commits=[self.fix_a])
+        with self.assertRaisesRegex(t.ToolError, "no non-test"):
+            t.revert_proof(self.base, self.head, self.cmd("a"), repo=str(self.tmp), fix_commits=[self.test_a])
+        later = self.run_git("rev-parse", "HEAD")
+        (self.tmp / "src" / "a.py").write_text("def f():\n    return 3 - 2\n", encoding="utf-8", newline="\n")
+        self.run_git("commit", "-qam", "rewrite a")
+        head = self.run_git("rev-parse", "HEAD")
+        self.assertNotEqual(later, head)
+        with self.assertRaisesRegex(t.ToolError, "later commit"):
+            t.revert_proof(self.base, head, self.cmd("a"), repo=str(self.tmp), fix_commits=[self.fix_a])
+        self.assertEqual(self.run_git("worktree", "list").count("\n"), 0)  # cleaned up after the refusal
+
+    def test_several_proofs_run_in_parallel(self):
+        proofs = [{"base": self.base, "head": self.head, "test_command": self.cmd("a"), "fix_commits": [self.fix_a]},
+                  {"base": self.base, "head": self.head, "test_command": self.cmd("b"), "fix_commits": [self.fix_b]},
+                  {"base": self.base, "head": self.head, "test_command": self.cmd("b"), "fix_commits": [self.fix_a]}]
+        r = t.revert_proofs(proofs, repo=str(self.tmp), parallel=3)
+        self.assertEqual([x["proved"] for x in r["results"]], [True, True, False])  # b's test doesn't need a's fix
+        self.assertFalse(r["proved_all"])
+        self.assertEqual(r["parallel"], 3)
+        self.assertEqual(len(r["lines"]), 3)
+        self.assertTrue(r["lines"][2].startswith("REVERT PROOF: not shown"))
+        self.assertEqual(self.run_git("worktree", "list").count("\n"), 0)
+        bad = t.revert_proofs([{"base": self.base, "head": self.head, "test_command": ""}] + proofs[:1],
+                              repo=str(self.tmp))
+        self.assertIn("test_command is empty", bad["results"][0]["error"])  # one bad proof doesn't stop the rest
+        self.assertTrue(bad["results"][1]["proved"])
+        for wrong in ([], [{"head": self.head}], [{"base": self.base, "head": self.head, "test_command": "x",
+                                                 "extra": 1}]):
+            with self.assertRaises(t.ToolError):
+                t.revert_proofs(wrong, repo=str(self.tmp))
+        with self.assertRaises(t.ToolError):
+            t.revert_proofs(proofs, repo=str(self.tmp), parallel=0)
+
+    def test_parallel_defaults_to_the_machines_long_check_setting(self):
+        with mock.patch.dict(os.environ, {"PROOFMARK_LONG_CHECK_PARALLEL": "2"}):
+            r = t.revert_proofs([{"base": self.base, "head": self.head, "test_command": self.cmd("a"),
+                                  "fix_commits": [self.fix_a]}], repo=str(self.tmp))
+        self.assertEqual(r["parallel"], 2)
 
 
 class Verify(unittest.TestCase):

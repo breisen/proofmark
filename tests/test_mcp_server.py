@@ -966,6 +966,90 @@ class InterleavedProofs(unittest.TestCase):
         one = t.verify(self.base, self.fix_a, kind="fix", test_command=self.cmd("a") + "; true", repo=str(self.tmp))
         self.assertNotEqual(one["steps"]["proof"]["status"], "incomplete", one)
 
+    def test_fix_commits_of_separate_fixes_are_refused(self):
+        # MCP test rerun n1: fix_commits naming two tasks' fixes reverted them together and called the joint proof
+        # proved, though only one of the tests bites.
+        with self.assertRaisesRegex(t.ToolError, "separate fixes") as e:
+            t.revert_proof(self.base, self.head, self.cmd("b"), repo=str(self.tmp),
+                           fix_commits=[self.fix_a, self.fix_b])
+        msg = str(e.exception)
+        self.assertIn(f"{self.test_b[:7]} test b", msg)  # the tests-only commit between them
+        self.assertIn("revert_proofs", msg)
+        self.assertEqual(self.run_git("worktree", "list").count("\n"), 0)
+        v = t.verify(self.base, self.head, kind="fix", test_command=self.cmd("b"), repo=str(self.tmp),
+                     fix_commits=[self.fix_a, self.fix_b])
+        self.assertEqual(v["steps"]["proof"]["status"], "incomplete", v)
+        self.assertEqual(v["verdict"], "incomplete", v)
+        self.assertIn("test b", v["summary"])
+        # One fix's commits with nothing tests-only between them still go together.
+        c, test_c = self.tmp / "src" / "c.py", self.tmp / "tests" / "test_c.py"
+        c.write_text("def f():\n    return 0\n", encoding="utf-8", newline="\n")
+        test_c.write_text("import sys\nsys.path.insert(0, 'src')\nfrom c import f\nassert f() == 1, f()\n",
+                          encoding="utf-8", newline="\n")
+        self.run_git("add", "-A")
+        self.run_git("commit", "-qm", "test c")
+        c.write_text("def f():\n    return 1\n", encoding="utf-8", newline="\n")
+        self.run_git("commit", "-qam", "fix c, part one")
+        c.write_text("def f():\n    return 1\n\n\n# fixed\n", encoding="utf-8", newline="\n")
+        self.run_git("commit", "-qam", "fix c, part two")
+        r = t.revert_proof(self.head, "HEAD", self.cmd("c"), repo=str(self.tmp), fix_commits=["HEAD~1", "HEAD"])
+        self.assertTrue(r["proved"], r)
+        self.assertEqual(len(r["fix_commits"]), 2)
+        for doc in (t.revert_proof.__doc__, t.verify.__doc__):
+            self.assertIn("one fix's commits", " ".join(doc.split()))
+
+    def test_a_pass_on_one_fix_of_an_interleaved_range_says_the_others_need_their_own(self):
+        # MCP test rerun n2: PASS with fix_commits for one fix, while another fix in the range was never proved.
+        r = t.verify(self.base, self.head, kind="fix", test_command=self.cmd("b"), repo=str(self.tmp),
+                     fix_commits=[self.fix_b])
+        self.assertEqual(r["verdict"], "pass", r)
+        self.assertIn("covers only", r["summary"])
+        self.assertIn(f"{self.fix_a[:7]} fix a", r["summary"])
+        self.assertIn("own proof", r["summary"])
+        # Not said when the named commits are every fix of the range.
+        py = Path(sys.executable).as_posix()
+        check_a = f'"{py}" -c "import sys; sys.path.insert(0, \'src\'); import a; assert a.f() == 1"'
+        one = t.verify(self.base, self.test_b, kind="fix", test_command=check_a, repo=str(self.tmp),
+                       fix_commits=[self.fix_a])
+        self.assertEqual(one["verdict"], "pass", one)
+        self.assertNotIn("own proof", one["summary"])
+
+    @unittest.skipUnless(os.name == "posix", "process groups")
+    def test_a_run_that_ends_normally_leaves_no_child(self):
+        # MCP test rerun n3: a background child of the test command outlived the run (and the temporary worktree).
+        pids = self.tmp.parent / f"{self.tmp.name}-bg-pids.txt"
+        self.addCleanup(lambda: pids.exists() and pids.unlink())
+        res = t._run_in(self.tmp, f"sleep 30 >/dev/null 2>&1 & echo $! >> '{pids}'; true", 30)
+        self.assertEqual(res["exit"], 0, res)
+        v = t.verify(self.base, self.head, kind="other",
+                     test_command=f"sleep 30 >/dev/null 2>&1 & echo $! >> '{pids}'; true", repo=str(self.tmp))
+        self.assertEqual(v["steps"]["tests"]["status"], "pass", v)
+        found = [int(x) for x in pids.read_text(encoding="utf-8").split()]
+        self.assertEqual(len(found), 2)
+
+        def alive(pid):
+            try:
+                state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            except OSError:
+                return False
+            return state not in ("Z", "X")
+        deadline = time.time() + 5
+        while any(alive(p) for p in found) and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertEqual([p for p in found if alive(p)], [])
+
+    def test_select_tests_and_verify_refuse_a_reversed_range(self):
+        # MCP test rerun n7: they ran the reversed diff, and verify failed the weakened check on it.
+        with self.assertRaises(t.ToolError) as proof:
+            t.revert_proof(self.head, self.base, self.cmd("a"), repo=str(self.tmp))
+        with self.assertRaises(t.ToolError) as sel:
+            t.select_tests(self.head, self.base, repo=str(self.tmp))
+        with self.assertRaises(t.ToolError) as ver:
+            t.verify(self.head, self.base, kind="other", test_command=self.cmd("a"), repo=str(self.tmp))
+        self.assertIn("isn't built on", str(proof.exception))
+        self.assertEqual(str(sel.exception), str(proof.exception))
+        self.assertEqual(str(ver.exception), str(proof.exception))
+
     def test_verify_runs_every_selected_test(self):
         # MCP test round b1: verify ran select_tests' `command`, every test in one run_one; with a run_one that takes
         # one file (`python3 {files}`) only the first test ran, and a broken b passed.
@@ -1144,6 +1228,21 @@ class Verify(unittest.TestCase):
         r = t.verify(f["base"], f["head"], kind="other", test_command=f["test_command"], repo=f["path"])
         self.assertEqual(r["steps"]["weakened"]["status"], "pass", r)
         self.assertNotEqual(r["verdict"], "fail", r)
+
+    def test_the_summary_never_cuts_a_command_short(self):
+        # MCP test rerun n6: the summary cut the trust command mid-path ("--repo /t"), a wrong command to run.
+        f = self.fixture("fix")
+        store = os.path.join(tempfile.mkdtemp(prefix="verify-trust-"), "trusted.json")
+        self.addCleanup(shutil.rmtree, os.path.dirname(store), True)
+        with mock.patch.dict(os.environ, {rc.TRUST_FILE_ENV: store}):
+            r = t.verify(f["base"], f["head"], kind="fix", repo=f["path"])
+            cmd = rc.load(f["path"]).trust_command
+        self.assertIn(cmd, r["steps"]["tests"]["reason"])
+        s = r["summary"]
+        self.assertTrue(cmd in s or "steps.tests" in s, s)
+        for i in range(12, len(cmd)):
+            if cmd[:i] in s:
+                self.assertIn(cmd, s, f"the summary has {cmd[:i]!r} but not the whole command")
 
     def test_bad_kind(self):
         f = self.fixture("fix")

@@ -172,6 +172,23 @@ class Tool(unittest.TestCase):
             with self.assertRaises(g.ToolError):  # github_issues needs the repository
                 g.github_issues(branch="work", base="main", repo=self.repo)
 
+    def test_github_issues_wants_pr_or_branch_and_a_github_remote(self):
+        # MCP test rerun n4: with neither it said "not both"; with repo="" that came before the empty-repo refusal.
+        with self.assertRaises(ToolError) as e:
+            g.github_issues(repo=self.repo)
+        self.assertIn("give pr or branch", str(e.exception))
+        self.assertNotIn("not both", str(e.exception))
+        with self.assertRaisesRegex(ToolError, "not both"):
+            g.github_issues(pr=5, branch="work", repo=self.repo)
+        with self.assertRaisesRegex(ToolError, "repo is empty"):
+            g.github_issues(repo="")
+        # n5: no remote gave gh's own words; it says what is missing, as ci_status does.
+        with mock.patch.dict(os.environ, {"FAKE_GH_NO_REMOTE": "1"}):
+            with self.assertRaises(ToolError) as e:
+                g.github_issues(branch="work", base="main", repo=self.repo)
+        self.assertIn("no GitHub remote (and no project.github_repo)", str(e.exception))
+        self.assertNotIn("gh repo view", str(e.exception))
+
     def test_a_branch_is_read_from_its_commits(self):
         r = g.github_issues(branch="work", base="main", milestone="Price labels", repo=self.repo)
         self.assertEqual(r["commits"], 2)

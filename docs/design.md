@@ -98,8 +98,9 @@ From rust-port.md, "Efficiency in the architecture", "Context cost" and phase 6:
 | **Quota-aware fallback** in models | **Keep** | #17: never offer a model whose window is under 20%; say why and when it resets. |
 | **Lean tool definitions** with a size budget test | **Keep** | About 2,000 tokens for the whole tool list. |
 | **CLI parity**: every tool is `proofmark tool <name>` from the same structs | **Keep** | Cheap with one definition; lets scripts and CI use the tools. |
+| **Chaining in one script** (Code Mode) | **Keep**: a skill rule | From Cloudflare's "Code Mode" (2025): a model writes code more reliably than it chains tool calls, and a chain's intermediate results needn't pass through its context. The composites cover the fixed chains; for any other chain, the skill tells agents with a shell to call several `proofmark tool` commands in one script and print only the verdict and failures. No tool runs model-written code inside the server: the agents already have a shell, and such a tool would be a second way around the client's permission prompts. |
 | **Lazy mode** (four meta-tools) | **Cut** | Claude Code already defers tool definitions; only other clients needed it. |
-| **Scripting client** (typed Python module) | **Later** | Composites cover the known chains first. |
+| **Scripting client** (typed Python module) | **Later** | Composites and the CLI's JSON cover the known chains first; add it if transcripts show agents struggling to script the CLI. |
 | **Context pack** | **Later** | Unmeasured; regex first, tree-sitter later. |
 | **review_plan** | **Later** | With verify_plan, once rounds have data. |
 | **Gateway adapter** (OmniRoute, OpenAI-compatible) | **Owner**; recommended cut | Only useful if the owner runs a gateway. |

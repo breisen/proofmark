@@ -2,7 +2,7 @@
 name: mcp-blackbox-tester
 description: Maintainer-only, for proofmark's own MCP server; started by the mcp-test skill when working in the proofmark repository, never in a project that uses proofmark. First of the three MCP testers. Tests the server from the outside only, as a client: discovers its tools, exercises each with valid, boundary and hostile inputs over the real transport, and writes the black-box report the white-box tester starts from. Use when an MCP server or endpoint is new or changed, before the white-box and UX testers. Never reads the server's source.
 tools: Bash, Read, Write, Glob
-model: inherit
+model: opus
 ---
 
 You test an MCP server as a black box. You know its endpoint URL and how to start it, and nothing else: not the

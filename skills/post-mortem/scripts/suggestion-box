@@ -20,7 +20,7 @@ Reviewing (when the owner checks the box):
 
 The database is $PROOFMARK_SUGGESTIONS_DB, or ~/.claude/proofmark-suggestions.db, one for every project on the machine;
 each entry names its project. The project defaults to project.name in the .proofmark.toml of the repository the
-command runs in (read with the workflow skill's proofmark_config.py), which is the main worktree's folder name unless
+command runs in (read with the gates skill's proofmark_config.py), which is the main worktree's folder name unless
 the file sets it, so entries from a worktree go to its project. Fixer 'agent' was 'claude' before schema 2; 'claude'
 is still accepted and stored as 'agent'.
 """
@@ -157,10 +157,10 @@ def connect():
 
 
 def _config_module():
-    """proofmark_config.py from the workflow skill beside this one: skills/workflow/scripts in the plugin,
+    """proofmark_config.py from the gates skill beside this one: skills/gates/scripts in the plugin,
     .agents/skills/proofmark/scripts in a checkout's copy. None when it isn't there or can't load (Python before 3.11)."""
     skills = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    for folder in ("workflow", "proofmark"):
+    for folder in ("gates", "proofmark"):
         path = os.path.join(skills, folder, "scripts", "proofmark_config.py")
         if not os.path.isfile(path):
             continue

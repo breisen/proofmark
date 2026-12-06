@@ -62,11 +62,11 @@ CLIENTS = ("claude", "antigravity", "copilot", "codex", "gemini", "cursor")
 CLIENT_CLIS = {"claude": "claude", "antigravity": "agy", "codex": "codex", "gemini": "gemini", "cursor": "cursor",
                "copilot (VS Code)": "code"}
 # Skills other agents load from <workspace>/.agents/skills (Antigravity, Codex). Claude Code gets them from the plugin.
-PORTABLE_SKILLS = {"workflow": "proofmark", "post-mortem": "proofmark-post-mortem"}
+PORTABLE_SKILLS = {"gates": "proofmark", "post-mortem": "proofmark-post-mortem"}
 SKILL_MARKER = ".installed-by-proofmark"
 CONFIG_NAME = ".proofmark.toml"
 TEMPLATE = ROOT / "templates" / "proofmark.toml"
-CONFIG_SCRIPT = ROOT / "skills" / "workflow" / "scripts" / "proofmark_config.py"
+CONFIG_SCRIPT = ROOT / "skills" / "gates" / "scripts" / "proofmark_config.py"
 STDIO_CLIENTS = ("antigravity", "codex", "gemini", "cursor")
 WINDOWS = os.name == "nt"
 
@@ -141,7 +141,7 @@ def plugin_version() -> str:
 
 def load_project_config(repo: str | Path):
     """The checkout's resolved .proofmark.toml (a proofmark_config.Config), or None when the config code can't load.
-    The one source is skills/workflow/scripts/proofmark_config.py, standard library only like this script."""
+    The one source is skills/gates/scripts/proofmark_config.py, standard library only like this script."""
     try:
         mod = sys.modules.get("proofmark_config")
         if mod is None or Path(getattr(mod, "__file__", "") or "").resolve() != CONFIG_SCRIPT:

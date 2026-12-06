@@ -222,7 +222,7 @@
 #fix_induced_per_round = 0.5
 
 #[models]
-# A models table to use instead of the bundled skills/workflow/models.json.
+# A models table to use instead of the bundled skills/gates/models.json.
 #file = ""
 # Models that are only offered, never picked: the owner approves each use.
 #ask_first = ["fable"]

@@ -1,4 +1,4 @@
-"""Tests for skills/workflow/scripts/proofmark_config.py and its shim proofmark_mcp/config.py."""
+"""Tests for skills/gates/scripts/proofmark_config.py and its shim proofmark_mcp/config.py."""
 import io
 import json
 import os
@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from proofmark_mcp import config as rc  # noqa: E402
 
-SCRIPT = ROOT / "skills" / "workflow" / "scripts" / "proofmark_config.py"
+SCRIPT = ROOT / "skills" / "gates" / "scripts" / "proofmark_config.py"
 TEMPLATE = ROOT / "templates" / "proofmark.toml"
 NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}
 

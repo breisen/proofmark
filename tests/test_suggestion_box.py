@@ -338,7 +338,7 @@ class ProjectName(unittest.TestCase):
         (skills / "proofmark-post-mortem" / "scripts").mkdir(parents=True)
         (skills / "proofmark" / "scripts").mkdir(parents=True)
         shutil.copy(SCRIPT, skills / "proofmark-post-mortem" / "scripts" / "suggestion-box")
-        shutil.copy(SCRIPT.parents[2] / "workflow" / "scripts" / "proofmark_config.py", skills / "proofmark" / "scripts")
+        shutil.copy(SCRIPT.parents[2] / "gates" / "scripts" / "proofmark_config.py", skills / "proofmark" / "scripts")
         r = self.repo("named", '[project]\nname = "from-config"\n')
         self.assertEqual(self.project_of(r, skills / "proofmark-post-mortem" / "scripts" / "suggestion-box"),
                          "from-config")

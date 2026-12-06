@@ -75,8 +75,7 @@ project sets coverage.command), self_check (§3, a line per self-check class the
 verify_report (Reports: an agent's report against git), metrics_round / metrics_escaped / metrics_report / metrics_next
 (Measuring and §6 step 8). status_digest gives the work's state (branch, worktrees, running jobs, the last round) in
 about 500 tokens, to read instead of rebuilding it. With experiments.verify_plan, verify_plan says which review
-findings go to verifiers and which are accepted or audited (§6 Verify plan). With experiments.role_agents, brief
-renders the task-only brief for a role agent (implementer, fixer, reviewer, verifier, check-runner). When the project
+findings go to verifiers and which are accepted or audited (§6 Verify plan). When the project
 sets delegate.enabled, delegate_start hands a lean brief to a second agent CLI (Antigravity's agy) in a new worktree
 and branch, to make a change or to review one; read delegate_status when its result is needed (never poll it in a
 loop) for its report, checked against git; delegate_cancel stops it. models says which model takes which job
@@ -145,8 +144,6 @@ def _register_workflow_tools(server: MCPServer) -> None:
     from . import planning as pl
     server.tool(annotations=READ)(pl.verify_plan)
     server.tool(annotations=READ)(pl.status_digest)
-    from . import briefs as b  # the role agents' briefs
-    server.tool(annotations=READ)(b.brief)
 
 
 def build_main_server() -> MCPServer:

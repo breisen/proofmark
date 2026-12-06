@@ -14,8 +14,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-METRICS = ROOT / "skills" / "workflow" / "scripts" / "metrics"
-CHECK_WEAKENED = ROOT / "skills" / "workflow" / "scripts" / "check-weakened"
+METRICS = ROOT / "skills" / "gates" / "scripts" / "metrics"
+CHECK_WEAKENED = ROOT / "skills" / "gates" / "scripts" / "check-weakened"
 JOB = "20261201-100400-abcdef"
 LISTED = "20261130-090000-123456"
 TIMED_OUT = "20261202-100105-fedcba"

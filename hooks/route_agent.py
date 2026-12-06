@@ -30,7 +30,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TABLE = HERE / "routing.json"
-CONFIG = HERE.parent / "skills" / "workflow" / "scripts" / "proofmark_config.py"
+CONFIG = HERE.parent / "skills" / "gates" / "scripts" / "proofmark_config.py"
 PATH_TOKEN = re.compile(r"(?:[A-Za-z]:)?[/\\]?[\w.\-]+(?:[/\\][\w.\-]+)+|[\w\-]+\.[A-Za-z]{1,6}\b")
 DIFF_PATH = re.compile(r"^(?:\+\+\+ b/|--- a/|diff --git a/)(\S+)", re.M)
 MAX_TOKENS, MAX_TOKEN_LEN, MAX_DIFF_BYTES = 300, 300, 2_000_000

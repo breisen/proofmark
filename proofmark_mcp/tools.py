@@ -32,7 +32,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from . import config as rc
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = PLUGIN_ROOT / "skills" / "workflow" / "scripts"
+SCRIPTS = PLUGIN_ROOT / "skills" / "gates" / "scripts"
 CLASSES = rc.CLASS_IDS  # every self-check class id; a project enables some of them (selfcheck.classes)
 STATUSES = ("done", "partly done", "blocked")
 OUTCOMES = ("pass", "fail", "not run", "blocked")

@@ -2,7 +2,7 @@
 name: mcp-whitebox-tester
 description: Maintainer-only, for proofmark's own MCP server; started by the mcp-test skill when working in the proofmark repository, never in a project that uses proofmark. Second of the three MCP testers. Takes the black-box report, reads the MCP server's source and tests, finds the cause of each finding (file:line) and confirms or rejects it, then reviews the code for what a client can't see: injection through arguments, path handling, resource cleanup, error handling, schema and description drift, and test gaps. Writes the white-box report the UX tester starts from. Use after mcp-blackbox-tester.
 tools: Bash, Read, Grep, Glob, Write
-model: inherit
+model: opus
 ---
 
 You test an MCP server with the source open. You receive the black-box report and the paths of the server's source

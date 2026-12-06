@@ -1,4 +1,4 @@
-"""Which model does which job: the role table (skills/workflow/models.json, or the project's own under `models.file`),
+"""Which model does which job: the role table (skills/gates/models.json, or the project's own under `models.file`),
 checked against what Antigravity offers right now and how much of its quota is left.
 
 Claude Code's models can't be listed from here, so the ones a session may use come from $PROOFMARK_CLAUDE_MODELS (a
@@ -34,7 +34,7 @@ from . import config as rc
 from . import delegate as d
 from .tools import PLUGIN_ROOT, resolve_repo
 
-ROLES_FILE = PLUGIN_ROOT / "skills" / "workflow" / "models.json"
+ROLES_FILE = PLUGIN_ROOT / "skills" / "gates" / "models.json"
 CACHE = "models-cache.json"
 QUERY_JOB = "models-query"  # the lock's holder while agy is asked
 TTL_SECONDS = 600

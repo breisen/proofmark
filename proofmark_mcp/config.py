@@ -1,5 +1,5 @@
 """A project's .proofmark.toml, as the server reads it. A thin shim: the one source is
-skills/workflow/scripts/proofmark_config.py (stdlib only, so the skills folder works on its own when it is copied into
+skills/gates/scripts/proofmark_config.py (stdlib only, so the skills folder works on its own when it is copied into
 a checkout). Loaded once by path and registered as the module `proofmark_config`, so every importer shares its cache.
 
 Read config per call, from the call's repository: load(repo) is cached by (root, the file's content); the values
@@ -11,7 +11,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
-SOURCE = Path(__file__).resolve().parents[1] / "skills" / "workflow" / "scripts" / "proofmark_config.py"
+SOURCE = Path(__file__).resolve().parents[1] / "skills" / "gates" / "scripts" / "proofmark_config.py"
 
 
 def _load_module():

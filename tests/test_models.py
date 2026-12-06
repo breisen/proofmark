@@ -513,7 +513,7 @@ class Tool(unittest.TestCase):
         self.assertNotIn("ask_first", r["roles"][0])
         self.assertEqual(r["ask_first"], [])
         self.assertTrue(r["antigravity"]["available"])
-        self.assertEqual(Path(r["table"]).as_posix(), "skills/workflow/models.json")
+        self.assertEqual(Path(r["table"]).as_posix(), "skills/gates/models.json")
         rp = project(self.tmp / "own", '[models]\nask_first = []\nfile = "roles.json"\n')
         (rp / "roles.json").write_text(json.dumps({"roles": [
             {"role": "reviewer", "what": "w", "why": "y", "antigravity_when": "never", "antigravity": [],

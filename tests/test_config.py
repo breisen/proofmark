@@ -449,7 +449,7 @@ class Cache(Base):
         os.utime(p, ns=(before, before))
         self.assertFalse(any(bom in n for n in rc.load(self.repo).notes))
 
-    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX modes, not root")
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX modes, not root")  # weakened: chmod 0 blocks no read by root or on Windows; a new test
     def test_a_file_that_becomes_unreadable_gives_defaults(self):
         p = self.write('[git]\nopen_prs = "auto"\n')
         self.assertEqual(rc.load(self.repo).get("git.open_prs"), "auto")

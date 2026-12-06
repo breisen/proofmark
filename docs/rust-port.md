@@ -104,6 +104,23 @@ the savings overlap and don't add up.
   the tests mapped to it, within a token budget. Regex-based first, tree-sitter later.
 - **`review_plan` (phase 4).** The review tier from the diff, which reviewers and slices of the review package each
   gets, and which findings need verifying (the tool form of batch items 4 and 7).
+- **Composite tools for the fixed chains (phase 4).** From Cloudflare's "Code Mode" (2025): when a model chains tool
+  calls, every intermediate result passes through its context only to be copied into the next call. proofmark's
+  chains are fixed, so they become tools rather than code the model writes each time:
+  - `verify_change(base, head, repo)`: review_package, check_weakened, select_tests and the selected tests,
+    revert_proof for each fix commit, test_first for each feature commit, check_coverage. Returns one verdict (pass,
+    fail, or needs-owner), each failure inline with its file:line, the ledger ids of every proof, and a handle for the
+    full results. It runs the steps in parallel where they don't depend on each other and stops early only when asked
+    (`stop_on: first-fail`).
+  - `land_check(branch, repo)`: verify_change at the combined head plus the landing checks (CHANGELOG entry, version
+    bump past the remote's when the project sets one, clean tree, CI state through ci_wait).
+  - `round_close(change, round, findings, repo)`: verify_plan, then metrics_round with the plan's counts, returning
+    the verifier batches and what to do next in one call.
+  Each step stays a tool of its own for one-off use. The composite is deterministic and tested, costs the model
+  nothing to write, and gives a client one permission prompt for a chain it already allows step by step. The
+  skill's verify and land sections then call one tool instead of six. Measure first: before building, count from the
+  ledger and transcripts how many tool calls per change are these chains and how many tokens their intermediate
+  results take; build the composites whose chains cost most.
 - **Compact results with drill-down handles (phase 4).** Each tool returns a one-line verdict and the failures inline;
   the rest is behind a handle (`proofmark_read(handle)`), with `verbose: true` for the full shape.
 - **Reports from the ledger (phase 4).** The RAN, REVERT PROOF and TEST FIRST lines are filled from the ledger, and
@@ -155,7 +172,8 @@ what it covers. The Python version stays the reference until phase 8.
 4. **MCP server.** All tools on rmcp, both endpoints, stdio, host/origin checks, bearer token, `/health`, with lean
    definitions, lazy mode and the generated `proofmark tool` CLI (see "Context cost" below), compact results with drill-down
    handles, and the new tools in "Efficiency in the architecture" (`proofmark test`, context pack, `review_plan`,
-   `ci_wait`, report drafts from the ledger). Full conformance green on both builds.
+   `ci_wait`, report drafts from the ledger, the composite tools `verify_change`, `land_check` and `round_close`), and
+   the scripting client. Full conformance green on both builds.
 5. **Setup.** `init`, `connect`, `serve`, `status`, `trust`, `skills`, with the skills (in their split form) and
    templates embedded in the binary. Replaces bootstrap.py.
 6. **Delegation and models.** The hardest OS code: detached runner processes, process identity, kill tree, the
@@ -194,6 +212,13 @@ use them for per-tool permissions and models call typed parameters more reliably
    --help` shows the schema and help, and it takes named options (`--base main`) or a JSON object as an argument or on
    stdin, and prints JSON (`--pretty` to indent). Agents with a shell can use every tool with nothing loaded up front,
    on every OS, and CI jobs and people get the same results. The skill says how.
+   **Scripting the tools (phase 4)**, the rest of Code Mode's idea for chains no composite covers: a small typed
+   client, a Python module and the JSON the CLI reads, with one function per tool and each tool's help as its
+   docstring, generated from the same parameter structs. The skill tells agents with a shell to chain several tools
+   in one script and print only the verdict and failures, never the intermediate results. No tool that runs
+   arbitrary code inside the MCP server: coding agents already have a shell, and such a tool would be a second way
+   around the trust gate and the client's permission prompts. Cloudflare's sandbox exists because its agents have
+   no shell; proofmark's do.
 4. **A short skill with sections loaded on demand (before the port, in Python, right after 0.3.0).** A core
    `SKILL.md` of about 1,500 to 2,000 tokens: what proofmark is for, sizing, the firm rules, the order of steps, and
    which file to read at each step. The detail moves into files the agent reads when it gets there: the self-check

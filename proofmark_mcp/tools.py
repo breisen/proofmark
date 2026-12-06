@@ -218,6 +218,40 @@ def _sh() -> str:
     return sh
 
 
+TEST_PYTHON_ENV = "PROOFMARK_TEST_PYTHON"
+# `python` or `python3` as a command word: at the start, or after `&&`, `||`, `;` or `|`.
+_PY_WORD = re.compile(r"(^|&&|\|\||;|\|)(\s*)python3?(?=\s|$)")
+
+
+def test_python() -> str | None:
+    """$PROOFMARK_TEST_PYTHON: the interpreter this machine's tests run with (one that has the tests' packages, such as
+    Playwright), or None when unset. A path that isn't a file is refused rather than running the wrong Python."""
+    raw = os.environ.get(TEST_PYTHON_ENV, "").strip()
+    if not raw:
+        return None
+    p = Path(os.path.expanduser(raw))
+    if not p.is_file():
+        raise ToolError(f"{TEST_PYTHON_ENV} is {raw}, which isn't a file; set it to the Python the tests run with")
+    return str(p)
+
+
+def with_test_python(command: str) -> str:
+    """The command with each `python`/`python3` command word replaced by $PROOFMARK_TEST_PYTHON, when it is set."""
+    py = test_python()
+    if not py:
+        return command
+    return _PY_WORD.sub(lambda m: m.group(1) + m.group(2) + shlex.quote(py), command)
+
+
+def test_env() -> dict[str, str] | None:
+    """The environment test commands run in: with $PROOFMARK_TEST_PYTHON's folder first on PATH, so `python3` inside
+    a script finds it too. None (inherit) when it is unset."""
+    py = test_python()
+    if not py:
+        return None
+    return {**os.environ, "PATH": os.path.dirname(py) + os.pathsep + os.environ.get("PATH", "")}
+
+
 def run_script(name: str, args: list[str] | None = None, repo: str | None = None, timeout: int = 300) -> dict[str, Any]:
     """Run one of the plugin's scripts (review-package, check-weakened, metrics) in the repository and return its exit code
     and output. The shell scripts run with `sh`; metrics runs with this server's Python, in the repository (`repo`, or
@@ -328,10 +362,30 @@ def _check_review_out(out: str, repo: Path) -> Path:
     return p
 
 
+def _write_risk_sections(path: Path, risks: list[dict], guards: list[dict]) -> int | None:
+    """Put the risk lines into the review file, before its diff, where the reviewer reads them. Returns the file's new
+    line count, or None when the file has no diff heading (left as it is)."""
+    text = path.read_text(encoding="utf-8")
+    at = text.find("\n## Diff")
+    if at < 0:
+        return None
+    risk_lines = [f"- {r['risk']}: {', '.join(r['paths'])}" for r in risks] or ["none"]
+    guard_lines = [f"- {g['path']}: `{g['line']}`" + (f" (added by {'; '.join(g['added_by'])})" if g["added_by"] else "")
+                   for g in guards] or ["none"]
+    block = ("\n## Risks\n\nEach risk listed gets the deep pass.\n\n" if risks else "\n## Risks\n\n") + \
+        "\n".join(risk_lines) + "\n" + \
+        ("\n## Deleted guards\n\nA deleted guard that a fix added is a finding unless the report says why it can go."
+         "\n\n" if guards else "\n## Deleted guards\n\n") + "\n".join(guard_lines) + "\n"
+    text = text[:at + 1] + block.lstrip("\n") + "\n" + text[at + 1:]
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return len(text.splitlines())
+
+
 def review_package(base: str, head: str, out: str | None = None, repo: str | None = None) -> dict[str, Any]:
     """Write the review file for base..head (the commits, files and diff with 12 lines of context) and return its path,
-    plus the risk lines reviewers scale their depth by: risky paths touched (the project's review.risks), and every
-    deleted guard line (review.guard_pattern) with the commits that added it (`git log -S`). Refuses an unknown commit,
+    plus the risk lines reviewers scale their depth by, which the file also lists before its diff: risky paths touched
+    (the project's review.risks), and every deleted guard line (review.guard_pattern) with the commits that added it
+    (`git log -S`). Refuses an unknown commit,
     a head not built on the base, or an empty range. `out` must be a .md file under the system temp folder and outside
     the repository, new or an earlier review-*.md (default: review-<base>-<head>.md there)."""
     r = resolve_repo(repo)
@@ -361,6 +415,7 @@ def review_package(base: str, head: str, out: str | None = None, repo: str | Non
                 needle = line.strip()
                 log = git(r, "log", "-S", needle, "--format=%h %s", "-n", "5", base, "--", path_, check=False)
                 guards.append({"path": path_, "line": needle, "added_by": [x for x in log.splitlines() if x]})
+    lines = _write_risk_sections(Path(out if m else path), risks, guards) or lines
     return _noted({
         "path": out if m else path, "lines": lines, "base": b, "head": h,
         "commits": [x for x in git(r, "log", "--reverse", "--format=%h %s", f"{base}..{head}").splitlines() if x],
@@ -522,8 +577,9 @@ def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any
     trusted = cfg.trusted
     out: dict[str, Any] = {
         "tests": tests, "reasons": reasons, "unmapped": unmapped, "changed": changed, "trusted": trusted,
-        "command": run_one.replace("{files}", " ".join(shlex.quote(t) for t in tests)) if tests and trusted else None,
-        "commands": [run_one.replace("{files}", shlex.quote(t)) for t in tests] if trusted else [],
+        "command": with_test_python(run_one.replace("{files}", " ".join(shlex.quote(t) for t in tests)))
+        if tests and trusted else None,
+        "commands": [with_test_python(run_one.replace("{files}", shlex.quote(t))) for t in tests] if trusted else [],
     }
     if not trusted:
         out["trust"] = (f"no command: this {rc.FILENAME} is not trusted (new, or changed since it was trusted), so its "
@@ -536,7 +592,7 @@ def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any
                              f"an untrusted {rc.FILENAME}, so it runs only with the user's OK (see `trust`).")
         out["long_check_paths"] = long_hits
     elif long_hits:
-        command, parts = cfg.get("long_check.command"), cfg.get("long_check.list_parts")
+        command, parts = with_test_python(cfg.get("long_check.command")), cfg.get("long_check.list_parts")
         if parts:
             out["long_check"] = (
                 f"{len(long_hits)} changed path(s) match long_check.paths: run `{command.replace('{part}', '<part>')}` "
@@ -567,14 +623,15 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
     tests = [p for p in changed if _is_test(cfg, p)]
     if not code:
         raise ToolError("the diff changes no non-test file, so there is no fix to revert")
+    command, env = with_test_python(test_command), test_env()
     tmp = Path(tempfile.mkdtemp(prefix="revert-proof-"))
     wt = tmp / "wt"
     sh = _sh()
 
     def run() -> dict[str, Any]:
         try:
-            p = subprocess.run([sh, "-c", test_command], cwd=wt, capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=timeout)
+            p = subprocess.run([sh, "-c", command], cwd=wt, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
             return {"exit": None, "output": f"didn't finish in {timeout}s"}
         return {"exit": p.returncode, "output": _tail((p.stdout + p.stderr).strip(), 1500)}
@@ -615,7 +672,7 @@ def revert_proof(base: str, head: str, test_command: str, repo: str | None = Non
     if not tests:
         caveats.append("no test file changed in this diff; the proof uses an existing test")
     short = ", ".join(Path(p).name for p in code[:4]) + (" …" if len(code) > 4 else "")
-    line = (f"REVERT PROOF: `{test_command}` red with {short} reverted (exit {reverted['exit']}), green restored "
+    line = (f"REVERT PROOF: `{command}` red with {short} reverted (exit {reverted['exit']}), green restored "
             f"(exit {restored['exit']}); main tree untouched") if proved else \
            f"REVERT PROOF: not shown ({'; '.join(problems)})"
     return _noted({"proved": proved, "line": line, "reverted": reverted, "restored": restored, "reverted_files": code,
@@ -640,8 +697,9 @@ def _run_in(cwd: Path, command: str, timeout: int, keep: int = 1500) -> dict[str
     """Run a shell command in cwd: its exit code (None when it timed out) and the tail of its output."""
     # Its own process group (on POSIX), so a timeout stops the command's children too, not just sh.
     posix = os.name == "posix"
-    p = subprocess.Popen([_sh(), "-c", command], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                         encoding="utf-8", errors="replace", start_new_session=posix)
+    p = subprocess.Popen([_sh(), "-c", with_test_python(command)], cwd=cwd, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                         start_new_session=posix, env=test_env())
     try:
         out, _ = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -871,8 +929,8 @@ def check_coverage(repo: str | None = None, update: bool = False, timeout: int =
                         "(a symlink?); point it at a file in the checkout")
     baseline = _read_baseline(bfile)
     try:
-        p = subprocess.run([_sh(), "-c", command], cwd=r, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout)
+        p = subprocess.run([_sh(), "-c", with_test_python(command)], cwd=r, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout, env=test_env())
     except subprocess.TimeoutExpired:
         raise ToolError(f"coverage.command didn't finish in {timeout}s: `{command}`")
     text = p.stdout + p.stderr

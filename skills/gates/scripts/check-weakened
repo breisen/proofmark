@@ -143,8 +143,52 @@ $cont
 "
 fi
 
+# A broad handler whose body ends in a bare `raise` (Python) hides nothing: it cleans up and passes the error on.
+# Each hit comes as "path<TAB>line at head<TAB>text"; the ones that re-raise are dropped.
+reraise_prog='
+import re, subprocess, sys
+head, files = sys.argv[1], {}
+def reraises(lines, i):
+    line = lines[i]
+    m = re.match(r"(\s*)except\b[^:]*:(.*)$", line)
+    if not m:
+        return False
+    ind, rest = len(m.group(1)), m.group(2).split("#")[0].strip()
+    if rest:  # except X: tidy(); raise
+        return [x.strip() for x in rest.split(";") if x.strip()][-1:] == ["raise"]
+    level = last = None
+    for ln in lines[i + 1:]:
+        s = ln.split("#")[0].strip()
+        if not s:
+            continue
+        li = len(ln) - len(ln.lstrip())
+        if li <= ind:
+            break
+        level = li if level is None else level
+        last = (li, s)
+    return last == (level, "raise")
+for row in filter(None, sys.stdin.read().splitlines()):
+    path, n, text = row.split("\t", 2)
+    if path not in files:
+        r = subprocess.run(["git", "show", head + ":" + path], capture_output=True)
+        files[path] = r.stdout.decode("utf-8", "replace").splitlines() if r.returncode == 0 else []
+    i = int(n) - 1
+    if not (0 <= i < len(files[path]) and reraises(files[path], i)):
+        print(path + ": " + text)
+'
+added_at() {
+  re=$1
+  shift
+  git diff -U0 "$base" "$head" -- "$@" | re="$re" awk '
+    /^\+\+\+ / { f = substr($0, 7); next }
+    /^@@/ { split($3, a, ","); n = substr(a[1], 2) + 0; next }
+    /^\+/ { if ($0 ~ ENVIRON["re"]) print f "\t" n "\t" substr($0, 2); n++ }'
+}
+
 if [ -n "$broad_re" ]; then
-  broad=$(added "$broad_re" $code_paths)
+  hits_at=$(added_at "$broad_re" $code_paths)
+  broad=$(printf '%s\n' "$hits_at" | "$py" -I -c "$reraise_prog" "$head") ||
+    { echo "check-weakened: the broad-except scan failed" >&2; exit 2; }
   [ -z "$broad" ] || say "Broad excepts added in source paths (each must refuse, or say why carrying on is safe):
 $broad
 "

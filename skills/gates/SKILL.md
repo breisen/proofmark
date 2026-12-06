@@ -19,6 +19,13 @@ Never trust the file yourself. When the user asks for it to be trusted, call `tr
 every command and asks them, and only their yes there records it; if it returns `trust_command` instead (the client
 can't ask), give them that to run.
 
+Dispatch Superpowers' implementer as `subagent_type` `proofmark:sp-implementer` and its reviewers as
+`proofmark:sp-reviewer`. proofmark's routing hook refuses a general-purpose call for those stages, naming the type
+and model to resend.
+
+Plan a pull request per task when the tasks are independent, so each merges as it converges; one pull request for a
+batch only when its tasks depend on each other.
+
 ## At "verification before completion"
 
 The command that proves "done" is these, not only the suite. `verify` runs steps 1 to 3 in one call (`kind` fix,

@@ -12,7 +12,8 @@ only offered: the owner approves it each time. A role's own `ask_first` model th
 the top step of its ladder instead. Roles marked `prefer_antigravity_claude` prefer Antigravity whenever its pick is
 a Claude model with quota, since that runs on Google's quota, unless the job is escalated. With
 $PROOFMARK_CLAUDE_SHORT set, roles marked `short`
-prefer Antigravity whatever model it picks.
+prefer Antigravity whatever model it picks. $PROOFMARK_SECOND_OPINION_MODEL names this machine's own second-opinion
+model, tried before the role's list.
 
 The settings come from the project's .proofmark.toml (the call's `repo`, else $PROOFMARK_REPO; defaults without either).
 Antigravity is asked only when the project sets `delegate.enabled` and the user has trusted its .proofmark.toml, the
@@ -224,14 +225,26 @@ def quota_left(group: str, usage: list[dict]) -> tuple[bool, str]:
     return True, ", ".join(f"{u['window']} {u['left_percent']:g}% left" for u in rows)
 
 
+SECOND_OPINION_ENV = "PROOFMARK_SECOND_OPINION_MODEL"
+
+
+def own_second_opinion() -> str | None:
+    """$PROOFMARK_SECOND_OPINION_MODEL: the agy model id the owner picks for second opinions on this machine."""
+    v = os.environ.get(SECOND_OPINION_ENV, "").strip()
+    if v and not re.fullmatch(r"[\w.:/-]+", v):
+        raise ToolError(f"{SECOND_OPINION_ENV} is {v!r}, which isn't an agy model id")
+    return v or None
+
+
 def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, escalate: int = 0,
-         short: bool = False, ask_first: list[str] | None = None) -> dict:
+         short: bool = False, ask_first: list[str] | None = None, own: str | None = None) -> dict:
     """One role: the first Claude Code model the session may use, and the first Antigravity model on offer with
     quota, with the reason any earlier choice was passed over. size="small" uses the role's `small` list; escalate=n
     the n-th step of its `escalate` ladder (past its end, the last step, and the owner is asked); short puts
     Antigravity first for a role marked `short`. ask_first: the models never picked, only offered (the project's
     `models.ask_first`; its default when None). The role's own `ask_first` model, when the project doesn't hold it
-    back, is the top step of its ladder."""
+    back, is the top step of its ladder. own: an Antigravity model the owner named for this role, tried first; it is
+    picked even when `agy models` doesn't list it (agy takes ids it doesn't list), as long as its group has quota."""
     held = set(rc.DEFAULTS["models"]["ask_first"] if ask_first is None else ask_first)
     passed: list[str] = []
     notes: list[str] = []
@@ -269,12 +282,21 @@ def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, esca
                    "note": "never picked: use it only when the owner approves it for this job, asked each time"}
             break
     a_pick = None
-    wanted = entry.get("antigravity", [])
+    wanted = list(dict.fromkeys(([own] if own else []) + entry.get("antigravity", [])))
     if wanted and not ag.get("available"):
         passed.append(f"antigravity: {ag.get('reason') or 'not available'}")
     elif wanted:
         offered = {m["id"] for m in ag.get("models", [])}
         for mid in wanted:
+            if mid == own:
+                ok, why = quota_left(group_of(mid), ag.get("usage", []))
+                if not ok:
+                    passed.append(f"antigravity {mid} ({SECOND_OPINION_ENV}): {why}")
+                    continue
+                a_pick = {"model": mid, "quota": why}
+                notes.append(f"{SECOND_OPINION_ENV} names {mid}"
+                             + ("" if mid in offered else "; `agy models` doesn't list it, so check agy accepts it"))
+                break
             if mid not in offered:
                 passed.append(f"antigravity {mid}: `agy models` doesn't list it")
                 continue
@@ -367,7 +389,8 @@ def models(role: str | None = None, refresh: bool = False, size: str | None = No
             p["notes"] = [f"risk: {r['role']} takes the {target['role']} model"] + p.get("notes", [])
             p["role"], p["what"] = r["role"], r.get("what")
         else:
-            p = pick(r, claude, ag, None if risk else size, escalate, short, held)
+            p = pick(r, claude, ag, None if risk else size, escalate, short, held,
+                     own_second_opinion() if r["role"] == "second-opinion" else None)
         if r is borrowed:
             p["notes"] = [f"the project's table ({path.name}) has no {role} role, so this is the bundled table's "
                           "entry; add the role to the project's table to choose its own"] + p.get("notes", [])

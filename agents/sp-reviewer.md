@@ -1,6 +1,6 @@
 ---
 name: sp-reviewer
-description: Started by proofmark's routing hook in place of general-purpose for a Superpowers task reviewer, re-reviewer or code reviewer, with a short read-only tool list so it starts lean. Not for starting by hand.
+description: A Superpowers task reviewer, re-reviewer or code reviewer with a short read-only tool list, so it starts lean. Pass it as subagent_type for those stages; proofmark's routing hook refuses a general-purpose call for them and names this type. Not for other work.
 tools: Bash, Read, Grep, Glob
 model: opus
 ---

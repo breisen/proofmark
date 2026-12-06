@@ -568,7 +568,6 @@ command_pattern = '(script:|npm )'
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
 
-class BroadReRaise(CheckWeakenedSettings):
     @unittest.skipUnless(shutil.which("sh"), "check-weakened is a POSIX shell script")
     def test_a_broad_handler_that_re_raises_is_not_flagged(self):
         repo = git_repo(self.tmp() / "py", None, {"src/a.py": "x = 1\n"})

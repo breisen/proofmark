@@ -277,15 +277,15 @@ class Picking(unittest.TestCase):
 
     def test_the_first_listed_antigravity_model_with_quota_is_picked(self):
         p = m.pick(self.entry("second-opinion"), ["opus"], self.AG)
-        self.assertEqual(p["antigravity"]["model"], "gemini-4-carbon-high")
+        self.assertEqual(p["antigravity"]["model"], "gemini-4-hydrogen-high")  # this listing has no neon-medium
         self.assertIsNone(p["claude"])
 
     def test_an_unlisted_model_and_a_spent_group_are_passed_over(self):
-        ag = {"available": True, "models": [x for x in self.AG["models"] if x["id"] != "gemini-4-carbon-high"],
+        ag = {"available": True, "models": [x for x in self.AG["models"] if x["id"] != "gemini-4-hydrogen-high"],
               "usage": self.AG["usage"]}
         p = m.pick(self.entry("second-opinion"), ["opus"], ag)
-        self.assertEqual(p["antigravity"]["model"], "gemini-4-hydrogen-high")
-        self.assertIn("antigravity gemini-4-carbon-high: `agy models` doesn't list it", p["passed_over"])
+        self.assertEqual(p["antigravity"]["model"], "gemini-4-neon-high")
+        self.assertIn("antigravity gemini-4-hydrogen-high: `agy models` doesn't list it", p["passed_over"])
 
         spent = [dict(u, left_percent=5.0) if u["group"] == m.GEMINI_GROUP and u["window"] == "weekly" else u
                  for u in self.AG["usage"]]

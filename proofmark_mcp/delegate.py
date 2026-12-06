@@ -506,6 +506,11 @@ NOTICED, NOT FIXED: <one line each>
 NEEDS: <anything the lead must decide>
 """
 
+REVIEW_TASK = ("TASK: review the change below for defects: for each, the file:line, the input or actor that triggers "
+               "it, what goes wrong, and a repro.")
+REVIEW_OUTPUT = ("OUTPUT: one line per finding, `<Critical|Important|Minor> <file:line>: <what goes wrong, for which "
+                 "input>; repro: <how>`, then `FINDINGS: <count>` as the last line (`FINDINGS: 0` when there are none).")
+
 REVIEW_FOOTER = """
 
 ---
@@ -540,7 +545,7 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
     """Start agy (Antigravity CLI) on a brief in a new git worktree on a new branch from base, and return at once;
     poll delegate_status for the result. kind "change" (a lean brief: agy commits its work and ends with a REPORT) or
     "review" (a review-round prompt: base is the commit under review, agy changes nothing and ends with its findings;
-    use it for the second-opinion role). The worktree gets the proofmark skills and MCP tools. agy runs headless;
+    use it for the second-opinion role; a review brief without a TASK or OUTPUT line gets the standard ones). The worktree gets the proofmark skills and MCP tools. agy runs headless;
     it gets --dangerously-skip-permissions (acts without asking) only when the user has set
     PROOFMARK_AGY_SKIP_PERMISSIONS=1, otherwise it keeps its prompts and may stall on one (the result's `permissions`
     says which). One job at a time per machine: refuses
@@ -583,6 +588,11 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
     if _registered(r, wt):
         raise ToolError(f"git still lists a worktree at {wt} though the folder is gone; run "
                         f"`git -C {shell_path(r)} worktree prune`, or pick another branch name")
+    if kind == "review":  # a review's TASK and OUTPUT are the same every time: added where the brief has none
+        if "TASK:" not in brief:
+            brief = REVIEW_TASK + "\n\n" + brief.lstrip()
+        if "OUTPUT" not in brief:
+            brief = brief.rstrip() + "\n\n" + REVIEW_OUTPUT
     prompt = brief.rstrip() + (REVIEW_FOOTER if kind == "review" else FOOTER).format(wt=wt, branch=branch, base=b)
     if len(prompt) > MAX_PROMPT:
         raise ToolError(f"the brief is {len(brief)} characters; keep it under {MAX_PROMPT - 1000} (a lean brief is a page)")

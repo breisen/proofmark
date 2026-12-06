@@ -401,12 +401,12 @@ class Delegate(unittest.TestCase):
         r = self.start("review/bare", brief="look at it", kind="review")
         # A review's TASK and OUTPUT are the same every time, so the tool adds the missing lines itself.
         self.assertEqual(r["warnings"], [])
+        self.wait(r["job"])
         prompt = json.loads(self.argv_file.read_text(encoding="utf-8"))["argv"]
         prompt = prompt[prompt.index("-p") + 1]
         self.assertTrue(prompt.startswith("TASK: "), prompt[:80])
         self.assertIn("\nOUTPUT: ", prompt)
         self.assertIn("look at it", prompt)
-        self.wait(r["job"])
         with self.assertRaises(t.ToolError):
             self.start("review/bad", kind="audit")
 

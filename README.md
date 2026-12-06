@@ -166,9 +166,11 @@ flowchart LR
   review that names a path in the project's `review.risks` (in its prompt, or in a diff file the prompt names), and
   never lowers a model or picks Fable. It also runs those stages as lean agents: `proofmark:sp-implementer` (Bash,
   Read, Edit, Write, Grep, Glob) and `proofmark:sp-reviewer` (read-only) instead of general-purpose, which starts with
-  every tool's definition (about 58k tokens of context in a Sanguity session, against about 5k). Superpowers' prompt
-  reaches them unchanged; a model it named is kept. Other agents are left alone. It never changes the call's
-  permission prompt, and logs each Agent call it reads with its stage and the agent it chose to
+  every tool's definition (about 58k tokens of context in a Sanguity session, against about 5k). It never rewrites a
+  call: one that needs another type or model is refused with the fields to resend, since Claude Code's auto mode
+  refuses a call a hook changed after review. The gates skill tells the lead to pass the lean agents from the start,
+  so a lead that does is never refused. Superpowers' prompt reaches them unchanged; a model it named is kept. Other
+  agents are left alone. It logs each Agent call it reads with its stage and the agent it chose to
   `~/.claude/proofmark-routing.jsonl`. If it fails or is missing, the call goes ahead unchanged.
   `PROOFMARK_OFF=routing` turns it off; `PROOFMARK_OFF=lean_agents` keeps general-purpose but still routes models.
 - **Second opinions** from another model family: `models` picks a Gemini model when Antigravity's quota allows, and
@@ -207,11 +209,11 @@ proofmark itself.
 | Tool | What it does |
 |---|---|
 | `project_config` | The project's settings as the tools read them: every value and where it came from, any problems in the file, notes for a missing `rules.file` or `changelog.file`, and the trust state (`trusted`; when false, `untrusted_commands`, `untrusted_settings` and the `trust_command` to run). |
-| `review_package` | Writes the review file for `base..head` and returns risk lines (`review.risks`) and deleted guard lines (`review.guard_pattern`). `out` must be a `.md` file under the system temp folder, outside the repository, and new or an earlier `review-*.md`. |
+| `review_package` | Writes the review file for `base..head` and returns risk lines (`review.risks`) and deleted guard lines (`review.guard_pattern`), which the file also lists before its diff. `out` must be a `.md` file under the system temp folder, outside the repository, and new or an earlier `review-*.md`. |
 | `check_weakened` | What can turn a check green without fixing anything: deleted tests, removed assertions, new skips, dropped CI steps, a loosened coverage ratchet (the baseline lowered, deleted or moved, the tolerance raised, the command or pattern changed), and any change to `.proofmark.toml` (the owner merges those). A hit with `weakened: <reason>` beside it is excused, except a settings-file change. |
 | `select_tests` | Which test files a diff touches, from `tests.map`, `tests.rules` and `tests.line_rules`, plus every test file that names a changed file by its path or file name (`tests.mentions`), with the `tests.run_one` command to run them. It always says `trusted`; while the file is untrusted, `command` is empty and a `trust` note says why. |
 | `verify` | The gates at "verification before completion" in one call, without touching the working tree: `select_tests` and a run of its command (in a temporary worktree at head), the proof for `kind` (`fix`: `revert_proof`; `feature`: `test_first`; `other`: none) and `check_weakened`. Returns `pass`, `fail` or `incomplete` with a one-line summary and each step's failures. `test_command` overrides the selected command. |
-| `revert_proof` | In a temporary worktree, reverts a fix's non-test files and runs the test command you give: it must fail, then pass with the fix restored. |
+| `revert_proof` | In a temporary worktree, reverts a fix's non-test files and runs the test command you give: it must fail, then pass with the fix restored. With `PROOFMARK_TEST_PYTHON` set, `python`/`python3` in the test commands every tool builds or runs is that interpreter. |
 | `test_first` | With `base` the feature's branch point, finds the first commit in `base..head` that changes code (merges skipped), checks that the commit before it changed only tests, and runs the test command there (it must fail) and at head (it must pass), in a temporary worktree. A test file that lost lines after the code fails the proof. |
 | `check_coverage` | The coverage ratchet. Runs `coverage.command`, reads the total, and fails when it falls more than `coverage.tolerance` below the baseline. With `update=True` it raises the baseline in `coverage.baseline_file`, never lowers it. Off while `coverage.command` is empty; refused while the file is untrusted. |
 | `self_check` | One line per class in `selfcheck.classes`, with N/A filled in where the diff can't touch a class. |
@@ -417,6 +419,9 @@ it after changing one.
 | `PROOFMARK_TRANSCRIPTS` | Globs of the Claude Code project folders metrics reads, separated by `:` (`;` on Windows). | Claude Code's folders for the repository and its worktrees |
 | `PROOFMARK_SUGGESTIONS_DB` | The suggestion box's SQLite database. | `~/.claude/proofmark-suggestions.db` |
 | `PROOFMARK_PYTHON` | The Python 3.11+ that `check-weakened` uses to read `.proofmark.toml`. | `python3`, else `python` |
+| `PROOFMARK_TEST_PYTHON` | The Python this machine's tests run with (one that has their packages, such as Playwright). `select_tests`' commands and the commands `revert_proof`, `test_first`, `verify` and `check_coverage` run use it for `python`/`python3`, with its folder first on `PATH`. A path that isn't a file is refused. | unset: the `python3` on `PATH` |
+| `PROOFMARK_LONG_CHECK_PARALLEL` | How many long-check parts this machine runs at once. Wins over `long_check.parallel` without a re-trust; a value that isn't a whole number of 1 or more is ignored. | `long_check.parallel` |
+| `PROOFMARK_SECOND_OPINION_MODEL` | The agy model id `models` tries first for the `second-opinion` role, picked even when `agy models` doesn't list it, while its group has quota. | the role's list |
 | `PROOFMARK_AGY_CLI` | The Antigravity CLI. | `agy` on PATH, else `~/.local/bin/agy` |
 | `PROOFMARK_CLAUDE_MODELS` | The Claude Code models `models` may pick or offer, e.g. `opus,sonnet,haiku`. | `fable,opus,sonnet,haiku` |
 | `PROOFMARK_CLAUDE_SHORT` | Set while Claude usage is short: `models` prefers Antigravity for `implement` and `fix` even when its pick is a Gemini model. Without it, they prefer Antigravity only for its Claude models. | unset |
@@ -462,7 +467,7 @@ shell can still run anything you let it run.
 
 | Tool or step | What it runs |
 |---|---|
-| `revert_proof`, `test_first` | The `test_command` the caller passes, with `sh -c`, in a temporary worktree. Any caller of the server can run any command this way. |
+| `revert_proof`, `test_first` | The `test_command` the caller passes, with `sh -c`, in a temporary worktree (with `PROOFMARK_TEST_PYTHON` set, its `python`/`python3` is that interpreter). Any caller of the server can run any command this way. |
 | `check_coverage` | `coverage.command`, in the checkout, only when the file is trusted. |
 | `delegate_start` | `agy` in a new worktree, only when delegation is on. |
 | `models` | `agy`, to list models and quota, only when delegation is on. |
@@ -470,7 +475,7 @@ shell can still run anything you let it run.
 | `check_weakened`, `review_package` | The plugin's own shell scripts, which run `git`, `grep`, `awk` and Python. |
 | `verify` | The selected tests' command (from a trusted file, or the `test_command` the caller passes), with `sh -c`, in a temporary worktree; then `revert_proof` or `test_first`. |
 | The gates skill | Your agent runs the project's test, long-check, app-test and deploy commands; from an untrusted file, only with your OK. |
-| The model-routing hook | `python3` (or `python`) on `hooks/route_agent.py`, before every Agent call in Claude Code. It runs none of the project's commands. To read the project's `.proofmark.toml` (only to raise a review's model, so an untrusted file can't lower one) it runs `git` in the session's folder, and it reads a diff file a review's prompt names. The risk check needs Python 3.11 and is skipped on older ones. |
+| The model-routing hook | `python3` (or `python`) on `hooks/route_agent.py`, before every Agent call in Claude Code. It can refuse a Superpowers call, naming the fields to resend, and never changes one. It runs none of the project's commands. To read the project's `.proofmark.toml` (only to raise a review's model, so an untrusted file can't lower one) it runs `git` in the session's folder, and it reads a diff file a review's prompt names. The risk check needs Python 3.11 and is skipped on older ones. |
 
 Because any caller can run commands, who can reach the server matters.
 

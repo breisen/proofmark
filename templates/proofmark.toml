@@ -95,7 +95,7 @@
 #command = ""
 # A command that prints the part names, one per line.
 #list_parts = ""
-# How many parts run at once.
+# How many parts run at once. PROOFMARK_LONG_CHECK_PARALLEL sets it for one machine.
 #parallel = 4
 # Changes that need the slow suite (a regex). select_tests notes it.
 #paths = ""

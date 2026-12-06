@@ -9,8 +9,10 @@ Superpowers implementer, task reviewer, re-reviewer or code reviewer), then:
   project's `review.risks`;
 - never lowers a model, never picks Fable, and leaves every other agent alone.
 
-A changed call is returned whole as `updatedInput` (Claude Code replaces the input with it rather than merging), with
-no permission decision, so the call's permission prompts are unchanged. Every Agent call is logged to
+A call that needs a change is refused, never rewritten: the refusal names the fields to resend (the stage's lean
+agent as `subagent_type`, and the model), and the resend goes ahead untouched. Claude Code's auto mode reviews a call
+before hooks run and refuses one a hook changed afterwards, so a rewrite cost the same round trip without saying what
+to send. A lead that passes the lean agent and model from the start is never refused. Every Agent call is logged to
 $PROOFMARK_ROUTING_LOG (default ~/.claude/proofmark-routing.jsonl) with its stage and what was done. PROOFMARK_OFF
 containing `routing` turns it off. Any error leaves the call unchanged.
 
@@ -63,13 +65,15 @@ def norm(model) -> str | None:
 
 
 def stage_of(table: dict, call: dict) -> str:
-    if call.get("subagent_type", "general-purpose") != "general-purpose":
-        return "other"  # typed agents (Explore, plugin agents) carry their own models
+    typ = call.get("subagent_type", "general-purpose")
+    lean = {st.get("agent") for st in table["stages"].values() if st.get("agent")}
+    if typ != "general-purpose" and typ not in lean:
+        return "other"  # typed agents (Explore, other plugin agents) carry their own models
     # Descriptions first: a stage's own description wins over another stage's words quoted inside a prompt.
     for field in ("description", "prompt"):
         for name, st in table["stages"].items():
             pattern = st.get("match", {}).get(field)
-            if pattern and re.search(pattern, str(call.get(field, ""))):
+            if pattern and re.search(pattern, str(call.get(field, ""))) and typ in ("general-purpose", st.get("agent")):
                 return name
     return "other"
 
@@ -179,20 +183,25 @@ def main() -> int:
     except Exception as e:  # weakened: fail open, the call goes ahead unchanged and the error is logged
         write_log({**entry, "stage": None, "model_out": None, "action": "error", "error": repr(e)[:200], "risk": []})
         return 0
-    # stage_of only names a stage for general-purpose calls (or a type left out), so a typed agent is never swapped.
+    # stage_of only names a stage for general-purpose calls (or a type left out) and the stage's own lean agent, so
+    # another typed agent is never swapped.
     agent = lean_agent(table, stage) if stage != "other" and "lean_agents" not in off else None
+    if agent == call.get("subagent_type"):
+        agent = None  # already the lean agent
     if "routing" in off and (model or agent):
         write_log({**entry, "stage": stage, "model_out": None, "agent_out": None, "action": "off", "would": model,
                    "would_agent": agent, "risk": risks})
         return 0
     write_log({**entry, "stage": stage, "model_out": model, "agent_out": agent, "action": action, "risk": risks})
     if model or agent:
-        updated = {**call}
-        if model:
-            updated["model"] = model
-        if agent:
-            updated["subagent_type"] = agent
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": updated}}))
+        fields = {**({"subagent_type": agent} if agent else {}), **({"model": model} if model else {})}
+        why = ([f"it runs as {agent}, which starts with a short tool list"] if agent else []) + \
+              ([f"its model is {model} ({action} by the stage's routing{', a risk path: ' + ', '.join(risks) if risks else ''})"]
+               if model else [])
+        reason = (f"proofmark routing: this is a Superpowers {stage} call; {'; '.join(why)}. Resend the same call with "
+                  "only these fields changed (and pass them from the start next time):\n" + json.dumps(fields))
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                 "permissionDecisionReason": reason}}))
     return 0
 
 

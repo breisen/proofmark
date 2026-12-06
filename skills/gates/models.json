@@ -65,9 +65,9 @@
       "role": "second-opinion",
       "what": "One extra reviewer from another model family, beside pr-review or closing-check reviewers. It gets the same review package.",
       "claude": [],
-      "antigravity": ["gemini-4-carbon-high", "gemini-4-hydrogen-high", "gemini-4-neon-high"],
+      "antigravity": ["gemini-4-neon-medium", "gemini-4-hydrogen-high", "gemini-4-neon-high", "gemini-4-carbon-high"],
       "antigravity_when": "always, when the project sets `delegate.enabled`, Antigravity is signed in and the Gemini group has quota: a different family misses different things",
-      "why": "Its value is being a different family, so never a Claude model through Antigravity. Carbon is Google's strongest Gemini 4 model and the only one that found all five planted bugs in the trial; it is slow (about six minutes on a small diff), which doesn't matter beside a review round. Hydrogen found as many as Neon in a third of the time, so it is the fallback. Google publishes no code-review benchmark for any of them."
+      "why": "Its value is being a different family, so never a Claude model through Antigravity. Neon at medium effort first: on a Sanguity security batch (2026-12-06) it found two real Important issues the Opus final review missed, in six minutes, while Carbon took 33 minutes and about 96% of the five-hour Gemini quota on one whole-branch package. Hydrogen found as many planted bugs as Neon in a third of the time, so it is the fallback; Carbon, Google's strongest Gemini 4 model and the only one that found all five planted bugs in the first trial, is last for its cost. Google publishes no code-review benchmark for any of them. A machine can name its own pick in PROOFMARK_SECOND_OPINION_MODEL."
     },
     {
       "role": "implement",

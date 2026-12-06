@@ -6,6 +6,34 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+From the Sanguity batch 2 session's report (suggestion box #16, #34, #35, #36, #45 to #49).
+
+### Changed
+
+- **The routing hook refuses instead of rewriting.** A Superpowers call that needs the lean agent or another model is
+  refused with the fields to resend, and the resend goes ahead untouched. Auto mode refused the rewritten call anyway
+  (the hook changed it after review), which cost a dispatch a session without saying what to send. The hook now
+  routes a call that already names `proofmark:sp-implementer` or `proofmark:sp-reviewer`, and the gates skill tells
+  the lead to pass those from the start.
+- **The second opinion starts with `gemini-4-neon-medium`**, then Hydrogen, Neon high and Carbon. Neon at medium
+  found two real Important issues the final review missed in six minutes; Carbon took 33 minutes and most of a
+  five-hour Gemini quota on one package.
+- **The gates skill** says to plan a pull request per task when tasks are independent.
+- **`sp-implementer`** stays on its branch (no `git checkout`/`switch`/`worktree`, the branch checked before each
+  commit) and checks its change against the project's `review.actors` before reporting.
+
+### Added
+
+- `PROOFMARK_TEST_PYTHON`: the interpreter for `python`/`python3` in every test command the tools build or run.
+- `PROOFMARK_LONG_CHECK_PARALLEL`: how many long-check parts this machine runs at once, without a re-trust.
+- `PROOFMARK_SECOND_OPINION_MODEL`: this machine's second-opinion model.
+- `review_package` writes its risks and deleted guards into the review file, before the diff.
+- `delegate_start` with `kind="review"` adds a standard TASK or OUTPUT line when the brief has none.
+
+### Fixed
+
+- `check_weakened` no longer flags a broad `except` whose body ends in a bare `raise`.
+
 ## 0.8.0 - 2026-12-06
 
 ### Added

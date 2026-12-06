@@ -50,9 +50,11 @@ DEFAULT_CLASSES = [c for c in CLASS_IDS if c not in UI_CLASSES]
 DERIVED_KEYS = ("project.name", "project.github_repo", "project.default_branch")
 
 # An environment variable that, when set and not empty, wins over the key. A list key's variable holds its items
-# separated by os.pathsep (":", ";" on Windows).
+# separated by os.pathsep (":", ";" on Windows); an int key's must be a whole number in range, or it is ignored.
 ENV_OVERRIDES = {"deploy.dev_command": "PROOFMARK_DEV_DEPLOY", "deploy.dev_url": "PROOFMARK_DEV_URL",
-                 "metrics.transcripts": "PROOFMARK_TRANSCRIPTS"}
+                 "metrics.transcripts": "PROOFMARK_TRANSCRIPTS",
+                 # how many parts this machine runs at once is the machine's, not a project rule
+                 "long_check.parallel": "PROOFMARK_LONG_CHECK_PARALLEL"}
 
 # The longest a delegated job may run, in minutes (delegate.timeout_minutes and delegate_start's argument).
 MAX_TIMEOUT_MINUTES = 24 * 60
@@ -838,14 +840,19 @@ class Config:
     @property
     def overridden(self) -> dict[str, str]:
         """Keys an environment variable currently overrides: key -> variable name."""
-        return {k: env for k, env in ENV_OVERRIDES.items() if os.environ.get(env, "").strip()}
+        return {k: env for k, env in ENV_OVERRIDES.items() if self._env_value(k) is not None}
 
     @staticmethod
     def _env_value(key: str) -> Any:
-        """The value ENV_OVERRIDES' variable gives `key`: the text, or for a list key its items split on os.pathsep."""
-        raw = os.environ[ENV_OVERRIDES[key]].strip()
+        """The value ENV_OVERRIDES' variable gives `key`: the text, for a list key its items split on os.pathsep, for
+        an `int>=1` key the number. None when the variable is unset, empty, or not a valid value."""
+        raw = os.environ.get(ENV_OVERRIDES[key], "").strip()
+        if not raw:
+            return None
         if SCHEMA[key].startswith("list["):
             return [x.strip() for x in raw.split(os.pathsep) if x.strip()]
+        if SCHEMA[key] == "int>=1":
+            return int(raw) if raw.isdigit() and int(raw) >= 1 else None
         return raw
 
     def as_dict(self) -> dict:
@@ -858,7 +865,7 @@ class Config:
     def get(self, key: str, default: Any = _MISSING) -> Any:
         """A value by dotted key ("tests.run_one") or a whole table ("tests"). KeyError for a key that doesn't exist,
         unless `default` is given."""
-        if key in ENV_OVERRIDES and os.environ.get(ENV_OVERRIDES[key], "").strip():
+        if key in ENV_OVERRIDES and self._env_value(key) is not None:
             return self._env_value(key)
         v = _get(self._values, key)
         if v is _MISSING:

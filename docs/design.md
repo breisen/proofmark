@@ -22,8 +22,9 @@ HTTP server, public releases, signed binaries. Each can come back later; none sh
 
 What this removes compared with the Python build: `bootstrap.py` and multi-client `connect`, the HTTP transport (and
 with it bearer tokens and DNS-rebinding checks), the `/mcp/dev` endpoint, the portable skill copies, cargo-dist
-installers for other users. The Python build has about 8,600 lines of code and 7,700 of tests; the target for 1.0 is
-well under the 11–13.5k lines rust-port.md estimated for a full port.
+installers for other users. The Python build has about 8,900 lines of code and 7,500 of tests. With what the design
+phase added, 1.0 is about 15,000 lines of Rust and 10,000 of tests ([build-plan.md](build-plan.md)), more than
+rust-port.md's 11–13.5k for a full port.
 
 ## 2. Evidence
 
@@ -290,4 +291,5 @@ Decided by the owner on 2026-12-06:
 
 Open:
 
-1. **Size:** with the additions, check 1.0's scope against §1's target with a per-phase build plan before coding.
+1. **Release split** ([build-plan.md](build-plan.md)): 1.0 replaces Python (about 15,000 lines); the gateway, `ci
+   local` and fuller CI triage follow in 1.1. Or everything in 1.0?

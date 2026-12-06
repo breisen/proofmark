@@ -170,6 +170,13 @@ flowchart LR
   off by default, and every record notes which were on, so reports compare with and without each.
 - **The post-mortem** records what got in an agent's way in a local suggestion box. It runs only where a project's
   own AGENTS.md or CLAUDE.md asks for it, or when you ask.
+- **Model routing** (Claude Code): a hook on every Agent call picks the subagent's model from
+  [hooks/routing.json](hooks/routing.json). It recognises Superpowers' implementer, task reviewer, re-reviewer and
+  code reviewer by their descriptions and prompts, fills in the stage's model when the call names none (an omitted
+  model inherits the session's, usually the most expensive), raises one below the stage's floor or below Opus for a
+  review whose prompt names a path in the project's `review.risks`, and never lowers a model or picks Fable. Other
+  agents are left alone. It changes only the call's `model`, not its permission prompt, and logs every Agent call with
+  its stage to `~/.claude/proofmark-routing.jsonl`. `PROOFMARK_OFF=routing` turns it off.
 
 ### The workflow, step by step
 
@@ -446,6 +453,8 @@ it after changing one.
 | Variable | What it is | Default |
 |---|---|---|
 | `PROOFMARK_REPO` | The project checkout the tools use when a call names no `repo`. | none |
+| `PROOFMARK_ROUTING_LOG` | Where the model-routing hook logs each Agent call: stage, model in and out, action. | `~/.claude/proofmark-routing.jsonl` |
+| `PROOFMARK_OFF` | A comma list of behaviours to turn off; `routing` turns the model-routing hook off (it still logs what it would have picked). | empty |
 | `PROOFMARK_TRUST_FILE` | The trust store: hashes of the `.proofmark.toml` files you have trusted. | `~/.config/proofmark/trusted.json` on every platform |
 | `PROOFMARK_MCP_PORT`, `PROOFMARK_MCP_HOST` | Where the HTTP server listens. Any host but loopback needs `PROOFMARK_MCP_TOKEN`. | `8766`, `127.0.0.1` |
 | `PROOFMARK_MCP_TOKEN` | When set, every HTTP request needs `Authorization: Bearer <token>`. Required off loopback. | unset |
@@ -505,6 +514,7 @@ shell can still run anything you let it run.
 | `github_issues`, `metrics_report` with `github` | `gh`, read-only. |
 | `check_weakened`, `review_package` | The plugin's own shell scripts, which run `git`, `grep`, `awk` and Python. |
 | The workflow skill | Your agent runs the project's test, long-check, app-test and deploy commands; from an untrusted file, only with your OK. |
+| The model-routing hook | `python3` (or `python`) on `hooks/route_agent.py`, before every Agent call in Claude Code. It runs no project command; it reads the project's `.proofmark.toml` only to raise a review's model, so an untrusted file can't lower one. |
 
 Because any caller can run commands, who can reach the server matters.
 
@@ -538,6 +548,7 @@ That is a machine setting, never a repository key, and every result reports whic
 | `~/.cache/proofmark/delegate/` | each job's `job.json` (with the full prompt and agy's arguments), `prompt.md` and logs; the models cache | `delegate_start`, `models` |
 | `~/.claude/proofmark-metrics.jsonl` | logged review rounds and escaped bugs | `metrics_round`, `metrics_escaped` |
 | `~/.claude/proofmark-suggestions.db` | post-mortem entries, only where the post-mortem is used | the `suggestion-box` script |
+| `~/.claude/proofmark-routing.jsonl` | each Agent call's stage, description (first 120 characters), model in and out | the model-routing hook |
 | `~/.proofmark/handoff/<project>/` | handoff notes, when a session ends mid-task and there's no tracking issue or ledger | the agent |
 | The plugin's folder | the `.venv` and `uv.lock` that `uv run` creates | uv |
 | This repository's folder | `.venv`, `.proofmark-mcp/state.json` and `server.log` | `bootstrap.py` |
@@ -580,6 +591,7 @@ again. `--repo` is remembered in `.proofmark-mcp/state.json`.
 | Workflow skill | loaded as `proofmark:workflow` in a repository with a `.proofmark.toml`; the core, then each step's section file as it comes | copied to the checkout's `.agents/skills/proofmark`; Antigravity and Codex load it from there | copied the same way; tell the agent to read it (below) |
 | Role agents | `proofmark:implementer`, `fixer`, `reviewer`, `verifier`, `check-runner`, used with `experiments.role_agents` | none: briefs from [lean-brief.md](skills/workflow/lean-brief.md) (the `brief` tool's text is task-only, for the role agents) | the same |
 | Post-mortem | only where the project's instructions ask, or you ask | the same; copied beside the workflow skill | the same |
+| Model routing | the hook on every Agent call | no: it is a Claude Code hook | no |
 | Token metrics | yes | no: metrics read Claude Code transcripts only | no |
 
 Gemini CLI, Cursor and Copilot don't load skills from `.agents/skills`, so tell them, in your prompt or their own

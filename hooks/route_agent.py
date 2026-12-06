@@ -1,0 +1,154 @@
+"""PreToolUse hook for the Agent tool: picks a subagent's model from hooks/routing.json.
+
+Claude Code runs it before every Agent call, with the call as JSON on stdin. It recognises the call's stage (a
+Superpowers implementer, task reviewer, re-reviewer or code reviewer), then:
+
+- fills in the stage's default model when the call names none (an omitted model inherits the session's, usually the
+  most expensive);
+- raises a model below the stage's floor, or below the risk floor when a review's prompt names a path matching the
+  project's `review.risks`;
+- never lowers a model, never picks Fable, and leaves every other agent alone.
+
+A changed call is returned whole as `updatedInput` (Claude Code replaces the input with it rather than merging), with
+no permission decision, so the call's permission prompts are unchanged. Every Agent call is logged to
+$PROOFMARK_ROUTING_LOG (default ~/.claude/proofmark-routing.jsonl) with its stage and what was done. PROOFMARK_OFF
+containing `routing` turns it off. Any error leaves the call unchanged.
+
+Standard library only, so it runs on any python3 without the plugin's environment.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TABLE = HERE / "routing.json"
+CONFIG = HERE.parent / "skills" / "workflow" / "scripts" / "proofmark_config.py"
+PATH_TOKEN = re.compile(r"[\w.\-]+(?:/[\w.\-]+)+|[\w\-]+\.[A-Za-z]{1,6}\b")
+
+
+def log_path() -> Path:
+    env = os.environ.get("PROOFMARK_ROUTING_LOG", "").strip()
+    return Path(os.path.expanduser(env)) if env else Path.home() / ".claude" / "proofmark-routing.jsonl"
+
+
+def write_log(entry: dict) -> None:
+    try:
+        p = log_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, sort_keys=True) + "\n")
+    except OSError:
+        pass  # logging never blocks an agent
+
+
+def norm(model) -> str | None:
+    """A model as one of the table's names: an alias, or a full id such as claude-opus-5-5."""
+    if not isinstance(model, str) or not model.strip():
+        return None
+    m = model.lower()
+    for name in ("haiku", "sonnet", "opus", "fable"):
+        if name in m:
+            return name
+    return m
+
+
+def stage_of(table: dict, call: dict) -> str:
+    if call.get("subagent_type", "general-purpose") != "general-purpose":
+        return "other"  # typed agents (Explore, plugin agents) carry their own models
+    for name, st in table["stages"].items():
+        for field, pattern in st.get("match", {}).items():
+            if re.search(pattern, str(call.get(field, ""))):
+                return name
+    return "other"
+
+
+def risks_named(cwd: str, prompt: str) -> list[str]:
+    """The project's review.risks whose paths match a path the prompt names. Read only to raise a model, so an
+    untrusted or broken settings file can't lower anything; any problem reading it means no risk found."""
+    try:
+        spec = importlib.util.spec_from_file_location("proofmark_config_hook", CONFIG)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        risks = mod.load(cwd).get("review.risks") or []
+    except Exception:
+        return []
+    paths = PATH_TOKEN.findall(prompt)
+    hit = []
+    for r in risks:
+        try:
+            rx = re.compile(r["paths"])
+        except (re.error, KeyError, TypeError):
+            continue
+        if any(rx.search(p) for p in paths):
+            hit.append(r.get("name", r["paths"]))
+    return hit
+
+
+def decide(table: dict, call: dict, cwd: str) -> tuple[str, str | None, str, list[str]]:
+    """(stage, model to set or None, action, risks)."""
+    order = table["order"]
+    rank = {m: i for i, m in enumerate(order)}
+    stage = stage_of(table, call)
+    if stage == "other":
+        return stage, None, "kept", []
+    st = table["stages"][stage]
+    have = norm(call.get("model"))
+    floors = [st.get("floor")]
+    risks: list[str] = []
+    rf = table.get("risk_floor") or {}
+    if stage in rf.get("stages", []):
+        risks = risks_named(cwd, str(call.get("prompt", "")))
+        if risks:
+            floors.append(rf.get("model"))
+    floor = max((f for f in floors if f in rank), key=rank.get, default=None)
+    if have is None:
+        want = st.get("default")
+        if floor and (want not in rank or rank[want] < rank[floor]):
+            want = floor
+        if want == "fable" or want not in rank:
+            return stage, None, "kept", risks
+        return stage, want, "filled", risks
+    if floor and have in rank and rank[have] < rank[floor] and floor != "fable":
+        return stage, floor, "raised", risks
+    return stage, None, "kept", risks
+
+
+def main() -> int:
+    try:
+        event = json.loads(sys.stdin.read())
+    except (ValueError, OSError):
+        return 0
+    if not isinstance(event, dict) or event.get("tool_name") not in ("Agent", "Task"):
+        return 0
+    call = event.get("tool_input")
+    if not isinstance(call, dict):
+        return 0
+    entry = {"ts": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
+             "session_id": event.get("session_id"), "agent_id": event.get("agent_id"), "cwd": event.get("cwd"),
+             "subagent_type": call.get("subagent_type", "general-purpose"),
+             "description": str(call.get("description", ""))[:120], "model_in": call.get("model")}
+    off = {x.strip() for x in os.environ.get("PROOFMARK_OFF", "").split(",")}
+    try:
+        table = json.loads(TABLE.read_text(encoding="utf-8"))
+        stage, model, action, risks = decide(table, call, event.get("cwd") or os.getcwd())
+    except Exception as e:  # the hook must never break an agent call
+        write_log({**entry, "stage": None, "model_out": None, "action": "error", "error": repr(e)[:200], "risk": []})
+        return 0
+    if "routing" in off and model:
+        write_log({**entry, "stage": stage, "model_out": None, "action": "off", "would": model, "risk": risks})
+        return 0
+    write_log({**entry, "stage": stage, "model_out": model, "action": action, "risk": risks})
+    if model:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                 "updatedInput": {**call, "model": model}}}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

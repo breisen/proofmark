@@ -6,10 +6,13 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
-From the suggestion box (#17, #65, #66, #67, #68).
+## 0.10.0 - 2026-12-07
+
+From the suggestion box (#17, #65, #66, #67, #68), and a README overview.
 
 ### Added
 
+- README: "At a glance", a change's five points and the parts that act at each.
 - `delegate_start` returns `watch`, a command the lead runs in the background: it ends when the job does, so a finished
   review is noticed without polling. The gates skill says to use it.
 

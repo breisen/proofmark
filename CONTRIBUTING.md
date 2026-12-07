@@ -75,7 +75,8 @@ Run them with the `.venv` Python from the repository root:
 Tests point `PROOFMARK_TRUST_FILE` at a temporary store and never touch yours. The trust store keys on content, so two
 tests that write the same `.proofmark.toml` text share trust: give a file meant to be untrusted its own content.
 
-The suite runs on Linux and on Windows 11. macOS is untested until CI runs there; reports of failures on it are
+CI ([.github/workflows/tests.yml](.github/workflows/tests.yml)) runs the suite on Linux and Windows, on Python 3.11
+and 3.13, for every pull request and every push to main. macOS is untested; reports of failures on it are
 welcome.
 
 ## Before a pull request

@@ -122,7 +122,7 @@ for Claude Code with Superpowers; its tools also work over MCP from other agents
 MIT licensed. The version is 0.x, so settings keys, tool names and environment variables may still change between
 minor versions; [CHANGELOG.md](CHANGELOG.md) says when they do.
 
-**Platforms.** The test suite runs on Linux and on Windows 11 (with Git for Windows' `sh`).
+**Platforms.** CI runs the test suite on Linux and Windows (with Git for Windows' `sh`), on Python 3.11 and 3.13.
 
 ## Quick start
 

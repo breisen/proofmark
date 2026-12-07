@@ -5,6 +5,34 @@ Know when your coding agent's "done" is really done. proofmark sits beside
 the fix, nothing was quietly weakened on the way, each subagent ran on the model its job needs, and you can see what
 the change cost.
 
+## At a glance
+
+Superpowers runs the work; proofmark checks it at fixed points and measures what it cost. A change goes through
+five points, and a hook picks each subagent's model along the way:
+
+```mermaid
+flowchart LR
+  S["1 · Session start<br/>CI status, settings"] --> W["2 · The work<br/>Superpowers' tasks<br/>and reviews"]
+  W --> V["3 · Before 'done'<br/>tests, revert proof,<br/>nothing weakened"]
+  V --> M["4 · Before merge<br/>final review,<br/>slow suites"]
+  M --> L["5 · Afterwards<br/>cost, escaped bugs,<br/>suggestion box"]
+  L -. "you fix the causes" .-> S
+```
+
+| Part | What it is | When it acts |
+|---|---|---|
+| [Gates skill](skills/gates/SKILL.md) | Short instructions: which check to run at each point, and what blocks | Session start, before "done", before merge |
+| [MCP tools](#mcp-tools) | The checks themselves, run against git in scratch worktrees | When the skill calls them |
+| [Routing hook](#how-it-works) | A Claude Code hook on every subagent call | Each time a subagent starts |
+| Lean agents | Superpowers' implementer and reviewers with short tool lists | Every task and review |
+| [`.proofmark.toml`](#proofmarktoml) | The project's settings and test commands, which you trust once | Read by every tool |
+| [Second opinion](#delegation-to-antigravity) (optional) | A review from Gemini through Antigravity, another model family | The final review |
+| [Metrics](#measuring) | Cost per change and the bugs that got past review | When you look back over a run of work |
+| [Suggestion box](#the-post-mortem-and-the-suggestion-box) | Agents' notes on what slowed them | After each task; you review it |
+
+The checks run on your machine and their records stay there; only the optional second opinion and reading GitHub
+reach outside. The details are under [How it works](#how-it-works).
+
 ## Why
 
 Coding agents finish changes that look done and aren't. The new test passes whether or not the fix is there. A check

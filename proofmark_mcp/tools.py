@@ -938,9 +938,15 @@ def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo =
         missing = [re.search(r"No module named '?([\w.]+)", x["output"] or "") for x in (reverted, restored)]
         if all(missing) and missing[0].group(1) == missing[1].group(1):
             suggestion = cfg.get("tests.run_one").replace("{files}", " ".join(shlex.quote(p) for p in tests)) \
-                if tests and cfg.trusted else "the project's tests.run_one (project_config)"
-            problems.append(f"both runs failed with `No module named {missing[0].group(1)}`: the test command can't "
-                            f"run here, so nothing was tested. Try {suggestion}")
+                if tests and cfg.trusted else None
+            mod = missing[0].group(1)
+            if suggestion and with_test_python(suggestion) != command:
+                hint = f"Try `{suggestion}`"
+            else:  # the project's own command is the one that failed: the interpreter lacks the module
+                hint = (f"The interpreter that ran it has no {mod}: set PROOFMARK_TEST_PYTHON to one that does, or "
+                        "use the project's tests.run_one (project_config)")
+            problems.append(f"both runs failed with `No module named {mod}`: the test command can't run here, so "
+                            f"nothing was tested. {hint}")
     caveats = []
     new = [p for p in code if p not in in_base]
     if new and red:

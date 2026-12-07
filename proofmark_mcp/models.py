@@ -366,10 +366,10 @@ def models(role: Annotated[str | None, Field(description="one role of the table;
     models.ask_first is offered, never picked: ask the owner first. A role with no pick carries a note saying what to
     do (second-opinion: skip it and say so in the report)."""
     # Antigravity's pick follows the role's antigravity_when and skips any usage group under 20% left. agy is asked at
-    # most every ten minutes unless refresh is true, and not while a delegated job runs. A `role` the project's own
-    # table lacks but the bundled table has (pr-verifier, for a table from before 0.4.0) comes from the bundled table,
-    # with a note saying so. `model` and `effort` are null for a role with no Claude pick (second-opinion is another
-    # family's).
+    # most every ten minutes (sooner once a delegated job has started since) unless refresh is true, and not while a
+    # delegated job runs. A `role` the project's own table lacks but the bundled table has (pr-verifier, for a table
+    # from before 0.4.0) comes from the bundled table, with a note saying so. `model` and `effort` are null for a role
+    # with no Claude pick (second-opinion is another family's).
     cfg = project_config(repo)
     path = roles_file(cfg)
     table = load_roles(path)

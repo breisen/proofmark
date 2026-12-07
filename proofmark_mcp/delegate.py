@@ -524,6 +524,11 @@ agents. End your reply with the OUTPUT the brief asks for, in plain text, with n
 """
 
 
+def now_utc_iso() -> str:
+    """Now in UTC as agy usage writes its reset times (2026-12-11T05:20:03Z), so the two compare as text."""
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _launch_runner(d: Path) -> dict:
     """Start the runner through a short-lived middle process (delegate_runner --spawn), so the runner is nobody's
     child: a client that kills this server's process tree doesn't reach it. Returns the runner's {"pid", "started"}."""
@@ -618,7 +623,9 @@ def delegate_start(brief: Annotated[str, Field(description="the task, or for kin
         from .models import cached, group_of, quota_left
         last = cached()
         if last and last.get("usage"):
-            ok, why = quota_left(group_of(model), last["usage"])
+            # A reading whose window has reset since says nothing about now.
+            current = [u for u in last["usage"] if not u.get("resets") or str(u["resets"]) > now_utc_iso()]
+            ok, why = quota_left(group_of(model), current)
             if not ok:
                 raise ToolError(f"{model}: {why} at the last check ({last.get('checked_at') or 'the models tool'}), so "
                                 "agy would fail at once. Pick another model with the models tool (refresh=true asks "
@@ -665,7 +672,8 @@ def delegate_start(brief: Annotated[str, Field(description="the task, or for kin
         if isinstance(e, ToolError):
             raise
         raise ToolError(f"couldn't start the job: {type(e).__name__}: {e}") from e
-    watch = " ".join(shlex.quote(x) for x in (sys.executable, "-m", "proofmark_mcp.delegate_wait", str(d), job,
+    # -P: never import from the folder the lead runs it in (a project's secrets.py or mcp/ would shadow a module).
+    watch = " ".join(shlex.quote(x) for x in (sys.executable, "-P", "-m", "proofmark_mcp.delegate_wait", str(d), job,
                                                 str(timeout + 300)))
     return {"job": job, "kind": kind, "branch": branch, "worktree": str(wt), "base": b, "pid": runner["pid"], "dir": str(d),
             "timeout_minutes": timeout_minutes, "warnings": warnings, "watch": watch,

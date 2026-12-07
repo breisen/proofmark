@@ -247,6 +247,8 @@ def test_python() -> str | None:
     if not raw:
         return None
     p = os.path.abspath(os.path.expanduser(raw))  # absolute (commands run in temporary worktrees), links kept (a venv)
+    if os.name == "nt":
+        p = p.replace("\\", "/")  # sh (Git Bash) reads C:/x/python.exe as it is; backslashes would need quoting
     if not os.path.isfile(p):
         raise ToolError(f"{TEST_PYTHON_ENV} is {raw}, which isn't a file; set it to the Python the tests run with")
     if shlex.quote(p) != p:

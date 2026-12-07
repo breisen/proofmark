@@ -1090,6 +1090,7 @@ class InterleavedProofs(unittest.TestCase):
         self.assertTrue(all("line" not in x for x in r["results"]), r["results"])
         self.assertIn("malformed proof", t.revert_proofs.__doc__)
 
+    @unittest.skipIf(os.name == "nt", "Windows forbids * in a file name")
     def test_a_file_name_is_never_a_pattern(self):
         # Review: a fix file named `t*` matched tests/test_a.py as a pathspec, so the test was reverted too and a fix
         # with no code in it "proved".
@@ -1322,6 +1323,7 @@ class RoundB2(unittest.TestCase):
         self.addCleanup(lambda: os.path.exists(r["path"]) and os.remove(r["path"]))
         return r
 
+    @unittest.skipIf(os.name == "nt", 'Windows forbids " in a file name')
     def test_a_path_with_a_space_keeps_its_name(self):
         # MCP test round b3/w2: git ends a ---/+++ name holding a space with a TAB, which stayed in the name.
         toml = ("[tests]\nline_rules = [{paths = '^src/', lines = 'assert', tests = [\"tests/test_x.py\"], "
@@ -1412,8 +1414,10 @@ class RoundB2(unittest.TestCase):
         # MCP test round w3: `echo python` and `grep -r python3 src` had the word rewritten too.
         shim = self.tmp / "py"
         shim.write_text("", encoding="utf-8")
-        s = str(shim)
-        with mock.patch.dict(os.environ, {"PROOFMARK_TEST_PYTHON": s}):
+        with mock.patch.dict(os.environ, {"PROOFMARK_TEST_PYTHON": str(shim)}):
+            s = t.test_python()  # the form commands get: forward slashes on Windows, which sh reads as they are
+            if os.name == "nt":
+                self.assertNotIn("\\", s)
             for cmd, want in (
                     ("echo python", None), ("grep -r python3 src", None),
                     ("python3 -c \"print('python')\"", f"{s} -c \"print('python')\""),
@@ -1801,6 +1805,7 @@ class TrustProjectTests(unittest.TestCase):
                 if second == "accept":
                     self.assertIn(f"sha256 {rc.file_hash(f['path'])}", seen[1])
 
+    @unittest.skipIf(os.name == "nt", "Windows forbids control characters in a file name")
     def test_a_path_with_control_characters_gets_no_dialog(self):
         # A folder name can carry newlines and terminal escapes that make a dialog show a fake listing.
         f = self.untrusted()

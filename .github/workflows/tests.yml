@@ -27,6 +27,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - name: A temp folder without a short name (Windows)
+        if: runner.os == 'Windows'
+        # The runner's default TEMP is C:\Users\RUNNER~1\..., an 8.3 short name that git and Python report long, so
+        # path comparisons in the tests disagree with what the tools see.
+        run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Git identity for the fixture repositories
         run: |
           git config --global user.name "proofmark CI"

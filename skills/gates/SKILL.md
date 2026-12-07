@@ -25,6 +25,9 @@ Dispatch Superpowers' implementer as `subagent_type` `proofmark:sp-implementer` 
 `proofmark:sp-reviewer`. proofmark's routing hook refuses a general-purpose call for those stages, naming the type
 and model to resend.
 
+While a subagent works, check its branch's commits about every 30 minutes; if it has stopped or stalled, tell the
+owner at once: Claude Code can stop an agent without telling you.
+
 Plan a pull request per task when the tasks are independent, so each merges as it converges; one pull request for a
 batch only when its tasks depend on each other.
 

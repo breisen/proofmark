@@ -238,6 +238,7 @@ flowchart LR
   agents are left alone. It logs each Agent call it reads with its stage and the agent it chose to
   `~/.claude/proofmark-routing.jsonl`. If it fails or is missing, the call goes ahead unchanged.
   `PROOFMARK_OFF=routing` turns it off; `PROOFMARK_OFF=lean_agents` keeps general-purpose but still routes models.
+  `PROOFMARK_REVIEW_FLOOR=sonnet` runs per-task reviews on Sonnet on your machine; risk paths still take Opus.
 - **Second opinions** from another model family: `models` picks a Gemini model when Antigravity's quota allows, and
   `delegate_start` with `kind="review"` runs it (see [Delegation to Antigravity](#delegation-to-antigravity)).
 - **Metrics** read Claude Code's transcripts on your machine, delegated jobs' results and a log of escaped bugs, to
@@ -476,6 +477,7 @@ it after changing one.
 |---|---|---|
 | `PROOFMARK_REPO` | The project checkout the tools use when a call names no `repo`. | none |
 | `PROOFMARK_ROUTING_LOG` | Where the model-routing hook logs each Agent call: stage, model in and out, action. | `~/.claude/proofmark-routing.jsonl` |
+| `PROOFMARK_REVIEW_FLOOR` | The model for Superpowers' per-task reviews on this machine (`haiku`, `sonnet` or `opus`): their default and floor. A review that names a path in `review.risks` still runs on Opus, and the final review is unchanged. | `opus` (routing.json) |
 | `PROOFMARK_OFF` | A comma list of behaviours to turn off: `routing` turns the model-routing hook off (it still logs what it would have picked); `lean_agents` keeps Superpowers' stages on general-purpose. | empty |
 | `PROOFMARK_TRUST_FILE` | The trust store: hashes of the `.proofmark.toml` files you have trusted. | `~/.config/proofmark/trusted.json` on every platform |
 | `PROOFMARK_MCP_PORT`, `PROOFMARK_MCP_HOST` | Where the HTTP server listens. Any host but loopback needs `PROOFMARK_MCP_TOKEN`. | `8766`, `127.0.0.1` |

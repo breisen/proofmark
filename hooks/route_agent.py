@@ -14,7 +14,8 @@ agent as `subagent_type`, and the model), and the resend goes ahead untouched. C
 before hooks run and refuses one a hook changed afterwards, so a rewrite cost the same round trip without saying what
 to send. A lead that passes the lean agent and model from the start is never refused. Every Agent call is logged to
 $PROOFMARK_ROUTING_LOG (default ~/.claude/proofmark-routing.jsonl) with its stage and what was done. PROOFMARK_OFF
-containing `routing` turns it off. Any error leaves the call unchanged.
+containing `routing` turns it off. PROOFMARK_REVIEW_FLOOR (haiku, sonnet or opus) sets the per-task review's default
+and floor on this machine; a review naming a risk path still runs on the risk floor. Any error leaves the call unchanged.
 
 Standard library only, so it runs on the system python3 without the plugin's environment; the risk check reads
 `.proofmark.toml` with tomllib, so it needs Python 3.11 and is skipped on older ones. Reading the settings runs `git`
@@ -143,7 +144,10 @@ def decide(table: dict, call: dict, cwd: str) -> tuple[str, str | None, str, lis
     stage = stage_of(table, call)
     if stage == "other":
         return stage, None, "kept", []
-    st = table["stages"][stage]
+    st = dict(table["stages"][stage])
+    own = norm(os.environ.get("PROOFMARK_REVIEW_FLOOR", ""))
+    if stage == "sp-task-review" and own in rank and own != "fable":
+        st["default"] = st["floor"] = own  # the machine's own task-review model; a risk path still raises it below
     have = norm(call.get("model"))
     if have is None and st.get("agent") and call.get("subagent_type") == st["agent"]:
         have = agent_model(st["agent"])  # the lean agent runs on its frontmatter's model

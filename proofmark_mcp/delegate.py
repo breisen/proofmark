@@ -558,8 +558,9 @@ def delegate_start(brief: Annotated[str, Field(description="the task, or for kin
                                    "the repository, its worktrees, the jobs folder or the system temp folder")] = None
                    ) -> dict[str, Any]:
     """Start agy (Antigravity CLI) on a brief in a new git worktree on a new branch from base, and return at once;
-    read delegate_status once you need the result. kind "review" is the second-opinion role. One job at a time per
-    machine. Refuses unless the project's .proofmark.toml sets delegate.enabled and the user has trusted that file.
+    run the returned `watch` command in the background (it ends with the job), and read delegate_status once you
+    need the result. Refuses a model whose quota the last check found spent. kind "review" is the second-opinion
+    role. One job at a time per machine. Refuses unless the project's .proofmark.toml sets delegate.enabled and the user has trusted that file.
     agy gets --dangerously-skip-permissions only when the user set PROOFMARK_AGY_SKIP_PERMISSIONS=1; otherwise it may
     stall on a prompt (the result's `permissions` says which)."""
     # The worktree gets the proofmark skills and MCP tools; read_paths' folders are added to agy's workspace. A review
@@ -614,6 +615,14 @@ def delegate_start(brief: Annotated[str, Field(description="the task, or for kin
         if known is not None and model not in known:
             warnings.append(f"{model} wasn't in `agy models` at the last check (the models tool); agy exits at once "
                             "on a model it doesn't know")
+        from .models import cached, group_of, quota_left
+        last = cached()
+        if last and last.get("usage"):
+            ok, why = quota_left(group_of(model), last["usage"])
+            if not ok:
+                raise ToolError(f"{model}: {why} at the last check ({last.get('checked_at') or 'the models tool'}), so "
+                                "agy would fail at once. Pick another model with the models tool (refresh=true asks "
+                                "again), or do the job with a Claude Code agent")
     timeout = int(timeout_minutes * 60)
     skip = skip_permissions()
     if not skip:
@@ -656,10 +665,13 @@ def delegate_start(brief: Annotated[str, Field(description="the task, or for kin
         if isinstance(e, ToolError):
             raise
         raise ToolError(f"couldn't start the job: {type(e).__name__}: {e}") from e
+    watch = " ".join(shlex.quote(x) for x in (sys.executable, "-m", "proofmark_mcp.delegate_wait", str(d), job,
+                                                str(timeout + 300)))
     return {"job": job, "kind": kind, "branch": branch, "worktree": str(wt), "base": b, "pid": runner["pid"], "dir": str(d),
-            "timeout_minutes": timeout_minutes, "warnings": warnings,
+            "timeout_minutes": timeout_minutes, "warnings": warnings, "watch": watch,
             "permissions": "skipped (PROOFMARK_AGY_SKIP_PERMISSIONS=1)" if skip else "agy's own prompts",
-            "next": f"read delegate_status(job={job!r}) once you need the result; delegate_cancel stops it"}
+            "next": f"run `watch` as a background command: it ends when the job does, so you are told without polling; "
+                    f"then read delegate_status(job={job!r}). delegate_cancel stops it"}
 
 
 # ----------------------------------------------------------------------------------------------------- status

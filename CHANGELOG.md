@@ -6,6 +6,26 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+From the suggestion box (#17, #65, #66, #67, #68).
+
+### Added
+
+- `delegate_start` returns `watch`, a command the lead runs in the background: it ends when the job does, so a finished
+  review is noticed without polling. The gates skill says to use it.
+
+### Changed
+
+- `delegate_start` refuses a model whose usage group the last check found under 20%, and `models` asks agy again
+  when a delegated job has started since its last check: a second opinion no longer fails at once on a spent quota.
+- `sp-implementer` pushes each pull request from a branch name no pull request has used, and puts a CHANGELOG line
+  after the existing line closest to its change, never at the top of the section, so parallel pull requests don't
+  conflict on every merge.
+
+### Fixed
+
+- `revert_proof` says when both runs fail with the same missing module (`No module named ...`): the test command
+  can't run here, so nothing was tested, and it suggests the project's `tests.run_one` with the test files.
+
 ## 0.9.0 - 2026-12-06
 
 From the Sanguity batch 2 session's report (suggestion box #16, #34, #35, #36, #45 to #49).

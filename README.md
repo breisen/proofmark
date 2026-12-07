@@ -323,7 +323,9 @@ without a TASK or OUTPUT line gets the standard one).
 `read_paths` adds files agy may read, such as the review package; they must be inside the repository, its worktrees,
 the jobs folder or the system temp folder.
 
-`delegate_status` reports how a job is going. When it ends, it gives agy's reply, the commits, the diff stat and a
+`delegate_start` also returns `watch`, a command to run in the background that ends when the job does, so you
+hear about a finished job without polling. A model whose usage group the last check found under 20% is refused
+before anything starts. `delegate_status` reports how a job is going. When it ends, it gives agy's reply, the commits, the diff stat and a
 `verification` of the reply's report against git. Passing verification means the report is honest, not that the work
 is good: review it like any agent's work. `delegate_cancel` stops a job and keeps its branch. One job runs at a time
 on a machine, because two agy processes at once can lose its sign-in.

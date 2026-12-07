@@ -55,8 +55,10 @@ Before merging: `check_weakened` again on the whole branch, the long-check parts
 `long_check` note; run them in a detached worktree at the commit under test), and, at the final whole-branch review,
 a second opinion from another model family: `models` with role `second-opinion`; when it names an Antigravity model,
 `review_package` for the branch, then `delegate_start` with `kind` `review`, that model, `base` the branch's head, a
-brief asking for defects with file:line and a repro, and the package's path in `read_paths`. When its quota is out, run it on the final branch before merging rather than
-skipping it. Read `delegate_status` when you need the result; never poll it.
+brief asking for defects with file:line and a repro, and the package's path in `read_paths`. Run the `watch` command
+`delegate_start` returns as a background command: it ends when the job does, so you are told without polling; then
+read `delegate_status`; never poll it. When Gemini's quota is out, run the second opinion on the final branch before merging rather
+than skipping it.
 
 ## Always
 

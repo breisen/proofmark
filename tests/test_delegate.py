@@ -432,7 +432,7 @@ class Delegate(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn(r["job"], p.stdout)
         self.assertIn("delegate_status", p.stdout)
-        self.assertIn(d.job_state(d.job_dir(r["job"]))[0], ("done", "failed"))
+        self.assertIn(d.job_state(d.jobs_dir() / r["job"])[0], ("done", "failed"))
 
     def test_a_model_whose_quota_the_last_check_found_spent_is_refused(self):
         # Suggestion box #17: a second-opinion job failed at once on a spent five-hour Gemini window.

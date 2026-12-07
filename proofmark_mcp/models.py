@@ -176,10 +176,19 @@ def known_model_ids() -> list[str] | None:
     return [m["id"] for m in c["models"]] if c else None
 
 
+def _job_since(c: dict) -> bool:
+    """Has a delegated job started since this check? It spends quota, so the check no longer says what is left."""
+    try:
+        newest = max((p.stat().st_mtime for p in d.jobs_dir().glob("*/job.json")), default=0.0)
+    except OSError:
+        return False
+    return newest > float(c.get("checked", 0))
+
+
 def query_antigravity(refresh: bool = False) -> dict:
     """What agy offers and how much quota is left: from the cache when it is under ten minutes old, else asked now."""
     c = cached()
-    if c and not refresh and time.time() - float(c.get("checked", 0)) < TTL_SECONDS:
+    if c and not refresh and time.time() - float(c.get("checked", 0)) < TTL_SECONDS and not _job_since(c):
         return {**c, "cached": True}
     try:
         agy = d.find_agy()

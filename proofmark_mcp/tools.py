@@ -935,6 +935,12 @@ def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo =
         problems.append("a run timed out; nothing is proved")
     if restored["exit"] not in (0, None):
         problems.append(f"the test fails on head too (exit {restored['exit']}): fix the test or the code first")
+        missing = [re.search(r"No module named '?([\w.]+)", x["output"] or "") for x in (reverted, restored)]
+        if all(missing) and missing[0].group(1) == missing[1].group(1):
+            suggestion = cfg.get("tests.run_one").replace("{files}", " ".join(shlex.quote(p) for p in tests)) \
+                if tests and cfg.trusted else "the project's tests.run_one (project_config)"
+            problems.append(f"both runs failed with `No module named {missing[0].group(1)}`: the test command can't "
+                            f"run here, so nothing was tested. Try {suggestion}")
     caveats = []
     new = [p for p in code if p not in in_base]
     if new and red:

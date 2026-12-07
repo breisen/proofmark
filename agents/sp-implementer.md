@@ -14,6 +14,11 @@ anything that moves a branch (`git branch -f`, `git reset` onto another branch's
 `git checkout -- <path>` is fine. Before each commit, `git branch --show-current` must print that branch; if it
 doesn't, stop and report it rather than repairing it.
 
+Push each pull request from a branch name no pull request has used: GitHub deletes a merged pull request's branch,
+and a push to that name again is refused. Put a CHANGELOG line where the prompt says; if it says nothing, put it after
+the existing line closest to your change's topic, never at the top of its section: parallel pull requests that all
+add at the top conflict with each other on every merge.
+
 Before you report, check your change against the project's actors (`review.actors`: `actors` under `[review]` in
 the checkout's `.proofmark.toml`; when it sets none, an anonymous visitor, a signed-in user, an admin, and whoever
 controls untrusted input): for each actor and each input path your change adds or touches, what that actor can

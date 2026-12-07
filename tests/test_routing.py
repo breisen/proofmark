@@ -68,6 +68,24 @@ class RouteAgent(unittest.TestCase):
         self.assertEqual(self.logged()[-1]["action"], "kept")
         self.assertEqual(self.logged()[-1]["stage"], "sp-implement")
 
+    def test_the_machine_can_lower_the_task_review_floor(self):
+        # Suggestion box #64: the owner's lighter reviews (Sonnet task reviews) without editing the plugin.
+        env = {"PROOFMARK_REVIEW_FLOOR": "sonnet"}
+        self.assertIsNone(self.run_hook(dict(SP_REVIEW, subagent_type="proofmark:sp-reviewer", model="sonnet"), env=env))
+        self.assertEqual(self.run_hook(dict(SP_REVIEW, model="haiku"), env=env)["model"], "sonnet")  # still a floor
+        self.assertEqual(self.run_hook(SP_REVIEW, env=env)["model"], "sonnet")  # and the default
+        # Not the final review, and a risk path still takes Opus.
+        self.assertEqual(self.run_hook(dict(SP_CODE_REVIEW, model="sonnet"), env=env)["model"], "opus")
+        Path(self.repo, ".proofmark.toml").write_text(
+            "[[review.risks]]\nname = \"front end\"\npaths = '^www/js/'\n", encoding="utf-8")
+        risky = dict(SP_REVIEW, prompt="Review the change to www/js/app.js", model="sonnet")
+        self.assertEqual(self.run_hook(risky, env=env)["model"], "opus")
+        # A value that isn't a model is ignored: the table's floor stands.
+        self.assertEqual(self.run_hook(dict(SP_REVIEW, model="sonnet"), env={"PROOFMARK_REVIEW_FLOOR": "gpt"})["model"],
+                         "opus")
+        self.assertEqual(self.run_hook(dict(SP_REVIEW, model="haiku"), env={"PROOFMARK_REVIEW_FLOOR": "fable"})["model"],
+                         "opus")  # never Fable, and never raised by this setting
+
     def test_a_lean_agent_without_a_model_runs_on_its_own(self):
         # Review: the skill says to pass the lean type; its frontmatter model already meets the stage, so no refusal.
         self.assertIsNone(self.run_hook(dict(SP_IMPLEMENT, subagent_type="proofmark:sp-implementer")))

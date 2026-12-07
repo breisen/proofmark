@@ -113,6 +113,12 @@ class LeanAgentsAndBatches(unittest.TestCase):
         self.assertIn("proofmark:sp-implementer", text)
         self.assertIn("proofmark:sp-reviewer", text)
 
+    def test_the_lead_watches_long_running_subagents(self):
+        # Suggestion box #63: a subagent stopped mid-task with no notice, unnoticed for 4.5 hours.
+        text = flat(read(SKILL))
+        self.assertIn("every 30 minutes", text)
+        self.assertIn("tell the owner at once", text)
+
     def test_a_session_starts_by_reading_ci(self):
         self.assertIn("ci_status", flat(read(SKILL)))
 

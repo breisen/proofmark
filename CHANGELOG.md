@@ -6,6 +6,22 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+## 0.10.1 - 2026-12-07
+
+proofmark is public, with CI on Linux and Windows.
+
+### Fixed
+
+- `PROOFMARK_TEST_PYTHON` works on Windows: the path is given with forward slashes, which Git Bash's `sh` reads as it
+  is. Before, every Windows path was refused as needing shell quoting.
+
+### Changed (contributors)
+
+- CI runs the full suite on Linux and Windows, Python 3.11 and 3.13, on every pull request and push to main. Tests
+  that make file names Windows forbids skip there.
+- The repository's history uses SHA-1 object names again, so any git can clone it; the SHA-256 history was
+  converted (commit IDs changed) and the repository recreated.
+
 ## 0.10.0 - 2026-12-07
 
 From the suggestion box (#17, #65, #66, #67, #68), and a README overview.

@@ -1188,6 +1188,14 @@ class InterleavedProofs(unittest.TestCase):
         text = " ".join(r["problems"])
         self.assertIn("no_such_runner_mod", text)
         self.assertIn("python3 tests/test_a.py", text)  # tests.run_one filled with the test files kept
+        # When that is the very command that failed, it says the interpreter lacks the module instead.
+        (self.tmp / ".proofmark.toml").write_text('[tests]\nrun_one = "python3 -m no_such_runner_mod {files}"\n',
+                                                  encoding="utf-8")
+        self.run_git("commit", "-qam", "settings 2")
+        rc.trust(str(self.tmp))
+        r = t.revert_proof(self.base, "HEAD", "python3 -m no_such_runner_mod tests/test_a.py tests/test_b.py",
+                           repo=str(self.tmp), fix_commits=[self.fix_a])
+        self.assertIn("PROOFMARK_TEST_PYTHON", " ".join(r["problems"]))
 
     def test_several_proofs_run_in_parallel(self):
         proofs = [{"base": self.base, "head": self.head, "test_command": self.cmd("a"), "fix_commits": [self.fix_a]},

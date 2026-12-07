@@ -428,6 +428,7 @@ class Delegate(unittest.TestCase):
         r = self.start("delegate/watched")
         self.assertIn("watch", r)
         self.assertIn("background", r["next"])
+        self.assertIn(" -P -m proofmark_mcp.delegate_wait ", r["watch"])  # never imports from the caller's folder
         p = subprocess.run(["sh", "-c", r["watch"]], capture_output=True, text=True, timeout=120)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn(r["job"], p.stdout)
@@ -443,6 +444,12 @@ class Delegate(unittest.TestCase):
                                                           "usage": usage, "checked": time.time()})
         with self.assertRaisesRegex(t.ToolError, "3% left of its five_hour quota"):
             self.start("delegate/spent", model="gemini-4-neon-high")
+        # Once the window has reset, the old reading no longer refuses (review: a stale check blocked for hours).
+        usage[0]["resets"] = "2020-01-01T00:00:00Z"
+        d.write_json(d.jobs_dir() / "models-cache.json", {"available": True, "models": [{"id": "gemini-4-neon-high"}],
+                                                          "usage": usage, "checked": time.time()})
+        r = self.start("delegate/reset", model="gemini-4-neon-high")
+        self.wait(r["job"])
 
     # ---------------------------------------------------------------------------------------------- the lock
 

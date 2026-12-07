@@ -394,6 +394,17 @@ class Tool(unittest.TestCase):
         m.models()
         self.assertEqual(len(self.asked()), 4)
 
+    def test_a_check_older_than_the_last_job_is_asked_again(self):
+        # Suggestion box #17: a delegated job spends quota, so the check from before it can't be trusted.
+        m.models()
+        self.assertEqual(len(self.asked()), 2)
+        job = d.jobs_dir() / "20261207-000000-abcdef"
+        job.mkdir(parents=True)
+        d.write_json(job / "job.json", {"job": job.name})
+        os.utime(job / "job.json", (time.time() + 5, time.time() + 5))
+        m.models()
+        self.assertEqual(len(self.asked()), 4)
+
     def test_while_a_job_runs_agy_is_not_asked(self):
         m.models()
         d.write_json(m._cache_path(), dict(m.cached(), checked=0))  # stale, so it would ask

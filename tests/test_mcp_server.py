@@ -1175,6 +1175,20 @@ class InterleavedProofs(unittest.TestCase):
                     tool(self.head, self.base, repo=str(self.tmp))
                 self.assertEqual(str(cm.exception), want)
 
+    def test_a_command_missing_its_module_on_both_sides_says_so(self):
+        # Suggestion box #68: `python -m pytest` with no pytest installed failed the same way red and green.
+        (self.tmp / ".proofmark.toml").write_text('[tests]\nrun_one = "python3 {files}"\n', encoding="utf-8")
+        self.run_git("add", "-A")
+        self.run_git("commit", "-qm", "settings")
+        rc.trust(str(self.tmp))
+        py = Path(sys.executable).as_posix()
+        r = t.revert_proof(self.base, "HEAD", f'"{py}" -m no_such_runner_mod tests/test_a.py', repo=str(self.tmp),
+                           fix_commits=[self.fix_a])
+        self.assertFalse(r["proved"])
+        text = " ".join(r["problems"])
+        self.assertIn("no_such_runner_mod", text)
+        self.assertIn("python3 tests/test_a.py", text)  # tests.run_one filled with the test files kept
+
     def test_several_proofs_run_in_parallel(self):
         proofs = [{"base": self.base, "head": self.head, "test_command": self.cmd("a"), "fix_commits": [self.fix_a]},
                   {"base": self.base, "head": self.head, "test_command": self.cmd("b"), "fix_commits": [self.fix_b]},

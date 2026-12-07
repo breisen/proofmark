@@ -113,6 +113,16 @@ class LeanAgentsAndBatches(unittest.TestCase):
         self.assertIn("proofmark:sp-implementer", text)
         self.assertIn("proofmark:sp-reviewer", text)
 
+    def test_the_implementer_uses_a_fresh_branch_and_a_changelog_spot_of_its_own(self):
+        # Suggestion box #65 (a merged PR's branch name refused as stale) and #66 (every PR's CHANGELOG line at the
+        # top of the same section, so each merge left the others conflicting).
+        text = flat(read(ROOT / "agents" / "sp-implementer.md"))
+        self.assertIn("a branch name no pull request has used", text)
+        self.assertIn("never at the top of its section", text)
+
+    def test_the_lead_runs_a_delegate_jobs_watch_in_the_background(self):
+        self.assertIn("`watch`", flat(read(SKILL)))
+
     def test_the_lead_watches_long_running_subagents(self):
         # Suggestion box #63: a subagent stopped mid-task with no notice, unnoticed for 4.5 hours.
         text = flat(read(SKILL))

@@ -422,6 +422,28 @@ class Delegate(unittest.TestCase):
         self.assertTrue(any("wasn't in `agy models`" in w for w in r["warnings"]), r["warnings"])
         self.wait(r["job"])
 
+    def test_start_gives_a_watch_command_that_ends_with_the_job(self):
+        # Suggestion box #67: a finished review sat unread for two hours; the lead runs `watch` in the background and
+        # is told when it ends, without polling.
+        r = self.start("delegate/watched")
+        self.assertIn("watch", r)
+        self.assertIn("background", r["next"])
+        p = subprocess.run(["sh", "-c", r["watch"]], capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(r["job"], p.stdout)
+        self.assertIn("delegate_status", p.stdout)
+        self.assertIn(d.job_state(d.job_dir(r["job"]))[0], ("done", "failed"))
+
+    def test_a_model_whose_quota_the_last_check_found_spent_is_refused(self):
+        # Suggestion box #17: a second-opinion job failed at once on a spent five-hour Gemini window.
+        d.jobs_dir().mkdir(parents=True, exist_ok=True)
+        usage = [{"group": "Gemini Models", "window": "five_hour", "left_percent": 3.0, "resets": "2026-12-07T09:00:00Z"},
+                 {"group": "Gemini Models", "window": "weekly", "left_percent": 80.0, "resets": None}]
+        d.write_json(d.jobs_dir() / "models-cache.json", {"available": True, "models": [{"id": "gemini-4-neon-high"}],
+                                                          "usage": usage, "checked": time.time()})
+        with self.assertRaisesRegex(t.ToolError, "3% left of its five_hour quota"):
+            self.start("delegate/spent", model="gemini-4-neon-high")
+
     # ---------------------------------------------------------------------------------------------- the lock
 
     def test_a_second_start_is_refused_while_one_runs_and_cancel_frees_it(self):

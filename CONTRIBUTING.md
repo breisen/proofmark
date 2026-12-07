@@ -15,8 +15,8 @@ the [README](README.md).
 
 ## Setup
 
-You need git 2.29 or later (the repository uses SHA-256 object names), Python 3.11 or later, and `sh` (on Windows,
-from Git for Windows). Use `python3` where `python` is Python 2 or missing.
+You need git, Python 3.11 or later, and `sh` (on Windows, from Git for Windows). Use `python3` where `python` is
+Python 2 or missing.
 
 ```sh
 git clone https://github.com/breisen/proofmark.git

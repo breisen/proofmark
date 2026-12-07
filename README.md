@@ -133,7 +133,7 @@ You need:
 - [Claude Code](https://claude.com/claude-code).
 - [uv](https://docs.astral.sh/uv/getting-started/installation/). The plugin starts its MCP server with `uv run`. On
   first start, uv creates a `.venv` in the plugin's folder and installs the server's dependencies from PyPI.
-- git 2.29 or later. This repository uses SHA-256 object names, which older git can't clone.
+- git.
 - Python 3.11 or later and `sh`, for the scripts and the model-routing hook. On Windows, Git for Windows provides
   `sh`. On macOS and Linux, use `python3` wherever this README says `python`.
 

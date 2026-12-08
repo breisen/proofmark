@@ -1756,7 +1756,11 @@ def manifests() -> dict[str, Any]:
         plugin = json.load(f)
     with open(PLUGIN_ROOT / ".claude-plugin" / "marketplace.json", encoding="utf-8") as f:
         market = json.load(f)
-    return {"plugin": plugin, "marketplace": market}
+    with open(PLUGIN_ROOT / "gemini-extension.json", encoding="utf-8") as f:
+        gemini = json.load(f)
+    with open(PLUGIN_ROOT / ".antigravity-plugin" / "plugin.json", encoding="utf-8") as f:
+        antigravity = json.load(f)
+    return {"plugin": plugin, "marketplace": market, "gemini": gemini, "antigravity": antigravity}
 
 
 # Warnings `claude plugin validate` gives this plugin on purpose, with the reason. Anything else is reported.
@@ -1948,7 +1952,7 @@ def plugin_check(validate: Annotated[bool, Field(description="run `claude plugin
                  require_validate: Annotated[bool, Field(description="no CLI found is a problem")] = False,
                  release: Annotated[bool, Field(description="a version not past origin/main's is a problem")] = False
                  ) -> dict[str, Any]:
-    """Check this plugin's own files before a commit: the three versions agree (and are past origin/main's when the
+    """Check this plugin's own files before a commit: the manifests' versions agree (and are past origin/main's when the
     tree differs), skill and agent frontmatter, relative links, shell and Python syntax, .mcp.json; then `claude plugin
     validate`, where a failure or an unexpected warning is a problem. Findings that matter only for the public plugin
     directory are listed, not counted."""
@@ -1967,6 +1971,9 @@ def plugin_check(validate: Annotated[bool, Field(description="run `claude plugin
         problems.append("marketplace.json lists no plugin with plugin.json's name")
     elif entry.get("version") != plugin.get("version"):
         problems.append(f"versions differ: plugin.json {plugin.get('version')}, marketplace.json {entry.get('version')}")
+    for key, rel in (("gemini", "gemini-extension.json"), ("antigravity", ".antigravity-plugin/plugin.json")):
+        if m[key].get("version") != plugin.get("version"):
+            problems.append(f"versions differ: plugin.json {plugin.get('version')}, {rel} {m[key].get('version')}")
     pyproject = PLUGIN_ROOT / "pyproject.toml"
     if pyproject.exists():
         m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.M)

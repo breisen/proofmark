@@ -1,0 +1,13 @@
+{
+  "name": "proofmark",
+  "version": "0.11.1",
+  "description": "Gates and measurement for coding agents beside Superpowers: tests that bite, nothing quietly weakened, a chosen model per subagent, and what changes cost.",
+  "author": {
+    "name": "breisen",
+    "url": "https://github.com/breisen"
+  },
+  "homepage": "https://github.com/breisen/proofmark",
+  "repository": "https://github.com/breisen/proofmark",
+  "license": "MIT",
+  "skills": "./skills"
+}

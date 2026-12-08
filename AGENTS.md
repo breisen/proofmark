@@ -91,7 +91,8 @@ edit the user's global agent config unless they ask; `connect` writes project-le
 - To test a project's app as its users, use the skill `skills/app-test/SKILL.md` and `agents/app-user-tester.md`.
   They read `[app_test]` from the project's `.proofmark.toml` and stay off until it sets `start`.
 - Leave the version alone unless the maintainer asks for a release. Then bump `version` in
-  `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` and `pyproject.toml` together, past origin/main's
+  `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `gemini-extension.json`,
+  `.antigravity-plugin/plugin.json` and `pyproject.toml` together, past origin/main's
   (`git fetch` first), and move CHANGELOG.md's "Unreleased" lines under it. The `plugin_check` tool on `/mcp/dev`
   checks the versions, links and manifests, and runs `claude plugin validate` when it can find the CLI.
 - Machine-specific values go in `PROOFMARK_*` environment variables (README, Environment variables), never in

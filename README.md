@@ -145,7 +145,15 @@ claude plugin marketplace add breisen/proofmark
 claude plugin install proofmark@proofmark
 ```
 
-Restart Claude Code. For other agents, see [Other agents](#other-agents).
+Restart Claude Code. For other agents, see [Other agents](#other-agents). Gemini CLI and Antigravity install it
+straight from GitHub, with uv on your PATH:
+
+```sh
+gemini extensions install https://github.com/breisen/proofmark
+agy plugin install https://github.com/breisen/proofmark
+```
+
+They get the MCP tools and the skills; the hooks, routing, lean agents and metrics are Claude Code's (below).
 
 ### 2. Adopt it in a project
 
@@ -607,7 +615,7 @@ shell can still run anything you let it run.
 
 Because any caller can run commands, who can reach the server matters.
 
-- **stdio** (the plugin, and the configs bootstrap writes for most other agents): only the agent that started the
+- **stdio** (the plugin, the Gemini CLI extension, the Antigravity plugin, and the configs bootstrap writes for most other agents): only the agent that started the
   server can talk to it.
 - **HTTP** (`bootstrap.py start`): it binds to 127.0.0.1 by default, and any process on your machine that can reach
   that port can call the tools. Set `PROOFMARK_MCP_TOKEN` to require `Authorization: Bearer <token>` on every request,
@@ -656,7 +664,7 @@ Agents post metrics figures to an issue only when the project sets
 
 ## Other agents
 
-The plugin is for Claude Code. Other agents (Antigravity, Codex, Gemini CLI, Cursor, Copilot) get the same MCP server
+The plugin is for Claude Code; Gemini CLI and Antigravity can install it as an extension or plugin (Quick start). Other agents (Antigravity, Codex, Gemini CLI, Cursor, Copilot) get the same MCP server
 and skills through [bootstrap.py](bootstrap.py), which needs a clone of this repository and Python 3.11+. Open the
 clone in your agent and say *"set this project up"*: it reads [AGENTS.md](AGENTS.md) and runs setup naming itself.
 By hand:
@@ -674,15 +682,16 @@ again. `--repo` is remembered in `.proofmark-mcp/state.json`.
 
 ### What each agent gets
 
-| | Claude Code with the plugin | Antigravity, Codex, Gemini CLI, Cursor | Copilot |
-|---|---|---|---|
-| MCP tools | stdio, started by the plugin with uv | stdio, from a config setup writes here and in the project checkout | HTTP, from `.vscode/mcp.json` here; the HTTP server must be running |
-| Default project | none: agents pass `repo` | `PROOFMARK_REPO`, from `--repo` | `PROOFMARK_REPO`, from `--repo` |
-| Gates skill | `proofmark:gates`, at Superpowers' checkpoints | copied to the checkout's `.agents/skills/proofmark`; Antigravity and Codex load it from there | copied the same way; tell the agent to read it (below) |
-| Post-mortem | only where the project's instructions ask, or you ask | the same; copied beside the gates skill | the same |
-| Model routing | the hook on every Agent call | no: it is a Claude Code hook | no |
-| Bash guardrails | the hook on every Bash call (push/PR verify gate and `sp-implementer` git guard) | no: it is a Claude Code hook | no |
-| Token metrics | yes | no: metrics read Claude Code transcripts only | no |
+| | Claude Code with the plugin | Gemini CLI extension, Antigravity plugin | Antigravity, Codex, Gemini CLI, Cursor, set up with `bootstrap.py` | Copilot |
+|---|---|---|---|---|
+| MCP tools | stdio, started by the plugin with uv | stdio, started with uv from `gemini-extension.json` or `mcp_config.json` | stdio, from a config setup writes here and in the project checkout | HTTP, from `.vscode/mcp.json` here; the HTTP server must be running |
+| Default project | none: agents pass `repo` | none: agents pass `repo` | `PROOFMARK_REPO`, from `--repo` | `PROOFMARK_REPO`, from `--repo` |
+| Gates skill | `proofmark:gates`, at Superpowers' checkpoints | Antigravity loads `skills/`; Gemini CLI gets a context file (`gemini/proofmark.md`) that points at the skill | copied to the checkout's `.agents/skills/proofmark`; Antigravity and Codex load it from there | copied the same way; tell the agent to read it (below) |
+| Post-mortem | only where the project's instructions ask, or you ask | the same | the same; copied beside the gates skill | the same |
+| Model routing | the hook on every Agent call | no: it is a Claude Code hook | no | no |
+| Bash guardrails | the hook on every Bash call (push/PR verify gate and `sp-implementer` git guard) | no: it is a Claude Code hook | no | no |
+| Lean agents | `proofmark:sp-implementer`, `proofmark:sp-reviewer` | no | no | no |
+| Token metrics | yes | no: metrics read Claude Code transcripts only | no | no |
 
 Gemini CLI, Cursor and Copilot don't load skills from `.agents/skills`, so tell them, in your prompt or their own
 instructions: "for work in this repository, read `.agents/skills/proofmark/SKILL.md`".

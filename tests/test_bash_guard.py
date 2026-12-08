@@ -190,7 +190,8 @@ class PushAndPrGate(unittest.TestCase):
 
     def test_push_and_pr_create_allowed_with_passing_receipt(self):
         self.verify_head()
-        for cmd in ("git push", "git push -u origin feat/x", "gh pr create --title test --body ok"):
+        # A refspec is checked by its own commit: main is the verified one (feat/x doesn't exist here).
+        for cmd in ("git push", "git push -u origin main", "gh pr create --title test --body ok"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(run_bash_hook(cmd, self.repo, self.receipts), cmd)
 

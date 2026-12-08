@@ -438,7 +438,7 @@ class Delegate(unittest.TestCase):
     def test_a_model_whose_quota_the_last_check_found_spent_is_refused(self):
         # Suggestion box #17: a second-opinion job failed at once on a spent five-hour Gemini window.
         d.jobs_dir().mkdir(parents=True, exist_ok=True)
-        usage = [{"group": "Gemini Models", "window": "five_hour", "left_percent": 3.0, "resets": "2026-12-07T09:00:00Z"},
+        usage = [{"group": "Gemini Models", "window": "five_hour", "left_percent": 3.0, "resets": "2099-01-01T00:00:00Z"},
                  {"group": "Gemini Models", "window": "weekly", "left_percent": 80.0, "resets": None}]
         d.write_json(d.jobs_dir() / "models-cache.json", {"available": True, "models": [{"id": "gemini-4-neon-high"}],
                                                           "usage": usage, "checked": time.time()})

@@ -81,7 +81,7 @@ edit the user's global agent config unless they ask; `connect` writes project-le
   project's settings are defined once, in `skills/gates/scripts/proofmark_config.py`; `templates/proofmark.toml` lists every key. A key whose value is run
   as a command also goes in `COMMAND_KEYS`.
 - Server code is `proofmark_mcp/`; tests are `.venv` python
-  `-m unittest tests/test_config.py tests/test_mcp_server.py tests/test_features.py tests/test_server_security.py tests/test_bootstrap.py tests/test_suggestion_box.py tests/test_models.py tests/test_github.py tests/test_metrics.py tests/test_skill.py tests/test_routing.py tests/test_bash_guard.py tests/test_delegate.py`
+  `-m unittest tests/test_config.py tests/test_mcp_server.py tests/test_features.py tests/test_server_security.py tests/test_bootstrap.py tests/test_suggestion_box.py tests/test_models.py tests/test_github.py tests/test_metrics.py tests/test_skill.py tests/test_routing.py tests/test_bash_guard.py tests/test_weakened_ast.py tests/test_delegate.py`
   from the repository root (`.venv/Scripts/python` on Windows). test_delegate.py starts real processes and takes
   about three minutes. Tests use a temporary `PROOFMARK_TRUST_FILE` and `PROOFMARK_RECEIPTS_DIR`; never point one at the user's store.
 - The root `.mcp.json` is the plugin's own file (it uses `${CLAUDE_PLUGIN_ROOT}`). To use your working copy, use

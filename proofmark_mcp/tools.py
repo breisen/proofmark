@@ -79,7 +79,8 @@ PROPERTY_TEST = re.compile(r"hypothesis|@given|for .* in .*(cases|samples|inputs
 
 # The lines check-weakened prints above each group of hits.
 HEADERS = re.compile(r"^(Skips or suppressions added|CI commands whose failure is ignored|Broad excepts added|Test files deleted|"
-                     r"CI lines removed|Coverage ratchet loosened|check-weakened: nothing found)")
+                     r"CI lines removed|Coverage ratchet loosened|Python AST checks|CI workflow weakened|"
+                     r"check-weakened: nothing found)")
 MAX_OUTPUT = 4000
 
 
@@ -1993,7 +1994,8 @@ def plugin_check(validate: Annotated[bool, Field(description="run `claude plugin
                 problems.append(f"{s} doesn't parse: {r.stderr.strip()}")
         else:
             problems.append("no sh on PATH: shell scripts not checked")
-    for py in [SCRIPTS / "metrics", *sorted((PLUGIN_ROOT / "proofmark_mcp").glob("*.py")),
+    for py in [SCRIPTS / "metrics", SCRIPTS / "proofmark_config.py", SCRIPTS / "check_weakened_ast.py",
+               *sorted((PLUGIN_ROOT / "proofmark_mcp").glob("*.py")),
                *sorted((PLUGIN_ROOT / "hooks").glob("*.py"))]:
         try:
             compile(py.read_text(encoding="utf-8"), str(py), "exec")

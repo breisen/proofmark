@@ -140,7 +140,7 @@ class LeanAgentsAndBatches(unittest.TestCase):
         # The routing hook sends an implementer to Antigravity only with a models cache under an hour old, and only
         # the models tool writes it.
         text = flat(read(SKILL))
-        self.assertIn("`models` once at the start", text)
+        self.assertIn("`models` at the start of the session, and again before dispatching an implementer when your last call was over an hour ago", text)
         self.assertIn("delegate.enabled", text)
 
     def test_an_agy_implementer_isnt_a_stall_while_its_job_runs(self):
@@ -199,6 +199,11 @@ class Delegation(unittest.TestCase):
         # agy runs unconfined: the brief points it at the job's worktree, not the lead's checkout.
         self.assertIn("Replace its `Work from:` line with", body)
         self.assertIn("Work only in the WORKTREE named below; paths under", body)
+        self.assertIn("(or add that sentence when there is none)", body)
+        # The wait cap is measured against a recorded clock reading; the agent has no clock of its own.
+        self.assertIn("note `date +%s` when you start the job", body)
+        # In a fix round the report is appended, not overwritten.
+        self.assertIn("in a fix round, append the fix report instead", body)
         # The lead's tree is recorded and compared; a change is surfaced, never built on or cleaned.
         self.assertIn("git status --porcelain", body)
         self.assertIn("never build on it or clean it", body)

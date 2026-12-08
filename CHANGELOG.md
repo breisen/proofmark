@@ -6,7 +6,10 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
-Fixes from two reviews of 0.11.0. The structural CI-YAML diff is removed; the push gate checks what a push sends.
+## 0.11.1 - 2026-12-08
+
+Fixes 0.11.0 after three rounds of independent review. The structural CI-YAML diff is removed; the push gate
+checks what a push sends.
 
 ### Removed
 

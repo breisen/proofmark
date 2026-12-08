@@ -6,10 +6,11 @@ Claude Code runs it before every Bash call, with the call as JSON on stdin. It e
   passing `verify` receipt in `$PROOFMARK_RECEIPTS_DIR` (default `~/.cache/proofmark/receipts/`) for each commit they
   send: each refspec's source commit, or HEAD when none is named (`gh pr`: its `--head` branch, else HEAD). The receipt
   must name this repository, and a base that is an ancestor of that commit and not the commit itself. When HEAD is
-  sent, tracked files must have no uncommitted edits. Not gated: tag pushes, deletes, dry runs, help, a branch the
-  remote-tracking ref already has at that commit. When the gate isn't sure (an expansion or glob it can't resolve, a
-  name that isn't a commit, a git call that errors or times out) it lets the call through: a wrongful block costs more
-  than a rare wrongful pass. The owner can turn it off with `PROOFMARK_OFF=push_gate` in Claude Code's environment.
+  sent, tracked files must have no uncommitted edits. Not gated: tag pushes, deletes, dry runs, help, a push of a
+  branch the remote-tracking ref already has at that commit (a pull request is always checked). A refspec from a
+  variable or a command substitution is checked as HEAD. When the gate isn't sure (a glob, a name that isn't a commit,
+  a git call that errors or times out) it lets the call through: a wrongful block costs more than a rare wrongful
+  pass. The owner can turn it off with `PROOFMARK_OFF=push_gate` in Claude Code's environment.
 - Implementer git guard: when `agent_type` is `proofmark:sp-implementer` (or `sp-implementer`), refuses switching
   branches (`git checkout <branch>`, `git switch`), `git worktree` other than `list`, branch-moving `git branch`, `git
   reset` onto another commit, `git update-ref` of a branch or HEAD, and `git symbolic-ref` writing HEAD; file restores
@@ -206,6 +207,8 @@ def _split_segments(command: str) -> list[list[str]]:
             flush_word()
             i += 1
         elif c == "&" and ((in_word and buf and buf[-1] in "<>") or command.startswith("&>", i)):
+            if command.startswith("&>", i) and not (buf and buf[-1] in "<>"):
+                flush_word()  # `name&>file`: the name is a word of its own
             in_word = True  # part of a redirection: 2>&1, >&2, &>file
             buf.append(c)
             i += 1
@@ -240,6 +243,8 @@ def _split_segments(command: str) -> list[list[str]]:
                 tokens[:] = saved
             i += 1
         else:
+            if c in "<>" and in_word and buf and buf[-1] not in "<>&" and not "".join(buf).isdigit():
+                flush_word()  # `name>file`: a redirection starts here (`2>file` keeps its descriptor)
             in_word = True
             buf.append(c)
             i += 1
@@ -504,11 +509,16 @@ def _unexpanded(word: str) -> bool:
     return any(ch in word for ch in "$`*?[")
 
 
+def _substituted(word: str) -> bool:
+    """A word with a variable or a command substitution: in practice the current branch, so it is checked as HEAD."""
+    return "$" in word or "`" in word
+
+
 def _push_targets(args: list[str], root: str) -> list[tuple[str, str, str | None]] | None:
     """The commits `git push <args>` sends, as (what, sha, the remote-tracking ref it updates or None). [] when
-    nothing is gated (a dry run, help, tags only, a delete), None for the default push (HEAD). A refspec the gate
-    can't resolve (an expansion, a glob, a name that isn't a commit here, git not answering) is left out: when it
-    isn't sure, it lets the push through."""
+    nothing is gated (a dry run, help, tags only, a delete), None for the default push (HEAD). A refspec with a
+    variable or command substitution stands for HEAD. One the gate can't resolve (a glob, a name that isn't a commit
+    here, git not answering) is left out: when it isn't sure, it lets the push through."""
     dry = delete = tags = every_branch = have_repo_opt = False
     remote = None
     positional: list[str] = []
@@ -581,7 +591,12 @@ def _push_targets(args: list[str], root: str) -> list[tuple[str, str, str | None
         spec = spec[1:] if spec.startswith("+") else spec
         if spec.startswith("^"):  # a negative refspec excludes, pushes nothing
             continue
-        if _unexpanded(spec):
+        if _substituted(spec):  # `origin "$(git branch --show-current)"`, `origin "$BR"`: checked as HEAD
+            head = _commit_of(root, "HEAD")
+            if head:
+                targets.append((spec, head, "HEAD@{upstream}"))
+            continue
+        if _unexpanded(spec):  # a glob: let through
             continue
         src, _, dst = spec.partition(":")
         if not src:  # `:branch` deletes it
@@ -687,7 +702,8 @@ def _check_push_gate(cwd: str, action: str, push_args: list[str] | None = None,
     else:
         targets = None
     if targets is None:
-        targets = [("HEAD", head_sha, "HEAD@{upstream}")]
+        # A pull request sends no commits, it asks for a merge: the remote having the branch doesn't excuse it.
+        targets = [("HEAD", head_sha, "HEAD@{upstream}" if push_args is not None else None)]
     # A branch the remote already has at that commit sends nothing.
     targets = [x for x in targets if not (x[2] and _commit_of(root, x[2]) == x[1])]
     if not targets:

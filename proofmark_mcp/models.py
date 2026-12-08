@@ -249,14 +249,17 @@ def own_second_opinion() -> str | None:
 
 
 def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, escalate: int = 0,
-         short: bool = False, ask_first: list[str] | None = None, own: str | None = None) -> dict:
+         short: bool = False, ask_first: list[str] | None = None, own: str | None = None,
+         tier: str | None = None) -> dict:
     """One role: the first Claude Code model the session may use, and the first Antigravity model on offer with
     quota, with the reason any earlier choice was passed over. size="small" uses the role's `small` list; escalate=n
     the n-th step of its `escalate` ladder (past its end, the last step, and the owner is asked); short puts
     Antigravity first for a role marked `short`. ask_first: the models never picked, only offered (the project's
     `models.ask_first`; its default when None). The role's own `ask_first` model, when the project doesn't hold it
     back, is the top step of its ladder. own: an Antigravity model the owner named for this role, tried first; it is
-    picked even when `agy models` doesn't list it (agy takes ids it doesn't list), as long as its group has quota."""
+    picked even when `agy models` doesn't list it (agy takes ids it doesn't list), as long as its group has quota.
+    tier: "sonnet" or "opus" (or any name): Antigravity's pick is the first listed `claude-<tier>-...-high` model with
+    quota, and nothing else; null, with the reason in passed_over, when there is none."""
     held = set(rc.DEFAULTS["models"]["ask_first"] if ask_first is None else ask_first)
     passed: list[str] = []
     notes: list[str] = []
@@ -295,6 +298,13 @@ def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, esca
             break
     a_pick = None
     wanted = list(dict.fromkeys(([own] if own else []) + entry.get("antigravity", [])))
+    if tier:
+        found = [m["id"] for m in ag.get("models", [])
+                 if m["id"].startswith(f"claude-{tier}-") and m["id"].endswith("-high")]
+        if ag.get("available") and not found:
+            passed.append(f"antigravity {tier}: `agy models` lists no claude-{tier}-...-high model")
+        wanted = found[:1] if ag.get("available") else wanted
+        own = None
     if wanted and not ag.get("available"):
         passed.append(f"antigravity: {ag.get('reason') or 'not available'}")
     elif wanted:
@@ -358,6 +368,8 @@ def models(role: Annotated[str | None, Field(description="one role of the table;
            escalate: Annotated[int, Field(
                description="how many times the same class has failed two rounds in a row; climbs the role's "
                            "ladder")] = 0,
+           tier: Annotated[str | None, Field(
+               description="sonnet or opus: Antigravity's pick is its Claude model of that tier")] = None,
            repo: Repo = None) -> dict[str, Any]:
     """Which model and effort to give each workflow role (or only `role`), from the role table (models.json, or the
     project's models.file). Pass a role's `agent_options` ({"model", "effort"}) into the agent or stage's options;
@@ -407,12 +419,12 @@ def models(role: Annotated[str | None, Field(description="one role of the table;
             continue
         if risk and r.get("risky") in by_name:
             target = by_name[r["risky"]]
-            p = pick(target, claude, ag, None, escalate, short, held)
+            p = pick(target, claude, ag, None, escalate, short, held, None, tier)
             p["notes"] = [f"risk: {r['role']} takes the {target['role']} model"] + p.get("notes", [])
             p["role"], p["what"] = r["role"], r.get("what")
         else:
             p = pick(r, claude, ag, None if risk else size, escalate, short, held,
-                     own_second_opinion() if r["role"] == "second-opinion" else None)
+                     own_second_opinion() if r["role"] == "second-opinion" else None, tier)
         if r is borrowed:
             p["notes"] = [f"the project's table ({path.name}) has no {role} role, so this is the bundled table's "
                           "entry; add the role to the project's table to choose its own"] + p.get("notes", [])

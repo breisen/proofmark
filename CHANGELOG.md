@@ -6,6 +6,8 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+- `models` takes `tier` (sonnet or opus): Antigravity's pick is its Claude model of that tier. `delegate_start` also
+  returns `watch_step`, the watch command bounded to 540 seconds, to run repeatedly in the foreground.
 - Gemini CLI and Antigravity can install proofmark directly: `gemini-extension.json` (with a context file,
   `gemini/proofmark.md`), `.antigravity-plugin/plugin.json` and `mcp_config.json`. `plugin_check` and `manifests()` now
   check that their versions match `plugin.json`'s; release bumps them too.

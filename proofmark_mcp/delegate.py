@@ -675,8 +675,11 @@ def delegate_start(brief: Annotated[str, Field(description="the task, or for kin
     # -P: never import from the folder the lead runs it in (a project's secrets.py or mcp/ would shadow a module).
     watch = " ".join(shlex.quote(x) for x in (sys.executable, "-P", "-m", "proofmark_mcp.delegate_wait", str(d), job,
                                                 str(timeout + 300)))
+    # watch_step: the same wait, given up after 540 s, so one foreground call stays under the 10-minute limit; run it
+    # again until it says the job ended.
+    watch_step = watch.rsplit(" ", 1)[0] + " 540"
     return {"job": job, "kind": kind, "branch": branch, "worktree": str(wt), "base": b, "pid": runner["pid"], "dir": str(d),
-            "timeout_minutes": timeout_minutes, "warnings": warnings, "watch": watch,
+            "timeout_minutes": timeout_minutes, "warnings": warnings, "watch": watch, "watch_step": watch_step,
             "permissions": "skipped (PROOFMARK_AGY_SKIP_PERMISSIONS=1)" if skip else "agy's own prompts",
             "next": f"run `watch` as a background command: it ends when the job does, so you are told without polling; "
                     f"then read delegate_status(job={job!r}). delegate_cancel stops it"}

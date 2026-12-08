@@ -6,11 +6,23 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "hooks" / "route_agent.py"
+AGY = "proofmark:agy-implementer"
+
+
+def load_config():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("proofmark_config_for_routing",
+                                                  ROOT / "skills" / "gates" / "scripts" / "proofmark_config.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 SP_IMPLEMENT = {"subagent_type": "general-purpose", "description": "Implement Task 3: parse dates",
                 "prompt": "You are implementing Task 3: parse dates\n\n## Task Description\n\nRead your task brief first: /tmp/b.md"}
@@ -29,13 +41,30 @@ class RouteAgent(unittest.TestCase):
         self.repo = os.path.join(self.tmp, "repo")
         os.makedirs(self.repo)
         subprocess.run(["git", "init", "-q", self.repo], check=True)
+        self.trust_file = os.path.join(self.tmp, "trusted.json")  # never the owner's store
+        self.jobs = os.path.join(self.tmp, "jobs")
+        os.makedirs(self.jobs)
+
+    def agy_ready(self):
+        """Antigravity can take an implementer task: delegation on in a trusted file, a fresh models cache with
+        quota, and the env run_hook passes when `agy` is set."""
+        Path(self.repo, ".proofmark.toml").write_text("[delegate]\nenabled = true\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"PROOFMARK_TRUST_FILE": self.trust_file}):
+            rc = load_config()
+            rc.trust(self.repo)
+        Path(self.jobs, "models-cache.json").write_text(json.dumps(
+            {"available": True, "models": [{"id": "x"}], "checked": time.time() - 10,
+             "usage": [{"group": "Claude and GPT models", "window": "five_hour", "left_percent": 80}]}),
+            encoding="utf-8")
+        return {"PROOFMARK_AGY_SKIP_PERMISSIONS": "1"}
 
     def run_hook(self, tool_input, tool_name="Agent", env=None, raw=None, cwd=None):
         payload = raw if raw is not None else json.dumps({
             "session_id": "s1", "hook_event_name": "PreToolUse", "cwd": cwd or self.repo,
             "tool_name": tool_name, "tool_input": tool_input}, ensure_ascii=False)  # raw UTF-8, as Claude Code sends
-        e = {k: v for k, v in os.environ.items() if k != "PROOFMARK_OFF"}
-        e.update({"PROOFMARK_ROUTING_LOG": self.log, **(env or {})})
+        e = {k: v for k, v in os.environ.items() if k not in ("PROOFMARK_OFF", "PROOFMARK_AGY_SKIP_PERMISSIONS")}
+        e.update({"PROOFMARK_ROUTING_LOG": self.log, "PROOFMARK_TRUST_FILE": self.trust_file,
+                  "PROOFMARK_DELEGATE_DIR": self.jobs, **(env or {})})
         r = subprocess.run([sys.executable, str(HOOK)], input=payload.encode("utf-8"), capture_output=True, env=e,
                            timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -227,6 +256,54 @@ class RouteAgent(unittest.TestCase):
         table = json.loads((ROOT / "hooks" / "routing.json").read_text(encoding="utf-8"))
         for st in table["stages"].values():
             self.assertTrue((ROOT / "agents" / f"{st['agent'].split(':', 1)[1]}.md").exists(), st["agent"])
+
+    def test_an_implementer_goes_to_antigravity_when_it_can_take_it(self):
+        env = self.agy_ready()
+        for call in (SP_IMPLEMENT, dict(SP_IMPLEMENT, subagent_type="proofmark:sp-implementer"),
+                     {k: v for k, v in SP_IMPLEMENT.items() if k != "subagent_type"}):
+            out = self.run_hook(call, env=env)
+            self.assertEqual(out["subagent_type"], AGY, call.get("subagent_type"))
+            self.assertEqual(out["prompt"], SP_IMPLEMENT["prompt"])
+            self.assertEqual(self.logged()[-1]["agy"], "ready")
+        # A model it named is kept; the resend goes ahead.
+        out = self.run_hook(dict(SP_IMPLEMENT, model="haiku"), env=env)
+        self.assertEqual((out["subagent_type"], out["model"]), (AGY, "haiku"))
+        self.assertIsNone(self.run_hook(out, env=env))
+        self.assertEqual(self.logged()[-1]["agent_out"], None)
+
+    def test_an_implementer_stays_on_claude_when_it_cant(self):
+        env = self.agy_ready()
+        for why in ({"PROOFMARK_AGY_SKIP_PERMISSIONS": "0"}, {"PROOFMARK_OFF": "agy_worker"},
+                    {"PROOFMARK_DELEGATE_DIR": os.path.join(self.tmp, "no-such-dir")}):
+            e = {**env, **why}
+            out = self.run_hook(SP_IMPLEMENT, env=e)
+            self.assertEqual((out["subagent_type"], out["model"]), ("proofmark:sp-implementer", "sonnet"), why)
+            self.assertIsNone(self.run_hook(dict(SP_IMPLEMENT, subagent_type="proofmark:sp-implementer"), env=e))
+            reason = self.logged()[-1]["agy"]
+            self.assertTrue(reason and reason != "ready", why)
+        # Without any Antigravity setup at all, exactly as before.
+        out = self.run_hook(SP_IMPLEMENT)
+        self.assertEqual((out["subagent_type"], out["model"]), ("proofmark:sp-implementer", "sonnet"))
+
+    def test_an_agy_implementer_call_is_always_let_through(self):
+        # The agent falls back to Claude by itself, so its type is never refused, ready or not.
+        call = dict(SP_IMPLEMENT, subagent_type=AGY, model="sonnet")
+        self.assertIsNone(self.run_hook(call))
+        self.assertEqual(self.logged()[-1]["stage"], "sp-implement")
+        self.assertNotEqual(self.logged()[-1]["agy"], "ready")
+        self.assertIsNone(self.run_hook(call, env=self.agy_ready()))
+        self.assertEqual(self.logged()[-1]["agy"], "ready")
+        # A model below nothing is kept; only a missing one is filled, as for sp-implementer.
+        self.assertIsNone(self.run_hook(dict(call, model="haiku")))
+
+    def test_reviews_are_never_sent_to_antigravity(self):
+        env = self.agy_ready()
+        for call in (SP_REVIEW, SP_RE_REVIEW, SP_CODE_REVIEW):
+            self.assertEqual(self.run_hook(call, env=env)["subagent_type"], "proofmark:sp-reviewer", call["description"])
+            self.assertNotIn("agy", self.logged()[-1])
+        # A review sent as the Antigravity agent is no stage of it: the type is left alone, never re-routed.
+        self.assertIsNone(self.run_hook({"subagent_type": AGY, "description": "Look", "prompt": "?"}, env=env))
+        self.assertEqual(self.logged()[-1]["stage"], "other")
 
     def test_a_folder_outside_git_still_routes(self):
         plain = tempfile.mkdtemp(prefix="proofmark-routing-plain-")

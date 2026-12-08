@@ -280,8 +280,10 @@ class ImplementerGitGuardrails(unittest.TestCase):
             "git switch main",
             "git switch -c feat/new",
             "git worktree add ../wt main",
-            "git worktree list",
             "git worktree remove ../wt",
+            "git update-ref refs/heads/main HEAD~1",
+            "git update-ref -d refs/heads/old",
+            "git symbolic-ref HEAD refs/heads/other",
             "git branch -f main HEAD",
             "git branch --force feat/x HEAD~1",
             "git branch -D old-branch",
@@ -323,6 +325,13 @@ class ImplementerGitGuardrails(unittest.TestCase):
             "git reset -- src/app.py",
             "git reset HEAD -- src/app.py",
             'echo "git checkout main && git worktree add"',
+            "git checkout main -- src/app.py",
+            "git checkout 1a2b3c4 -- src/app.py tests/test_app.py",
+            "git checkout origin/main~2 -- docs",
+            "git worktree list",
+            "git worktree list --porcelain",
+            "git symbolic-ref HEAD",
+            "git symbolic-ref --short HEAD",
         )
         for cmd in allowed:
             with self.subTest(cmd=cmd):
@@ -339,6 +348,188 @@ class ImplementerGitGuardrails(unittest.TestCase):
         self.assertIsNone(self.run_as_impl("git worktree add ../wt", env={"PROOFMARK_OFF": "routing, git_guard"}))
         # Unrelated opt-out still enforces git_guard.
         self.assertIsNotNone(deny_reason(self.run_as_impl("git switch main", env={"PROOFMARK_OFF": "push_gate"})))
+
+
+    def test_denials_tell_the_agent_to_report_rather_than_opt_out(self):
+        reason = deny_reason(self.run_as_impl("git switch main"))
+        self.assertNotIn("PROOFMARK_OFF=git_guard to opt out", reason)
+        self.assertIn("owner", reason)
+        self.assertIn("settings", reason)
+
+
+def git_in(repo, *args):
+    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+
+
+class PushGateWhatIsPushed(unittest.TestCase):
+    """The gate checks the commits a push or pull request sends, not the checked-out HEAD, and a receipt proves a
+    non-empty range whose base the pushed commit is built on."""
+
+    def setUp(self):
+        self.receipts = Path(tempfile.mkdtemp(prefix="proofmark-what-receipts-"))
+        self.addCleanup(shutil.rmtree, self.receipts, True)
+        self.old_dir = os.environ.get("PROOFMARK_RECEIPTS_DIR")
+        os.environ["PROOFMARK_RECEIPTS_DIR"] = str(self.receipts)
+        self.addCleanup(self.restore)
+        self.fx = t.fixture_repo("fix")
+        self.addCleanup(shutil.rmtree, self.fx["path"], True)
+        rc.trust(self.fx["path"])
+        self.repo = Path(self.fx["path"])
+
+    def restore(self):
+        if self.old_dir is None:
+            os.environ.pop("PROOFMARK_RECEIPTS_DIR", None)
+        else:
+            os.environ["PROOFMARK_RECEIPTS_DIR"] = self.old_dir
+
+    def hook(self, cmd, cwd=None):
+        return deny_reason(run_bash_hook(cmd, cwd or self.repo, self.receipts))
+
+    def verify_main(self):
+        r = t.verify(self.fx["base"], self.fx["head"], kind="fix", test_command=self.fx["test_command"],
+                     repo=str(self.repo))
+        self.assertEqual(r["verdict"], "pass", r)
+
+    def unverified_branch(self, name="other"):
+        git_in(self.repo, "checkout", "-q", "-b", name)
+        (self.repo / "docs" / "usage.md").write_text("# Other\n", encoding="utf-8", newline="\n")
+        git_in(self.repo, "commit", "-qam", "unverified")
+        sha = git_in(self.repo, "rev-parse", "HEAD")
+        git_in(self.repo, "checkout", "-q", "main")
+        return sha
+
+    def test_an_empty_range_writes_no_receipt(self):
+        r = t.verify("HEAD", "HEAD", kind="other", repo=str(self.repo))
+        self.assertEqual(list(self.receipts.rglob("*.json")), [], r)
+        self.assertIsNotNone(self.hook("git push origin main"))
+
+    def test_a_receipt_needs_a_non_empty_range_built_under_the_pushed_commit(self):
+        head = self.fx["head"]
+        self.verify_main()
+        (rec_file,) = list(self.receipts.rglob("*.json"))
+        rec = json.loads(rec_file.read_text(encoding="utf-8"))
+        rec["base"] = head
+        rec_file.write_text(json.dumps(rec), encoding="utf-8")
+        self.assertIsNotNone(self.hook("git push origin main"), "empty range")
+        # A base on another line of history: not the branch the push sends.
+        git_in(self.repo, "checkout", "-q", "--orphan", "elsewhere")
+        git_in(self.repo, "commit", "-qm", "unrelated", "--allow-empty")
+        rec["base"] = git_in(self.repo, "rev-parse", "HEAD")
+        git_in(self.repo, "checkout", "-qf", "main")
+        rec_file.write_text(json.dumps(rec), encoding="utf-8")
+        self.assertIsNotNone(self.hook("git push origin main"), "base not an ancestor")
+        rec["base"] = self.fx["base"]
+        rec_file.write_text(json.dumps(rec), encoding="utf-8")
+        self.assertIsNone(self.hook("git push origin main"))
+
+    def test_a_later_failing_verify_removes_the_receipt(self):
+        self.verify_main()
+        self.assertIsNone(self.hook("git push origin main"))
+        r = t.verify(self.fx["base"], self.fx["head"], kind="other", test_command="exit 1", repo=str(self.repo))
+        self.assertEqual(r["verdict"], "fail", r)
+        self.assertIsNotNone(self.hook("git push origin main"))
+
+    def test_explicit_refspecs_are_checked_not_head(self):
+        self.verify_main()
+        other = self.unverified_branch()
+        for cmd in ("git push origin other", "git push origin other:main", "git push origin +other:refs/heads/x",
+                    f"git push origin {other}:refs/heads/main", "git push origin main other",
+                    "git push -u origin other"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(self.hook(cmd), cmd)
+        for cmd in ("git push origin main", "git push origin main:release", "git push origin HEAD", "git push"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.hook(cmd), cmd)
+        # Checked out on the unverified branch, pushing the verified one is fine; the default push is not.
+        git_in(self.repo, "checkout", "-q", "other")
+        self.assertIsNone(self.hook("git push origin main"))
+        self.assertIsNotNone(self.hook("git push"))
+        self.assertIsNotNone(self.hook("git push origin HEAD"))
+
+    def test_tags_deletes_and_dry_runs_are_not_gated(self):
+        git_in(self.repo, "tag", "v1")
+        git_in(self.repo, "tag", "-a", "v2", "-m", "two")
+        for cmd in ("git push origin v1", "git push origin v2", "git push --tags", "git push origin --tags",
+                    "git push origin refs/tags/v1", "git push origin tag v1", "git push origin v1:refs/tags/v1",
+                    "git push --delete origin feat", "git push origin --delete feat", "git push -d origin feat",
+                    "git push origin :feat", "git push -fn origin main", "git push -nf", "git push --dry-run",
+                    "git push -n"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.hook(cmd), cmd)
+
+    def test_gh_pr_create_and_new_check_the_head_branch(self):
+        self.verify_main()
+        self.unverified_branch()
+        self.assertIsNone(self.hook("gh pr create --fill"))
+        self.assertIsNone(self.hook("gh pr new --fill"))
+        self.assertIsNotNone(self.hook("gh pr create --head other --fill"))
+        self.assertIsNotNone(self.hook("gh pr new -H other --fill"))
+        self.assertIsNotNone(self.hook("gh pr create --head=other"))
+        git_in(self.repo, "checkout", "-q", "other")
+        self.assertIsNotNone(self.hook("gh pr new --fill"))
+        self.assertIsNone(self.hook("gh pr create --head main --fill"))
+
+    def test_the_denial_says_what_to_verify_and_who_can_turn_it_off(self):
+        reason = self.hook("git push origin main")
+        self.assertIn(self.fx["head"][:9], reason)
+        self.assertIn("branch point", reason)
+        self.assertIn("other", reason)
+        self.assertIn("new commit", reason)
+        self.assertNotIn("PROOFMARK_OFF=push_gate to opt out", reason)
+        self.assertIn("owner", reason)
+        self.assertIn("settings", reason)
+        # A dirty tree before any verify isn't "after verification".
+        (self.repo / "src" / "app.py").write_text("# edited\n", encoding="utf-8")
+        reason = self.hook("git push origin main")
+        self.assertIn("uncommitted", reason)
+        self.assertNotIn("after verification", reason)
+
+    def test_heredoc_bodies_are_not_commands(self):
+        self.assertIsNone(self.hook("cat > notes.txt <<'EOF'\ngit push origin main\nEOF"))
+        self.assertIsNone(self.hook("cat > notes.txt <<-EOF\n\tgit push origin main\n\tEOF\necho done"))
+        self.assertIsNotNone(self.hook("cat > notes.txt <<'EOF'\nhello\nEOF\ngit push origin main"))
+
+    def test_cd_in_a_subshell_does_not_change_the_later_folder(self):
+        plain = Path(tempfile.mkdtemp(prefix="proofmark-plain-"))
+        self.addCleanup(shutil.rmtree, plain, True)
+        self.assertIsNotNone(self.hook(f"(cd '{plain}') && git push origin main"))
+        self.assertIsNotNone(self.hook(f"(cd '{plain}'; ls) ; git push origin main"))
+        self.assertIsNone(self.hook(f"(cd '{plain}' && git push origin main)"))
+
+    def test_the_gate_never_writes_the_index(self):
+        self.verify_main()
+        index = self.repo / ".git" / "index"
+        before = index.stat().st_mtime_ns
+        app = self.repo / "src" / "app.py"
+        st = app.stat()
+        os.utime(app, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))  # stat changed, content not
+        self.assertIsNone(self.hook("git push origin main"))
+        self.assertEqual(index.stat().st_mtime_ns, before)
+
+    def test_each_git_call_has_a_short_timeout(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("bash_guard_under_test", HOOK)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        seen = []
+        real = subprocess.run
+
+        def fake(*a, **kw):
+            seen.append(kw.get("timeout"))
+            return real(*a, **kw)
+
+        mod.subprocess.run = fake
+        try:
+            mod._run_git(str(self.repo), "rev-parse", "HEAD")
+        finally:
+            mod.subprocess.run = real
+        self.assertTrue(seen and all(x is not None and x <= 2 for x in seen), seen)
+
+    def test_the_gates_skill_says_to_verify_before_pushing(self):
+        skill = (ROOT / "skills" / "gates" / "SKILL.md").read_text(encoding="utf-8")
+        finishing = " ".join(skill.split("## At \"finishing a development branch\"", 1)[1].split())
+        for words in ("`verify`", "final commit", "branch point", "push", "pull request", "new commit"):
+            self.assertIn(words, finishing)
 
 
 class HookFailOpenAndWiring(unittest.TestCase):

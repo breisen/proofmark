@@ -284,9 +284,11 @@ flowchart LR
   `delegate_status` and `delegate_cancel`) starts a `kind="change"` job from its branch's HEAD on the implement role's
   Antigravity Claude model of its own tier, with a 30-minute timeout and an `Implemented-by: antigravity/<model>`
   trailer asked for on each commit. It waits with `watch_step`, and when the job is done and verified it brings the
-  commits over with `git merge --ff-only` and removes the job's worktree and branch. If the job can't start, fails,
-  times out, fails verification or can't fast-forward, it cleans up and does the task itself as `sp-implementer`
-  would; its report's first line says which happened.
+  commits over with `git merge --ff-only` and removes the job's worktree and branch. Before each job it checks
+  `PROOFMARK_AGY_SKIP_PERMISSIONS=1` and `PROOFMARK_OFF` itself, since resumed fix rounds don't pass the hook. If the
+  job can't start, fails, times out or fails verification, it cleans up and does the task itself as `sp-implementer`
+  would; its report's first line says which happened. If its branch moved while the job ran (so the job can't
+  fast-forward), it reports BLOCKED with both commits rather than building on it.
   `PROOFMARK_REVIEW_FLOOR=sonnet` runs per-task reviews on Sonnet on your machine; risk paths still take Opus.
 - **Bash guardrails** (Claude Code): a hook on every Bash call ([hooks/bash_guard.py](hooks/bash_guard.py)) enforces
   two deterministic gates without extra MCP tools:

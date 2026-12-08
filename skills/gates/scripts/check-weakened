@@ -49,7 +49,6 @@ out("tests_dirs", tests)
 out("code_paths", code + [own])
 out("skip_paths", [".", own])
 wf_excludes = [":(exclude,glob).github/workflows/*.yml", ":(exclude,glob).github/workflows/*.yaml"]
-out("skip_ci_paths", [".", own, *wf_excludes])
 out("broad_re", c.get("code.broad_catch_pattern"))
 out("ci_paths", c.get("ci.paths"))
 out("ci_other_paths", (c.get("ci.paths") + wf_excludes) if c.get("ci.paths") else [])
@@ -133,13 +132,15 @@ added() {
 }
 
 # Suppressions any project can add, then the project's own test-skip markers (tests.skip_patterns).
-# `continue-on-error` and `if: false` in .github/workflows/*.yml|yaml are checked structurally below so YAML comments
-# don't trigger false positives.
+# `continue-on-error` and `if: false` are CI workflow keys: .github/workflows/*.yml|yaml are checked structurally below
+# so YAML comments don't trigger false positives, and other CI files under ci.paths are checked here.
 suppress='unittest\.skip|skipTest|skipIf|skipUnless|expectedFailure|# *type: *ignore|# *nosec|# *pragma: *no cover|--no-verify|eslint-disable|# *noqa: *S[0-9]'
 skips=$(added "$suppress${skip_re:+|$skip_re}" $skip_paths)
-ci_kw_skips=$(added 'continue-on-error|if: *false' $skip_ci_paths)
-if [ -n "$ci_kw_skips" ]; then
-  skips="${skips:+$skips$nl}$ci_kw_skips"
+if [ -n "$ci_other_paths" ]; then
+  ci_kw_skips=$(added 'continue-on-error|if: *false' $ci_other_paths)
+  if [ -n "$ci_kw_skips" ]; then
+    skips="${skips:+$skips$nl}$ci_kw_skips"
+  fi
 fi
 [ -z "$skips" ] || say "Skips or suppressions added:
 $skips

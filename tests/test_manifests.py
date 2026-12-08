@@ -1,7 +1,9 @@
 """Tests for the Gemini CLI and Antigravity manifests: they start the same server, carry the plugin's version, and
 plugin_check flags one that drifts. Run: `python -m unittest tests/test_manifests.py`."""
 import json
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -25,16 +27,30 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(server["args"], ["run", "--project", "${extensionPath}", "proofmark-mcp", "--stdio", "main"])
         self.assertEqual(g["contextFileName"], "gemini/proofmark.md")
         ctx = (ROOT / g["contextFileName"]).read_text(encoding="utf-8")
-        self.assertIn("proofmark:gates", ctx)
-        self.assertIn("skills/gates/SKILL.md", ctx)
+        self.assertIn("`gates` skill", ctx)
+        self.assertNotIn("proofmark:gates", ctx)
 
     def test_antigravity_plugin_manifest(self):
-        self.assertEqual(load(".antigravity-plugin/plugin.json")["name"], "proofmark")
+        m = load(".antigravity-plugin/plugin.json")
+        self.assertEqual(m["name"], "proofmark")
+        self.assertEqual(m["displayName"], "proofmark")
 
     def test_antigravity_mcp_config_starts_the_server(self):
         server = load("mcp_config.json")["mcpServers"]["proofmark"]
         self.assertEqual(server["command"], "uv")
         self.assertEqual(server["args"], ["run", "--project", "${PLUGIN_ROOT}", "proofmark-mcp", "--stdio", "main"])
+
+    def test_plugin_check_flags_a_malformed_mcp_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for rel in (".claude-plugin", ".antigravity-plugin"):
+                shutil.copytree(ROOT / rel, root / rel)
+            shutil.copy(ROOT / "gemini-extension.json", root)
+            (root / "mcp_config.json").write_text("{not json", encoding="utf-8")
+            with mock.patch.object(t, "PLUGIN_ROOT", root):
+                r = t.plugin_check(validate=False)
+        self.assertFalse(r["ok"])
+        self.assertTrue(any(p.startswith("manifest unreadable") for p in r["problems"]), r["problems"])
 
     def test_every_manifest_has_the_plugin_version(self):
         version = load(".claude-plugin/plugin.json")["version"]

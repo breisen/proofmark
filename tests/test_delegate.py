@@ -435,6 +435,12 @@ class Delegate(unittest.TestCase):
         self.assertIn("delegate_status", p.stdout)
         self.assertIn(d.job_state(d.jobs_dir() / r["job"])[0], ("done", "failed"))
 
+    def test_start_gives_a_bounded_watch_step(self):
+        r = self.start("delegate/stepped")
+        self.assertTrue(r["watch_step"].endswith(" 540"), r["watch_step"])
+        self.assertEqual(r["watch_step"].rsplit(" ", 1)[0], r["watch"].rsplit(" ", 1)[0])
+        self.wait(r["job"])
+
     def test_a_model_whose_quota_the_last_check_found_spent_is_refused(self):
         # Suggestion box #17: a second-opinion job failed at once on a spent five-hour Gemini window.
         d.jobs_dir().mkdir(parents=True, exist_ok=True)

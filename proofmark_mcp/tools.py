@@ -654,10 +654,12 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
     res = run_script("check-weakened", [base, head], str(r))
     if res["exit"] not in (0, 1):
         raise ToolError((res["stderr"] or res["stdout"]).strip() or f"check-weakened exited {res['exit']}")
-    hits, excused, section = [], [], ""
+    hits, excused, notices, section = [], [], [], ""
     for ln in res["stdout"].splitlines():
         if HEADERS.match(ln):
             section = ln
+        elif ln.strip() and section.startswith("Python files the AST checks could not scan"):
+            notices.append(ln)  # shown, never a hit: a file newer syntax or a fixture makes unparseable
         elif ln.strip():
             hits.append(ln)
             # A coverage hit quotes a setting or a number, never a comment: its reason goes in the report.
@@ -693,7 +695,7 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
     clean = res["exit"] == 0 and not unexcused
     return _noted({
         "exit": res["exit"] if res["exit"] else (0 if clean else 1), "clean": clean, "unexcused": unexcused,
-        "excused": excused, "output": output,
+        "excused": excused, "output": output, **({"notices": notices} if notices else {}),
         "verdict": "clean" if clean else ("all hits excused" if not unexcused else f"{len(unexcused)} hit(s) need a reason"),
     }, _cfg(r))
 
@@ -1372,7 +1374,7 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
     # Nothing weakened
     cw = check_weakened(b, h, repo=str(r))
     steps["weakened"] = {"status": "pass" if not cw["unexcused"] else "fail", "hits": cw["unexcused"],
-                         "excused": len(cw["excused"])}
+                         "excused": len(cw["excused"]), **({"notices": cw["notices"]} if cw.get("notices") else {})}
     failed = [k for k, s in steps.items() if s["status"] == "fail"]
     not_run = [k for k, s in steps.items() if s["status"] in ("not run", "incomplete")]
     verdict = "fail" if failed else ("incomplete" if not_run else "pass")

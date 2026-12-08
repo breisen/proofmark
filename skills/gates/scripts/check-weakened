@@ -15,8 +15,9 @@
 # whenever BASE has it, so turning coverage off or moving the file doesn't hide a deletion. Python runs isolated (-I),
 # so a module file in the checkout (a json.py, say) is never imported. check_weakened_ast.py beside this script then
 # reads the changed .py files' syntax trees: tautological test assertions, an early return before a test's
-# assertions, a test mocking a name the change defines, a broad except that swallows; a file it can't parse is listed
-# as not scanned. CI files are scanned line by line only: continue-on-error and if: false anywhere, `|| true` and
+# assertions, a test mocking a name the change defines, a broad except in a source path that swallows. A file it
+# can't parse (newer syntax than this Python reads, Python 2, a broken fixture) is listed as a notice: not a hit,
+# and the exit code ignores it. CI files are scanned line by line only: continue-on-error and if: false anywhere, `|| true` and
 # removed command lines under ci.paths. The
 # patterns are matched by awk and grep -E, so they are kept to what POSIX extended regular expressions and Python's re
 # both read; `proofmark_config.py check` refuses the rest ((?...), \d, \w, \s, and \b in the awk ones). The project's
@@ -301,7 +302,8 @@ ast_skipped=$(printf '%s\n' "$ast_out" | awk 'f { print } /^--$/ { f = 1 }')
 [ -z "$ast_hits" ] || say "Python AST checks (tautological assertions, early test returns, mocking modified code, swallowed excepts):
 $ast_hits
 "
-[ -z "$ast_skipped" ] || say "Python files the AST checks could not scan (check them by hand):
+# A notice, not a hit: newer syntax, templates and broken fixtures mustn't fail every run.
+[ -z "$ast_skipped" ] || printf '%s\n' "Python files the AST checks could not scan (a notice, not a hit; check them by hand):
 $ast_skipped
 "
 

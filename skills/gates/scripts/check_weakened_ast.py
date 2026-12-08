@@ -567,9 +567,9 @@ def _scan_file(cfg: Any, rc_filename: str, path: str, tree: ast.AST, src: str, a
                     line = _node_line_with_excuse(src_lines, node.lineno, node.end_lineno)
                     hits.append(f"{path}:{node.lineno}: {kind} mocks modified module `{target_mod_path}` | {line}")
 
-    # 4. Broad/swallowed exception handlers (`except: pass`, `except Exception: pass`/`...`). An empty
-    # code.broad_catch_pattern turns the broad-catch scan off, here as in check-weakened.
-    if broad_rx is not None and (is_test_file or is_code_file):
+    # 4. Broad/swallowed exception handlers (`except: pass`, `except Exception: pass`/`...`) in source paths, as
+    # check-weakened's broad-catch scan (a test's cleanup may swallow). An empty code.broad_catch_pattern turns it off.
+    if broad_rx is not None and is_code_file:
         for node in ast.walk(tree):
             if not isinstance(node, ast.ExceptHandler):
                 continue

@@ -7,7 +7,10 @@ Superpowers implementer, task reviewer, re-reviewer or code reviewer), then:
   most expensive);
 - raises a model below the stage's floor, or below the risk floor when a review's prompt names a path matching the
   project's `review.risks`;
-- never lowers a model, never picks Fable, and leaves every other agent alone.
+- never lowers a model, never picks Fable, and leaves every other agent alone;
+- sends an implementer to the stage's `agy_agent` (proofmark:agy-implementer) when hooks/agy_ready.py says
+  Antigravity can take the task now, and to its `agent` otherwise. A call naming the `agy_agent` is never refused for
+  its type: that agent hands the task back to Claude by itself. Reviews never go to Antigravity.
 
 A call that needs a change is refused, never rewritten: the refusal names the fields to resend (the stage's lean
 agent as `subagent_type`, and the model), and the resend goes ahead untouched. Claude Code's auto mode reviews a call
@@ -34,6 +37,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TABLE = HERE / "routing.json"
 CONFIG = HERE.parent / "skills" / "gates" / "scripts" / "proofmark_config.py"
+AGY_READY = HERE / "agy_ready.py"
 PATH_TOKEN = re.compile(r"(?:[A-Za-z]:)?[/\\]?[\w.\-]+(?:[/\\][\w.\-]+)+|[\w\-]+\.[A-Za-z]{1,6}\b")
 DIFF_PATH = re.compile(r"^(?:\+\+\+ b/|--- a/|diff --git a/)(\S+)", re.M)
 MAX_TOKENS, MAX_TOKEN_LEN, MAX_DIFF_BYTES = 300, 300, 2_000_000
@@ -78,14 +82,15 @@ def agent_model(agent: str) -> str | None:
 
 def stage_of(table: dict, call: dict) -> str:
     typ = call.get("subagent_type", "general-purpose")
-    lean = {st.get("agent") for st in table["stages"].values() if st.get("agent")}
+    lean = {st.get(k) for st in table["stages"].values() for k in ("agent", "agy_agent") if st.get(k)}
     if typ != "general-purpose" and typ not in lean:
         return "other"  # typed agents (Explore, other plugin agents) carry their own models
     # Descriptions first: a stage's own description wins over another stage's words quoted inside a prompt.
     for field in ("description", "prompt"):
         for name, st in table["stages"].items():
             pattern = st.get("match", {}).get(field)
-            if pattern and re.search(pattern, str(call.get(field, ""))) and typ in ("general-purpose", st.get("agent")):
+            if pattern and re.search(pattern, str(call.get(field, ""))) and \
+                    typ in ("general-purpose", st.get("agent"), st.get("agy_agent")):
                 return name
     return "other"
 
@@ -149,8 +154,9 @@ def decide(table: dict, call: dict, cwd: str) -> tuple[str, str | None, str, lis
     if stage == "sp-task-review" and own in rank and own != "fable":
         st["default"] = st["floor"] = own  # the machine's own task-review model; a risk path still raises it below
     have = norm(call.get("model"))
-    if have is None and st.get("agent") and call.get("subagent_type") == st["agent"]:
-        have = agent_model(st["agent"])  # the lean agent runs on its frontmatter's model
+    typ = call.get("subagent_type")
+    if have is None and typ and typ in (st.get("agent"), st.get("agy_agent")):
+        have = agent_model(typ)  # the lean agent runs on its frontmatter's model
     floors = [st.get("floor")]
     risks: list[str] = []
     rf = table.get("risk_floor") or {}
@@ -172,10 +178,26 @@ def decide(table: dict, call: dict, cwd: str) -> tuple[str, str | None, str, lis
     return stage, None, "kept", risks
 
 
-def lean_agent(table: dict, stage: str) -> str | None:
-    """The agent a stage runs as instead of general-purpose: a short tool list, so it starts lean."""
+def lean_agent(table: dict, stage: str, agy: bool = False) -> str | None:
+    """The agent a stage runs as instead of general-purpose: a short tool list, so it starts lean. With `agy`, the
+    stage's Antigravity agent when it has one."""
     st = table["stages"].get(stage) or {}
-    return st.get("agent") if isinstance(st.get("agent"), str) and st.get("agent") else None
+    for key in (("agy_agent", "agent") if agy else ("agent",)):
+        if isinstance(st.get(key), str) and st.get(key):
+            return st[key]
+    return None
+
+
+def agy_check(cwd: str) -> tuple[bool, str]:
+    """hooks/agy_ready.py's answer; any failure loading it is a no, so the task stays with Claude."""
+    try:
+        spec = importlib.util.spec_from_file_location("proofmark_agy_ready_hook", AGY_READY)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        ok, why = mod.agy_can_take(cwd)
+        return bool(ok is True), str(why)
+    except Exception as e:  # weakened: no answer means no Antigravity, the call routes as before
+        return False, f"could not tell ({type(e).__name__})"
 
 
 def main() -> int:
@@ -200,11 +222,16 @@ def main() -> int:
     except Exception as e:  # weakened: fail open, the call goes ahead unchanged and the error is logged
         write_log({**entry, "stage": None, "model_out": None, "action": "error", "error": repr(e)[:200], "risk": []})
         return 0
-    # stage_of only names a stage for general-purpose calls (or a type left out) and the stage's own lean agent, so
+    # stage_of only names a stage for general-purpose calls (or a type left out) and the stage's own lean agents, so
     # another typed agent is never swapped.
-    agent = lean_agent(table, stage) if stage != "other" and "lean_agents" not in off else None
-    if agent == call.get("subagent_type"):
-        agent = None  # already the lean agent
+    agy_agent = (table["stages"].get(stage) or {}).get("agy_agent") if stage != "other" else None
+    agy_ok = False
+    if agy_agent:  # only an implementer: reviews have no agy_agent, so they never go to Antigravity
+        agy_ok, why = agy_check(event.get("cwd") or os.getcwd())
+        entry["agy"] = "ready" if agy_ok else (why or "not ready")
+    agent = lean_agent(table, stage, agy_ok) if stage != "other" and "lean_agents" not in off else None
+    if call.get("subagent_type", "general-purpose") in (agent, agy_agent):
+        agent = None  # already the lean agent, or the Antigravity one, which hands back to Claude by itself
     if "routing" in off and (model or agent):
         write_log({**entry, "stage": stage, "model_out": None, "agent_out": None, "action": "off", "would": model,
                    "would_agent": agent, "risk": risks})

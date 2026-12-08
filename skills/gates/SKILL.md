@@ -23,7 +23,8 @@ can't ask), give them that to run.
 
 Dispatch Superpowers' implementer as `subagent_type` `proofmark:sp-implementer` and its reviewers as
 `proofmark:sp-reviewer`. proofmark's routing hook refuses a general-purpose call for those stages, naming the type
-and model to resend.
+and model to resend. The hook picks the implementer: `proofmark:agy-implementer` when Antigravity can take the task,
+else `proofmark:sp-implementer`; send the one it names.
 
 While a subagent works, check its branch's commits about every 30 minutes; if it has stopped or stalled, tell the
 owner at once: Claude Code can stop an agent without telling you.

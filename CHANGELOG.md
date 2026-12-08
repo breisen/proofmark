@@ -6,6 +6,10 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+- The routing hook picks Superpowers' implementer: `proofmark:agy-implementer` (`agy_agent` in `routing.json`) when
+  `hooks/agy_ready.py` says Antigravity can take the task, else `proofmark:sp-implementer`, and logs why as `agy`. A
+  call naming `proofmark:agy-implementer` is never refused for its type; reviews never go to Antigravity.
+  `PROOFMARK_OFF=agy_worker` keeps implementers on Claude.
 - `hooks/agy_ready.py` answers whether Antigravity can take an implementer task now (delegation on and trusted,
   `PROOFMARK_AGY_SKIP_PERMISSIONS=1`, no busy job, a fresh models cache, Claude quota at 20% or more); the routing hook
   will use it.

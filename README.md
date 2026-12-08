@@ -809,7 +809,8 @@ The token figures:
 Cost per change ties tokens to the branch they were spent on, since every transcript line names its git branch. A
 subagent, a linked pull request and a delegated job (one a subagent started too) count toward the branch the lead was on
 when it started them. Each row also gives `antigravity_jobs` (delegated `change` jobs) and `antigravity_commits`
-(commits on the branch past the default branch with an `Implemented-by: antigravity/` trailer; 0 once the branch is deleted).
+(commits with an `Implemented-by: antigravity/` trailer: with `--github`, those of the pull request, which GitHub keeps after a
+rebase-merge; else those of the live branch past the default branch, counted for its latest segment only; `null` when neither can say).
 Branches that went into one pull request are one change. Log escaped bugs with the branch or pull request number as
 `--change`, so they join.
 

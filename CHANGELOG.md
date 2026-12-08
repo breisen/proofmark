@@ -19,21 +19,25 @@ Fixes from two reviews of 0.11.0. The structural CI-YAML diff is removed; the pu
 
 - `check_weakened`'s broad-except scan keeps a `code.broad_catch_pattern` hit off an `except` line (a
   `contextlib.suppress(Exception)`, the second line of a wrapped `except (A,\n Exception):`); only hits inside comments
-  or strings are dropped. An empty pattern turns the AST pass's swallowed-except check off too.
+  or strings are dropped. The AST pass's swallowed-except check covers source paths only, as the broad-catch scan
+  does (a test's cleanup may swallow), and an empty pattern turns it off.
 - The AST checks: a renamed test file counts only its changed lines; mocking where a name is used
   (`patch("pkg.client.requests.get")`) or after an `__init__.py` change isn't flagged, only the modified module or a
   name it defines; a `return` after an assertion on its own branch isn't an early return; a file too deep for the
-  parser, or that doesn't parse (Python 2, a syntax error), is listed as not scanned instead of crashing
-  `check_weakened` or being skipped.
+  parser, or that this Python can't parse (newer syntax, Python 2, a broken fixture), is listed as a notice
+  (`notices`; not a hit, so it doesn't fail `verify`) instead of crashing `check_weakened` or being skipped.
 - The push gate checks each commit a push sends (refspecs, or HEAD by default) and `gh pr create`/`gh pr new`'s
-  `--head`; tag pushes, deletes and dry runs (`-fn` too) pass. A receipt needs a non-empty range whose base is in the
+  `--head`; tag pushes, deletes, dry runs (`-fn` too) and a branch the remote already has at that commit pass, and
+  uncommitted edits matter only when HEAD is sent. When it isn't sure (an expansion like `"$BR"` or `$(...)`, a glob,
+  a name that isn't a commit here, a git call that errors or times out) it lets the call through. A receipt needs a non-empty range whose base is in the
   commit's history: `verify` writes none for base = head, and a failing `verify` removes the commit's receipt. The
   refusal names the commit and the base to verify, and tells the agent to report to the owner, who alone can set
   `PROOFMARK_OFF` (the hook reads Claude Code's environment). The gates skill says to run `verify` last, before
-  pushing. Heredoc bodies aren't read as commands, a `cd` in a subshell doesn't move later commands, `git status`
+  pushing. Heredoc bodies aren't read as commands (inside `"$(...)"` too; `$((1<<2))` isn't one), redirections
+  such as `2>&1` aren't refspecs, `gh --repo=o/r pr create` is gated, a `cd` in a subshell doesn't move later commands, `git status`
   runs with `--no-optional-locks`, and each git call times out after 2 seconds.
 - The `sp-implementer` git guard allows `git checkout <rev> -- <path>` and `git worktree list`, and refuses
-  `git update-ref` of a branch or HEAD and `git symbolic-ref` writing HEAD.
+  `git update-ref` writing a branch or HEAD (other refs pass) and `git symbolic-ref` writing HEAD.
 
 ## 0.11.0 - 2026-12-08
 

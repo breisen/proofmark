@@ -6,6 +6,14 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+### Added
+
+- Passing `verify` calls write a local receipt under `$PROOFMARK_RECEIPTS_DIR` (default `~/.cache/proofmark/receipts/`,
+  never inside the repository), keyed by repository common dir and `HEAD` commit.
+- `PreToolUse(Bash)` hook (`hooks/bash_guard.py`) in Claude Code: gates `git push` and `gh pr create` in repositories
+  with `.proofmark.toml` on a clean tracked tree and a passing `verify` receipt (`PROOFMARK_OFF=push_gate` opts out),
+  and enforces `proofmark:sp-implementer` branch/worktree git guardrails (`PROOFMARK_OFF=git_guard` opts out).
+
 ## 0.10.1 - 2026-12-07
 
 proofmark is public, with CI on Linux and Windows.

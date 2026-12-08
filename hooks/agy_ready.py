@@ -11,7 +11,9 @@ python3 has no `mcp` package), never raises, and answers no on any doubt. All of
   timeout_seconds plus 300 s; a lock naming no job folder (the models tool's short query) is busy under 600 s old.
   Only file times and existence are read, never a pid: os.kill(pid, 0) terminates the process on Windows;
 - models-cache.json there says `available`, was checked within the last 3,600 s (at most 60 s ahead), and every
-  usage row of the group `Claude and GPT models` has left_percent of 20 or more (no row counts as available).
+  usage row of the group `Claude and GPT models` has left_percent of 20 or more (no row counts as available). A row
+  whose `resets` time has passed is skipped, as delegate_start does. Only the models tool writes the cache, so a
+  missing, unreadable or old one is named in the reason.
 """
 from __future__ import annotations
 
@@ -72,13 +74,21 @@ def _check(cwd: str, now: float) -> tuple[bool, str]:
     jobs = _jobs()
     if _busy(jobs, now):
         return False, "Antigravity is busy with another job"
-    cache = json.loads((jobs / "models-cache.json").read_text(encoding="utf-8"))
+    try:
+        cache = json.loads((jobs / "models-cache.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False, "no models cache: the models tool writes it"
+    except ValueError:
+        return False, "models cache is unreadable: the models tool rewrites it"
     if cache["available"] is not True:
         return False, "Antigravity is not available"
     checked = _num(cache["checked"])
     if checked is None or not now - CACHE_MAX_AGE <= checked <= now + CACHE_MAX_AHEAD:
-        return False, "models cache is missing a recent check"
+        return False, "models cache has no check in the last hour: the models tool refreshes it"
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))  # as agy writes `resets`, so they compare as text
     for row in cache.get("usage") or []:
+        if isinstance(row, dict) and row.get("resets") and str(row["resets"]) <= now_iso:
+            continue  # its window has reset since: the reading says nothing about now
         if isinstance(row, dict) and row.get("group") == GROUP:
             left = _num(row.get("left_percent"))
             if left is None or left < MIN_LEFT:

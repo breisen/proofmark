@@ -259,7 +259,7 @@ def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, esca
     back, is the top step of its ladder. own: an Antigravity model the owner named for this role, tried first; it is
     picked even when `agy models` doesn't list it (agy takes ids it doesn't list), as long as its group has quota.
     tier: "sonnet" or "opus" (or any name): Antigravity's pick is the first listed `claude-<tier>-...-high` model with
-    quota, and nothing else; null, with the reason in passed_over, when there is none."""
+    quota, and nothing else, for a role whose own list has a Claude model (others ignore it); null, with the reason in passed_over, when there is none."""
     held = set(rc.DEFAULTS["models"]["ask_first"] if ask_first is None else ask_first)
     passed: list[str] = []
     notes: list[str] = []
@@ -298,7 +298,7 @@ def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, esca
             break
     a_pick = None
     wanted = list(dict.fromkeys(([own] if own else []) + entry.get("antigravity", [])))
-    if tier:
+    if tier and any(x.startswith("claude-") for x in entry.get("antigravity", [])):  # not a Gemini-only role
         found = [m["id"] for m in ag.get("models", [])
                  if m["id"].startswith(f"claude-{tier}-") and m["id"].endswith("-high")]
         if ag.get("available") and not found:

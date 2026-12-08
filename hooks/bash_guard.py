@@ -5,18 +5,21 @@ Claude Code runs it before every Bash call, with the call as JSON on stdin. It e
 - Push / PR gate: in a repository containing `.proofmark.toml`, `git push` and `gh pr create` (or `gh pr new`) need a
   passing `verify` receipt in `$PROOFMARK_RECEIPTS_DIR` (default `~/.cache/proofmark/receipts/`) for each commit they
   send: each refspec's source commit, or HEAD when none is named (`gh pr`: its `--head` branch, else HEAD). The receipt
-  must name this repository, and a base that is an ancestor of that commit and not the commit itself. Tracked files must
-  have no uncommitted edits. Not gated: tag pushes, deletes, dry runs, help. The owner can turn it off with
-  `PROOFMARK_OFF=push_gate` in Claude Code's environment.
+  must name this repository, and a base that is an ancestor of that commit and not the commit itself. When HEAD is
+  sent, tracked files must have no uncommitted edits. Not gated: tag pushes, deletes, dry runs, help, a branch the
+  remote-tracking ref already has at that commit. When the gate isn't sure (an expansion or glob it can't resolve, a
+  name that isn't a commit, a git call that errors or times out) it lets the call through: a wrongful block costs more
+  than a rare wrongful pass. The owner can turn it off with `PROOFMARK_OFF=push_gate` in Claude Code's environment.
 - Implementer git guard: when `agent_type` is `proofmark:sp-implementer` (or `sp-implementer`), refuses switching
   branches (`git checkout <branch>`, `git switch`), `git worktree` other than `list`, branch-moving `git branch`, `git
   reset` onto another commit, `git update-ref` of a branch or HEAD, and `git symbolic-ref` writing HEAD; file restores
   (`git checkout [<rev>] -- <path>`, `git restore`) and read-only checks pass. `PROOFMARK_OFF=git_guard` turns it off.
 
-The command string is parsed, never run: heredoc bodies are skipped, and a `cd` inside a subshell doesn't move the later
-commands. Git is run read-only (`--no-optional-locks`), each call with a 2-second timeout. Standard library only;
-fails open (exit 0, empty stdout) on bad input or unexpected errors so a hook fault never traps an agent. Input is
-read as UTF-8 on every platform.
+The command string is parsed, never run: heredoc bodies with a closing line are removed first (inside "$(...)" too),
+redirections are dropped from a command's words, a command substitution stands for an unknown word, and a `cd` inside
+a subshell doesn't move the later commands. Git is run read-only (`--no-optional-locks`), each call with a 2-second
+timeout. Standard library only; fails open (exit 0, empty stdout) on bad input or unexpected errors so a hook fault
+never traps an agent. Input is read as UTF-8 on every platform.
 """
 from __future__ import annotations
 
@@ -99,15 +102,48 @@ def _heredoc_word(command: str, i: int) -> tuple[str, int]:
     return "".join(out), i
 
 
+# `<<WORD`, `<<-WORD`, `<< 'WORD'`, `<<"WORD"`, `<<\WORD`: an identifier-like delimiter. Not `<<<`, and not a shift
+# such as `$((1<<2))` (a digit before it, or no identifier after it).
+_HEREDOC_RE = re.compile(r"(?<![<\d])<<(?!<)(-?)[ \t]*(?:'([A-Za-z_]\w*)'|\"([A-Za-z_]\w*)\"|\\?([A-Za-z_]\w*))"
+                         r"(?=[\s;|&<>]|$)")
+
+
+def _strip_heredocs(command: str) -> str:
+    """The command without its heredoc bodies, wherever the `<<` is (inside "$(...)" too). A `<<` whose delimiter has
+    no closing line after it isn't taken as a heredoc, so nothing after it is skipped."""
+    lines = command.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        for m in _HEREDOC_RE.finditer(line):
+            strip = m.group(1) == "-"
+            word = m.group(2) or m.group(3) or m.group(4)
+            j = i
+            while j < len(lines):
+                body = lines[j].rstrip("\r")
+                if (body.lstrip("\t") if strip else body) == word:
+                    break
+                j += 1
+            if j < len(lines):
+                i = j + 1  # skip the body and its closing line
+    return "\n".join(out)
+
+
 def _split_segments(command: str) -> list[list[str]]:
     """Split a POSIX shell command string into simple command token lists, respecting quotes and escapes. Heredoc
-    bodies are skipped; `_OPEN` and `_CLOSE` mark where a subshell starts and ends."""
+    bodies are removed first; `_OPEN` and `_CLOSE` mark where a subshell starts and ends."""
+    command = _strip_heredocs(command)
     segments: list[list[str]] = []
     tokens: list[str] = []
     buf: list[str] = []
     in_word = False
     in_backquote = False
-    heredocs: list[tuple[str, bool]] = []  # (delimiter, strip leading tabs) still to skip after this line
+    # For each open `(`, `$(` or backquote: the words of the command around it (a command substitution is one of
+    # that command's words, which the gate can't know), or None for a plain subshell.
+    outer: list[list[str] | None] = []
     i, n = 0, len(command)
 
     def flush_word() -> None:
@@ -165,42 +201,43 @@ def _split_segments(command: str) -> list[list[str]]:
                 i += 1
             while i < n and command[i] in " \t":
                 i += 1
-            word, i = _heredoc_word(command, i)
-            if word:
-                heredocs.append((word, strip))
+            _, i = _heredoc_word(command, i)  # its body is already gone
         elif c in " \t\r":
             flush_word()
+            i += 1
+        elif c == "&" and ((in_word and buf and buf[-1] in "<>") or command.startswith("&>", i)):
+            in_word = True  # part of a redirection: 2>&1, >&2, &>file
+            buf.append(c)
             i += 1
         elif c == "\n":
             flush_segment()
             i += 1
-            for word, strip in heredocs:  # each body runs to a line that is its delimiter alone
-                while i < n:
-                    j = command.find("\n", i)
-                    j = n if j < 0 else j
-                    line = command[i:j].rstrip("\r")
-                    i = j + 1
-                    if (line.lstrip("\t") if strip else line) == word:
-                        break
-            heredocs.clear()
         elif c in ";&|":
             flush_segment()
             if i + 1 < n and command[i + 1] == c:
                 i += 2
             else:
                 i += 1
-        elif c == "(" or (c == "$" and i + 1 < n and command[i + 1] == "("):
-            flush_segment()
+        elif c == "(" or (c == "$" and i + 1 < n and command[i + 1] == "(") or (c == "`" and not in_backquote):
+            if c == "(":
+                flush_segment()
+                outer.append(None)
+            else:  # the substitution stands for a word the shell computes: "$(...)" marks it unknown
+                flush_word()
+                outer.append(tokens[:] + ["$(...)"])
+                tokens.clear()
             segments.append(_OPEN)
-            i += 1 if c == "(" else 2
-        elif c == ")":
+            if c == "`":
+                in_backquote = True
+            i += 2 if c == "$" else 1
+        elif c == ")" or c == "`":
             flush_segment()
             segments.append(_CLOSE)
-            i += 1
-        elif c == "`":
-            flush_segment()
-            segments.append(_CLOSE if in_backquote else _OPEN)
-            in_backquote = not in_backquote
+            if c == "`":
+                in_backquote = False
+            saved = outer.pop() if outer else None
+            if saved:
+                tokens[:] = saved
             i += 1
         else:
             in_word = True
@@ -287,6 +324,23 @@ def _unwrap_command(tokens: list[str]) -> list[str]:
             continue
         break
     return tokens[i:]
+
+
+_REDIR_RE = re.compile(r"^(?:\d*|&)(?:>&|<&|>>|>\||<<<|<>|>|<)(.*)$")
+
+
+def _drop_redirections(tokens: list[str]) -> list[str]:
+    """The words without redirections (`2>&1`, `>log`, `> out.txt`, `&>/dev/null`) wherever they are."""
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        m = _REDIR_RE.match(tokens[i])
+        if m:
+            i += 1 if m.group(1) else 2  # a bare operator takes the next word as its target
+            continue
+        out.append(tokens[i])
+        i += 1
+    return out
 
 
 def _cmd_name(tok: str) -> str:
@@ -393,7 +447,17 @@ def _check_implementer_git(subcmd: str, args: list[str]) -> str | None:
                           "`git reset [HEAD] [-- <path>]` is allowed.") + GUARD_TAIL
         return None
     if subcmd == "update-ref":
-        if "--stdin" in args or any(a == "HEAD" or a.startswith("refs/heads/") for a in args):
+        positional: list[str] = []
+        i = 0
+        while i < len(args):
+            if args[i] == "-m":
+                i += 2
+                continue
+            if not args[i].startswith("-") or args[i] == "-":
+                positional.append(args[i])
+            i += 1
+        ref = positional[0] if positional else ""
+        if "--stdin" in args or ref == "HEAD" or ref.startswith("refs/heads/"):
             return pre + "moving a branch or HEAD with `git update-ref` is forbidden." + GUARD_TAIL
         return None
     if subcmd == "symbolic-ref":
@@ -405,36 +469,48 @@ def _check_implementer_git(subcmd: str, args: list[str]) -> str | None:
     return None
 
 
-def _run_git(cwd: str, *args: str) -> tuple[int, str]:
-    """Run a read-only git command; (1, "") when it fails, times out, or the hook's time is up."""
+def _run_git(cwd: str, *args: str) -> tuple[int | None, str]:
+    """Run a read-only git command: (exit code, stdout), or (None, "") when it can't run, times out, or the hook's
+    time is up. Callers read only a command's documented answers; anything else lets the call through."""
     left = DEADLINE - (time.monotonic() - _started)
     if left <= 0:
-        return 1, ""
+        return None, ""
     kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
     try:
         r = subprocess.run(["git", "--no-optional-locks", *args], cwd=cwd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=min(GIT_TIMEOUT, left),
                            stdin=subprocess.DEVNULL, **kw)
     except (OSError, subprocess.SubprocessError):
-        return 1, ""
+        return None, ""
     return r.returncode, r.stdout
 
 
 def _commit_of(root: str, rev: str) -> str | None:
+    """The commit `rev` names, or None: not a commit here, or git didn't answer. Either way the gate can't check it."""
     if rev.startswith("-"):
         return None
     rc, out = _run_git(root, "rev-parse", "--verify", "-q", rev + "^{commit}")
     return out.strip() if rc == 0 and out.strip() else None
 
 
-def _ref_exists(root: str, ref: str) -> bool:
-    return _run_git(root, "show-ref", "--verify", "-q", ref)[0] == 0
+def _ref_exists(root: str, ref: str) -> bool | None:
+    """True or False as show-ref answers (exit 0 or 1); None when it doesn't."""
+    rc = _run_git(root, "show-ref", "--verify", "-q", ref)[0]
+    return True if rc == 0 else (False if rc == 1 else None)
 
 
-def _push_targets(args: list[str], root: str) -> list[tuple[str, str | None]] | None:
-    """The commits `git push <args>` sends, as (what, sha). [] when nothing is gated (a dry run, help, tags only, a
-    delete), None for the default push (HEAD). A source that isn't a commit here comes with sha None."""
+def _unexpanded(word: str) -> bool:
+    """A word the shell would still expand: the gate can't tell what it names."""
+    return any(ch in word for ch in "$`*?[")
+
+
+def _push_targets(args: list[str], root: str) -> list[tuple[str, str, str | None]] | None:
+    """The commits `git push <args>` sends, as (what, sha, the remote-tracking ref it updates or None). [] when
+    nothing is gated (a dry run, help, tags only, a delete), None for the default push (HEAD). A refspec the gate
+    can't resolve (an expansion, a glob, a name that isn't a commit here, git not answering) is left out: when it
+    isn't sure, it lets the push through."""
     dry = delete = tags = every_branch = have_repo_opt = False
+    remote = None
     positional: list[str] = []
     i = 0
     while i < len(args):
@@ -455,7 +531,9 @@ def _push_targets(args: list[str], root: str) -> list[tuple[str, str | None]] | 
             elif name in ("--all", "--branches", "--mirror"):
                 every_branch = True
             elif name in _PUSH_OPTS_WITH_ARG:
-                have_repo_opt = have_repo_opt or name == "--repo"
+                if name == "--repo":
+                    have_repo_opt = True
+                    remote = a.split("=", 1)[1] if "=" in a else (args[i + 1] if i + 1 < len(args) else None)
                 if "=" not in a:
                     i += 1
             i += 1
@@ -480,12 +558,19 @@ def _push_targets(args: list[str], root: str) -> list[tuple[str, str | None]] | 
     if dry or delete:
         return []
     refspecs = positional if have_repo_opt else positional[1:]
-    if every_branch or any("*" in r for r in refspecs):
-        _, out = _run_git(root, "for-each-ref", "--format=%(objectname) %(refname:short)", "refs/heads")
-        return [(f"branch {ln.split(' ', 1)[1]}", ln.split(" ", 1)[0]) for ln in out.splitlines() if " " in ln]
+    if not have_repo_opt and positional:
+        remote = positional[0]
+    if remote is not None and (_unexpanded(remote) or "/" in remote or ":" in remote):
+        remote = None  # a URL or path: no remote-tracking refs to compare with
+    if every_branch:
+        rc, out = _run_git(root, "for-each-ref", "--format=%(objectname) %(refname:short)", "refs/heads")
+        if rc != 0:
+            return []
+        return [(f"branch {name}", sha, f"refs/remotes/{remote}/{name}" if remote else None)
+                for sha, _, name in (ln.partition(" ") for ln in out.splitlines()) if name]
     if not refspecs:
         return [] if tags else None
-    targets: list[tuple[str, str]] = []
+    targets: list[tuple[str, str, str | None]] = []
     j = 0
     while j < len(refspecs):
         spec = refspecs[j]
@@ -496,15 +581,28 @@ def _push_targets(args: list[str], root: str) -> list[tuple[str, str | None]] | 
         spec = spec[1:] if spec.startswith("+") else spec
         if spec.startswith("^"):  # a negative refspec excludes, pushes nothing
             continue
+        if _unexpanded(spec):
+            continue
         src, _, dst = spec.partition(":")
         if not src:  # `:branch` deletes it
             continue
         if src.startswith("refs/tags/") or dst.startswith("refs/tags/"):
             continue
-        if not src.startswith("refs/") and src != "HEAD" and not _ref_exists(root, "refs/heads/" + src) \
-                and _ref_exists(root, "refs/tags/" + src):
-            continue  # a tag's name
-        targets.append((spec, _commit_of(root, src)))
+        if not src.startswith("refs/") and src != "HEAD":
+            is_branch = _ref_exists(root, "refs/heads/" + src)
+            if is_branch is None:
+                continue
+            if not is_branch:
+                is_tag = _ref_exists(root, "refs/tags/" + src)
+                if is_tag or is_tag is None:
+                    continue  # a tag's name, or git didn't say
+        sha = _commit_of(root, src)
+        if not sha:
+            continue
+        name = dst or ("" if src == "HEAD" else src)
+        name = name[len("refs/heads/"):] if name.startswith("refs/heads/") else name
+        tracking = f"refs/remotes/{remote}/{name}" if remote and name and not name.startswith("refs/") else None
+        targets.append((spec, sha, tracking))
     return targets
 
 
@@ -542,7 +640,7 @@ def _branch_point(root: str, sha: str) -> str:
 
 
 def _receipt_problem(root: str, common_dir: str, sha: str) -> str | None:
-    """Why `sha` has no usable receipt, or None when it has one."""
+    """Why `sha` has no usable receipt, or None when it has one (or git can't say whether its base is an ancestor)."""
     key = hashlib.sha256(os.path.normcase(common_dir).encode("utf-8")).hexdigest()[:16]
     rec_file = receipts_dir() / key / f"{sha}.json"
     try:
@@ -555,7 +653,8 @@ def _receipt_problem(root: str, common_dir: str, sha: str) -> str | None:
     base = rec.get("base")
     if not isinstance(base, str) or not base or base == sha:
         return "has only a `verify` of an empty range (base = head), which proves nothing"
-    if _run_git(root, "merge-base", "--is-ancestor", base, sha)[0] != 0:
+    # --is-ancestor: 0 yes, 1 no; anything else (an unknown base, a timeout) is git not answering.
+    if _run_git(root, "merge-base", "--is-ancestor", base, sha)[0] == 1:
         return f"has a `verify` receipt whose base {base[:12]} isn't in its history"
     return None
 
@@ -580,27 +679,29 @@ def _check_push_gate(cwd: str, action: str, push_args: list[str] | None = None,
     if push_args is not None:
         targets = _push_targets(push_args, root)
     elif pr_head:
-        # A branch only on the remote got there by a push, which this gate saw (or someone else made).
+        # A branch only on the remote got there by a push, which this gate saw (or someone else made). One the gate
+        # can't resolve is let through.
         sha = _commit_of(root, "refs/heads/" + pr_head) or _commit_of(root, pr_head) \
             or _commit_of(root, "refs/remotes/origin/" + pr_head)
-        targets = [(f"--head {pr_head}", sha)] if sha else []
+        targets = [(f"--head {pr_head}", sha, None)] if sha and not _unexpanded(pr_head) else []
     else:
         targets = None
     if targets is None:
-        targets = [("HEAD", head_sha)]
+        targets = [("HEAD", head_sha, "HEAD@{upstream}")]
+    # A branch the remote already has at that commit sends nothing.
+    targets = [x for x in targets if not (x[2] and _commit_of(root, x[2]) == x[1])]
     if not targets:
         return None
 
-    rc_st, st_out = _run_git(root, "status", "--porcelain", "--untracked-files=no")
-    if rc_st == 0 and st_out.strip():
-        return (f"proofmark push gate: refusing `{action}`: tracked files have uncommitted edits. A push sends "
-                "commits, and `verify` proves a commit: commit the edits (and run `verify` on the new commit) or "
-                "revert them, then try again." + GATE_TAIL)
+    # Uncommitted edits matter only when the commit sent is the one checked out.
+    if any(sha == head_sha for _, sha, _ in targets):
+        rc_st, st_out = _run_git(root, "status", "--porcelain", "--untracked-files=no")
+        if rc_st == 0 and st_out.strip():
+            return (f"proofmark push gate: refusing `{action}`: tracked files have uncommitted edits. A push sends "
+                    "commits, and `verify` proves a commit: commit the edits (and run `verify` on the new commit) "
+                    "or revert them, then try again." + GATE_TAIL)
 
-    for what, sha in targets:
-        if sha is None:
-            return (f"proofmark push gate: refusing `{action}`: `{what}` isn't a commit in this repository, so the "
-                    "gate can't tell what it sends. Push a local branch or commit by name." + GATE_TAIL)
+    for what, sha, _ in targets:
         problem = _receipt_problem(root, common_dir, sha)
         if problem:
             sent = "HEAD" if what == "HEAD" else f"`{what}`"
@@ -635,7 +736,7 @@ def inspect_command(event: dict, off: set[str]) -> str | None:
             if outer:
                 cur_cwd = outer.pop()
             continue
-        seg = _unwrap_command(raw_seg)
+        seg = _drop_redirections(_unwrap_command(raw_seg))
         if not seg:
             continue
         cmd = _cmd_name(seg[0])
@@ -658,8 +759,8 @@ def inspect_command(event: dict, off: set[str]) -> str | None:
                     return reason
         elif cmd == "gh" and check_push:
             rest = seg[1:]
-            while rest and rest[0] in ("-R", "--repo"):  # gh's own -R owner/repo before the command
-                rest = rest[2:]
+            while rest and rest[0].startswith(("-R", "--repo")):  # gh's own -R owner/repo before the command
+                rest = rest[2:] if rest[0] in ("-R", "--repo") else rest[1:]
             sub = [a for a in rest if a != "--"]
             if len(sub) >= 2 and sub[0] == "pr" and sub[1] in ("create", "new"):
                 gated, head = _gh_pr_head(sub[2:])

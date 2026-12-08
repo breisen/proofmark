@@ -6,6 +6,10 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-08
+
+Receipt-gated `PreToolUse(Bash)` hook (push/PR `verify` gate and `sp-implementer` git guardrails), plus Python AST checks and structural GitHub Actions CI-YAML diff in `check_weakened`.
+
 ### Added
 
 - Passing `verify` calls write a local receipt under `$PROOFMARK_RECEIPTS_DIR` (default `~/.cache/proofmark/receipts/`,

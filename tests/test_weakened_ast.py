@@ -1,4 +1,4 @@
-"""Tests for the Python AST pass and structural CI-YAML diff in check_weakened.
+"""Tests for the Python AST pass in check_weakened and its line scans over CI files.
 Run: `python -m unittest tests/test_weakened_ast.py`."""
 import os
 import shutil
@@ -275,7 +275,132 @@ class PythonAstChecks(TempRepo):
         self.assertEqual(r["unexcused"], [], r)
 
 
-class StructuralCiYamlDiff(TempRepo):
+    def test_broad_catch_hits_off_handler_lines_are_kept(self):
+        # A project pattern that matches more than an `except` line: 0.10.1 reported each of these, and only a hit
+        # inside a comment or a string is dropped.
+        toml = ("[code]\n"
+                "broad_catch_pattern = 'suppress\\(Exception\\)|Exception\\):|except *:'\n")
+        base = self.commit("base", {".proofmark.toml": toml, "src/app.py": "def run():\n    return 1\n"})
+        self.commit("suppress and a wrapped except", {"src/app.py": (
+            "import contextlib\n"
+            "def run():\n"
+            "    with contextlib.suppress(Exception):\n"
+            "        work()\n"
+            "    try:\n"
+            "        work()\n"
+            "    except (ValueError,\n"
+            "            Exception):\n"
+            "        log()\n"
+            "        return None\n"
+            "    # with contextlib.suppress(Exception): in a comment\n"
+            "    note = 'contextlib.suppress(Exception) in a string'\n"
+        )})
+        r = self.check(base)
+        self.assertIn("src/app.py:     with contextlib.suppress(Exception):", r["output"])
+        self.assertIn("src/app.py:             Exception):", r["output"])
+        self.assertNotIn("in a comment", r["output"])
+        self.assertNotIn("in a string", r["output"])
+
+    def test_empty_broad_catch_pattern_turns_the_swallowed_except_check_off(self):
+        base = self.commit("base", {
+            ".proofmark.toml": "[code]\nbroad_catch_pattern = ''\n",
+            "src/app.py": "def run():\n    return 1\n",
+            "tests/test_app.py": "from src import app\ndef test_run():\n    assert app.run() == 1\n",
+        })
+        self.commit("test except pass", {
+            "src/app.py": "def run():\n    try:\n        return 1\n    except Exception:\n        pass\n",
+            "tests/test_app.py": (
+                "from src import app\n"
+                "def test_run():\n"
+                "    try:\n"
+                "        assert app.run() == 1\n"
+                "    except Exception:\n"
+                "        pass\n"
+            ),
+        })
+        r = self.check(base)
+        self.assertTrue(r["clean"], r)
+
+    def test_mocking_where_used_is_not_flagged(self):
+        base = self.commit("base", {
+            "mypkg/__init__.py": "VERSION = 1\n",
+            "mypkg/client.py": "import json\ndef fetch(x):\n    return json.dumps(x)\n",
+            "tests/test_client.py": "from mypkg import client\ndef test_fetch():\n    assert client.fetch(1) == '1'\n",
+        })
+        where_used = (
+            "from unittest import mock\n"
+            "from mypkg import client\n"
+            "@mock.patch('mypkg.client.json.dumps', return_value='2')\n"
+            "def test_fetch(m):\n"
+            "    assert client.fetch(1) == '2'\n"
+        )
+        # The module under test changed, and the test mocks a library where the module uses it.
+        self.commit("mock where used", {
+            "mypkg/client.py": "import json\ndef fetch(x):\n    return json.dumps(x, sort_keys=True)\n",
+            "tests/test_client.py": where_used,
+        })
+        r = self.check(base)
+        self.assertTrue(r["clean"], r)
+        # The package's __init__ changed: that doesn't make every patch("mypkg....") mock modified code.
+        self.git("reset", "-q", "--hard", base)
+        self.commit("init changed", {
+            "mypkg/__init__.py": "VERSION = 2\n",
+            "tests/test_client.py": (
+                "from unittest import mock\n"
+                "from mypkg import client\n"
+                "@mock.patch('mypkg.client.fetch', return_value='2')\n"
+                "def test_fetch(m):\n"
+                "    assert client.fetch(1) == '2'\n"
+            ),
+        })
+        r = self.check(base)
+        self.assertTrue(r["clean"], r)
+        # Still flagged: one of the modified module's own top-level names.
+        self.git("reset", "-q", "--hard", base)
+        self.commit("mock the change", {
+            "mypkg/client.py": "import json\ndef fetch(x):\n    return json.dumps(x, sort_keys=True)\n",
+            "tests/test_client.py": where_used.replace("mypkg.client.json.dumps", "mypkg.client.fetch"),
+        })
+        r = self.check(base)
+        self.assertTrue(any("mypkg/client.py" in h for h in r["unexcused"]), r)
+
+    def test_a_renamed_test_file_counts_only_its_changed_lines(self):
+        base = self.commit("base", {"tests/test_old.py": "def test_one():\n    assert 1 == 1\n"})
+        self.git("mv", "tests/test_old.py", "tests/test_renamed.py")
+        self.commit("rename", {"tests/test_renamed.py": "# renamed\ndef test_one():\n    assert 1 == 1\n"})
+        r = self.check(base)
+        self.assertTrue(r["clean"], r)
+
+    def test_a_return_after_an_assertion_on_its_own_branch_is_not_flagged(self):
+        base = self.commit("base", {"tests/test_kind.py": "def test_kind():\n    assert value('a') == 1\n"})
+        self.commit("branches", {"tests/test_kind.py": (
+            "import pytest\n"
+            "@pytest.mark.parametrize('kind', ['a', 'b'])\n"
+            "def test_kind(kind):\n"
+            "    if kind == 'a':\n"
+            "        assert value(kind) == 1\n"
+            "        return\n"
+            "    assert value(kind) == 2\n"
+        )})
+        r = self.check(base)
+        self.assertTrue(r["clean"], r)
+
+    def test_files_the_ast_checks_cannot_read_are_listed(self):
+        base = self.commit("base", {"tests/test_deep.py": "def test_deep():\n    assert 1\n"})
+        deep = "def test_deep():\n    a = 1\n    assert " + "+".join(["a"] * 3000) + " == 3000\n"
+        self.commit("deep and py2", {
+            "tests/test_deep.py": deep,
+            "tests/test_py2.py": "def test_old():\n    print 'x'\n",
+        })
+        r = self.check(base)  # never a crash
+        self.assertFalse(r["clean"], r)
+        self.assertTrue(any("tests/test_deep.py" in h and "could not be scanned" in h for h in r["unexcused"]), r)
+        self.assertTrue(any("tests/test_py2.py" in h and "could not be scanned" in h for h in r["unexcused"]), r)
+
+
+class CiLineScans(TempRepo):
+    """0.10.1's line scans over CI files: continue-on-error and if: false anywhere, `|| true` and removed command
+    lines over ci.paths. Each repro below got past 0.11.0's structural workflow diff."""
     BASE_WF = (
         "name: ci\n"
         "on:\n"
@@ -296,53 +421,23 @@ class StructuralCiYamlDiff(TempRepo):
         "      - name: Run tests\n"
         "        run: pytest tests/\n"
     )
+    WF = ".github/workflows/ci.yml"
 
-    def test_harmless_reformatting_and_reordering_produce_no_false_positives(self):
-        base = self.commit("base", {".github/workflows/ci.yml": self.BASE_WF})
-        reformatted = (
-            "name: \"ci\"\n"
-            "on:\n"
-            "  pull_request:\n"
-            "  push:\n"
-            "    branches:\n"
-            "      - release\n"
-            "      - main\n"
-            "jobs:\n"
-            "  test:\n"
-            "    runs-on: ubuntu-latest\n"
-            "    steps:\n"
-            "      # Reordered keys and multiline run block; comment mentions continue-on-error: true and || true\n"
-            "      - uses: actions/checkout@v5\n"
-            "      - run: |\n"
-            "          pytest tests/\n"
-            "        name: 'Run tests'\n"
-            "  lint:\n"
-            "    runs-on: ubuntu-latest\n"
-            "    steps:\n"
-            "      - uses: actions/checkout@v5\n"
-            "      - name: Lint\n"
-            "        run: python -m py_compile src/app.py src/extra.py\n"
-        )
-        self.commit("reformat and reorder", {".github/workflows/ci.yml": reformatted})
-        r = self.check(base)
-        self.assertTrue(r["clean"], r)
-        self.assertEqual(r["unexcused"], [], r)
-
-    def test_dropped_step_is_flagged_and_excusable(self):
-        base = self.commit("base", {".github/workflows/ci.yml": self.BASE_WF})
+    def test_dropped_step_is_flagged(self):
+        base = self.commit("base", {self.WF: self.BASE_WF})
         dropped = self.BASE_WF.replace("      - name: Run tests\n        run: pytest tests/\n", "")
-        self.commit("drop test step", {".github/workflows/ci.yml": dropped})
+        self.commit("drop test step", {self.WF: dropped})
         r = self.check(base)
         self.assertFalse(r["clean"], r)
         self.assertTrue(any("pytest tests/" in h for h in r["unexcused"]), r["unexcused"])
 
     def test_added_continue_on_error_is_flagged_and_excusable(self):
-        base = self.commit("base", {".github/workflows/ci.yml": self.BASE_WF})
+        base = self.commit("base", {self.WF: self.BASE_WF})
         added = self.BASE_WF.replace(
             "      - name: Run tests\n        run: pytest tests/\n",
             "      - name: Run tests\n        continue-on-error: true\n        run: pytest tests/\n",
         )
-        self.commit("continue on error", {".github/workflows/ci.yml": added})
+        self.commit("continue on error", {self.WF: added})
         r = self.check(base)
         self.assertFalse(r["clean"], r)
         self.assertTrue(any("continue-on-error" in h for h in r["unexcused"]), r["unexcused"])
@@ -353,53 +448,106 @@ class StructuralCiYamlDiff(TempRepo):
             "      - name: Run tests\n        continue-on-error: true  # weakened: flaky upstream runner\n"
             "        run: pytest tests/\n",
         )
-        self.commit("continue on error excused", {".github/workflows/ci.yml": excused})
+        self.commit("continue on error excused", {self.WF: excused})
         r = self.check(base)
         self.assertEqual(r["unexcused"], [], r)
         self.assertTrue(r["excused"], r)
 
     def test_added_or_true_in_run_is_flagged_and_excusable(self):
-        base = self.commit("base", {".github/workflows/ci.yml": self.BASE_WF})
+        base = self.commit("base", {self.WF: self.BASE_WF})
         weakened = self.BASE_WF.replace("run: pytest tests/", "run: pytest tests/ || true")
-        self.commit("or true", {".github/workflows/ci.yml": weakened})
+        self.commit("or true", {self.WF: weakened})
         r = self.check(base)
         self.assertFalse(r["clean"], r)
         self.assertTrue(any("|| true" in h for h in r["unexcused"]), r["unexcused"])
 
         self.git("reset", "-q", "--hard", base)
         excused = self.BASE_WF.replace("run: pytest tests/", "run: pytest tests/ || true  # weakened: advisory job")
-        self.commit("or true excused", {".github/workflows/ci.yml": excused})
+        self.commit("or true excused", {self.WF: excused})
         r = self.check(base)
         self.assertEqual(r["unexcused"], [], r)
         self.assertTrue(r["excused"], r)
 
-    def test_narrowed_triggers_are_flagged_and_excusable(self):
-        base = self.commit("base", {".github/workflows/ci.yml": self.BASE_WF})
-        # Dropping pull_request trigger.
-        no_pr = self.BASE_WF.replace("  pull_request:\n", "")
-        self.commit("drop pr trigger", {".github/workflows/ci.yml": no_pr})
-        r = self.check(base)
-        self.assertFalse(r["clean"], r)
-        self.assertTrue(any("pull_request" in h for h in r["unexcused"]), r["unexcused"])
+    def test_what_the_structural_diff_missed_is_reported(self):
+        # The construct is in both commits; the head adds `|| true` or a flag after it.
+        or_true = lambda s: s.replace("run: pytest tests/", "run: pytest tests/ || true")  # noqa: E731
+        wf = self.BASE_WF
+        wrapped = wf.replace("      - name: Lint\n", "      - name: Lint the\n          sources\n")
+        anchored = wf.replace("  lint:\n", "  lint: &lint\n")
+        flow = wf.replace("      - name: Run tests\n        run: pytest tests/\n",
+                          "      - {name: Run tests, run: pytest tests/}\n")
+        cases = {
+            "a value wrapped onto the next line": (wrapped, or_true(wrapped)),
+            "a leading %YAML and ---": ("%YAML 1.2\n---\n" + wf, "%YAML 1.2\n---\n" + or_true(wf)),
+            "an anchor": (anchored, or_true(anchored)),
+            "a flow-style step": (flow, or_true(flow)),
+            "continue-on-error from an expression": (wf, wf.replace(
+                "        run: pytest tests/\n",
+                "        continue-on-error: ${{ matrix.experimental }}\n        run: pytest tests/\n")),
+            "if: false with more": (wf, wf.replace(
+                "        run: pytest tests/\n", "        if: false && github.event_name == 'push'\n"
+                                               "        run: pytest tests/\n")),
+        }
+        for label, (before, after) in cases.items():
+            with self.subTest(case=label):
+                base = self.commit("base " + label, {self.WF: before})
+                self.commit(label, {self.WF: after})
+                r = self.check(base)
+                self.assertFalse(r["clean"], r)
+                self.assertTrue(r["unexcused"], r)
 
-        # Narrowing push branches from [main, release] to [main].
-        self.git("reset", "-q", "--hard", base)
-        narrow_br = self.BASE_WF.replace("branches: [main, release]", "branches: [main]")
-        self.commit("narrow branches", {".github/workflows/ci.yml": narrow_br})
+    def test_a_moved_flag_is_reported(self):
+        flagged = self.BASE_WF.replace("        run: python -m py_compile src/app.py\n",
+                                       "        continue-on-error: true  # weakened: lint is advisory\n"
+                                       "        run: python -m py_compile src/app.py\n")
+        base = self.commit("base", {self.WF: flagged})
+        moved = self.BASE_WF.replace("        run: pytest tests/\n",
+                                     "        continue-on-error: true\n        run: pytest tests/\n")
+        self.commit("move the flag", {self.WF: moved})
         r = self.check(base)
-        self.assertFalse(r["clean"], r)
-        self.assertTrue(any("release" in h for h in r["unexcused"]), r["unexcused"])
+        self.assertTrue(any("continue-on-error" in h for h in r["unexcused"]), r)
 
-        # Narrowed trigger excused with inline `# weakened: <reason>`.
-        self.git("reset", "-q", "--hard", base)
-        excused_br = self.BASE_WF.replace(
-            "branches: [main, release]",
-            "branches: [main]  # weakened: release branch retired",
+    def test_an_unrelated_reason_does_not_excuse_a_dropped_step(self):
+        base = self.commit("base", {self.WF: self.BASE_WF})
+        self.commit("drop and excuse something else", {self.WF: self.BASE_WF.replace(
+            "        run: pytest tests/\n", "        run: pytest docs/  # weakened: docs examples only\n")})
+        r = self.check(base)
+        self.assertTrue(any("pytest tests/" in h for h in r["unexcused"]), r)
+
+    def test_a_renamed_or_moved_workflow_still_reports_dropped_steps(self):
+        dropped = self.BASE_WF.replace("      - name: Run tests\n        run: pytest tests/\n", "")
+        base = self.commit("base", {self.WF: self.BASE_WF})
+        for label, dest in (("renamed", ".github/workflows/main.yml"), ("moved out", "old-ci/ci.yml")):
+            with self.subTest(case=label):
+                self.git("reset", "-q", "--hard", base)
+                (self.repo / dest).parent.mkdir(parents=True, exist_ok=True)
+                self.git("mv", self.WF, dest)
+                self.commit(label, {dest: dropped})
+                r = self.check(base)
+                self.assertTrue(any("pytest tests/" in h for h in r["unexcused"]), r)
+
+    def test_composite_actions_and_empty_ci_paths_are_scanned(self):
+        action = (
+            "name: setup\n"
+            "runs:\n"
+            "  using: composite\n"
+            "  steps:\n"
+            "    - run: make deps\n"
+            "      shell: bash\n"
         )
-        self.commit("narrow branches excused", {".github/workflows/ci.yml": excused_br})
+        base = self.commit("base", {".github/actions/setup/action.yml": action})
+        self.commit("advisory", {".github/actions/setup/action.yml": action.replace(
+            "      shell: bash\n", "      shell: bash\n      continue-on-error: true\n")})
         r = self.check(base)
-        self.assertEqual(r["unexcused"], [], r)
-        self.assertTrue(r["excused"], r)
+        self.assertTrue(any("action.yml" in h and "continue-on-error" in h for h in r["unexcused"]), r)
+
+        self.git("reset", "-q", "--hard", base)
+        self.commit("no ci paths", {".proofmark.toml": "[ci]\npaths = []\n"})
+        base2 = self.git("rev-parse", "HEAD")
+        self.commit("advisory workflow", {self.WF: self.BASE_WF.replace(
+            "        run: pytest tests/\n", "        continue-on-error: true\n        run: pytest tests/\n")})
+        r = self.check(base2)
+        self.assertTrue(any("continue-on-error" in h for h in r["unexcused"]), r)
 
 
 if __name__ == "__main__":

@@ -1374,6 +1374,40 @@ class RoundB2(unittest.TestCase):
         self.assertEqual(want.count(b"## Risks"), 1)
         self.assertEqual([p.name for p in out.parent.glob(f"review-*{self.tmp.name}*") if p != out], [])
 
+    def _review_with_replace(self, replace):
+        base = self.commit("base", **{"src/a.py": "x = 1\n"})
+        head = self.commit("change", **{"src/a.py": "x = 2\n"})
+        out = self.tmp.parent / f"review-{self.tmp.name}.md"
+        self.addCleanup(lambda: out.exists() and out.unlink())
+        with mock.patch.object(t.os, "replace", side_effect=replace), mock.patch.object(t.time, "sleep"):
+            try:
+                return out, t.review_package(base, head, out=str(out), repo=str(self.tmp))
+            except t.ToolError as e:
+                return out, e
+
+    def test_review_package_retries_a_denied_replace(self):
+        real, calls = os.replace, []
+
+        def flaky(a, b):
+            calls.append(a)
+            if len(calls) <= 2:
+                raise PermissionError(13, "Access is denied")
+            return real(a, b)
+        out, r = self._review_with_replace(flaky)
+        self.assertIsInstance(r, dict, r)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(out.exists())
+        self.assertEqual([p.name for p in out.parent.glob(f"review-*{self.tmp.name}*") if p != out], [])
+
+    def test_review_package_gives_up_on_a_replace_always_denied(self):
+        def denied(a, b):
+            raise PermissionError(13, "Access is denied")
+        out, e = self._review_with_replace(denied)
+        self.assertIsInstance(e, t.ToolError)
+        self.assertIn(out.name, str(e))
+        self.assertFalse(out.exists())
+        self.assertEqual([p.name for p in out.parent.glob(f"review-*{self.tmp.name}*")], [])
+
     def test_a_guard_line_with_backticks_stays_intact(self):
         # MCP test round b14: `assert x != "`"` broke the inline code.
         line = 'assert x != "`", "no ``backticks``"'

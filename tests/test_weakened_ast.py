@@ -228,7 +228,7 @@ class PythonAstChecks(TempRepo):
         self.assertFalse(r["clean"], r)
         self.assertTrue(any("src/app.py" in h for h in r["unexcused"]), r["unexcused"])
 
-        # Swallowed broad except inside a test file is also caught.
+        # A test file's swallowed except (a tearDown's cleanup, say) isn't: the scan covers code paths, as in 0.10.1.
         self.git("reset", "-q", "--hard", base)
         self.commit("test except pass", {
             "tests/test_app.py": (
@@ -241,8 +241,7 @@ class PythonAstChecks(TempRepo):
             ),
         })
         r = self.check(base)
-        self.assertFalse(r["clean"], r)
-        self.assertTrue(any("test_app.py" in h for h in r["unexcused"]), r["unexcused"])
+        self.assertTrue(r["clean"], r)
 
     def test_comments_and_strings_do_not_trigger_ast_or_broad_except_false_positives(self):
         base = self.commit("base", {
@@ -393,9 +392,12 @@ class PythonAstChecks(TempRepo):
             "tests/test_py2.py": "def test_old():\n    print 'x'\n",
         })
         r = self.check(base)  # never a crash
-        self.assertFalse(r["clean"], r)
-        self.assertTrue(any("tests/test_deep.py" in h and "could not be scanned" in h for h in r["unexcused"]), r)
-        self.assertTrue(any("tests/test_py2.py" in h and "could not be scanned" in h for h in r["unexcused"]), r)
+        # A notice in the output, not a hit: newer syntax, fixtures and templates mustn't fail every verify.
+        self.assertTrue(r["clean"], r)
+        self.assertEqual(r["unexcused"], [], r)
+        for name in ("tests/test_deep.py", "tests/test_py2.py"):
+            self.assertTrue(any(name in n and "could not be scanned" in n for n in r["notices"]), r)
+            self.assertIn(name, r["output"])
 
 
 class CiLineScans(TempRepo):

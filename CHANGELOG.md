@@ -6,6 +6,9 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+- `metrics report --by change` rows gain `antigravity_commits` (commits past the default branch with an
+  `Implemented-by: antigravity/` trailer) and `antigravity_jobs` (delegated `change` jobs); delegated jobs a subagent
+  started, as `agy-implementer` does, now count for the change too.
 - The routing hook picks Superpowers' implementer: `proofmark:agy-implementer` (`agy_agent` in `routing.json`) when
   `hooks/agy_ready.py` says Antigravity can take the task, else `proofmark:sp-implementer`, and logs why as `agy`. A
   call naming `proofmark:agy-implementer` is never refused for its type; reviews never go to Antigravity.

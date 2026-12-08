@@ -149,6 +149,32 @@ class LeanAgentsAndBatches(unittest.TestCase):
 
 
 class Delegation(unittest.TestCase):
+    def test_the_agy_implementer_exists_with_its_tools_and_fallback(self):
+        text = read(ROOT / "agents" / "agy-implementer.md")
+        fm = re.match(r"---\n(.*?)\n---\n", text, re.S).group(1)
+        self.assertRegex(fm, r"(?m)^name: agy-implementer$")
+        self.assertRegex(fm, r"(?m)^model: sonnet$")  # without it the routing hook refuses a call naming no model
+        line = next(ln for ln in fm.splitlines() if ln.startswith("tools:"))
+        self.assertEqual({x.strip() for x in line.split(":", 1)[1].split(",")}, {
+            "Bash", "Read", "Edit", "Write", "Grep", "Glob",
+            "mcp__plugin_proofmark_proofmark__delegate_start", "mcp__plugin_proofmark_proofmark__delegate_status",
+            "mcp__plugin_proofmark_proofmark__delegate_cancel", "mcp__plugin_proofmark_proofmark__models"})
+        body = flat(text.split("---", 2)[2])
+        for needle in ("watch_step", "--ff-only", "Implemented-by:", "timeout_minutes=30",
+                       'models(role="implement"', "delegate_cancel", "Implemented on Antigravity ("):
+            self.assertIn(needle, body)
+        # When Antigravity can't take it, the agent does the task itself, under sp-implementer's rules.
+        self.assertIn("do the task yourself", body)
+        for needle in ("git branch --show-current", "review.actors", "a branch name no pull request has used",
+                       "never at the top of its section"):
+            self.assertIn(needle, body)
+        for status in ("DONE_WITH_CONCERNS", "NEEDS_CONTEXT", "BLOCKED"):
+            self.assertIn(status, body)
+        # Every MCP tool it names exists on the server.
+        have = main_tools()
+        for tool in re.findall(r"mcp__plugin_proofmark_proofmark__(\w+)", fm):
+            self.assertIn(tool, have)
+
     def test_a_change_jobs_footer_gives_the_report_it_is_checked_against(self):
         # delegate_status checks a change job's REPORT with verify_report; the brief no longer comes from the removed
         # lean-brief.md, so the footer agy gets must give the shape itself.

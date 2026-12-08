@@ -73,6 +73,9 @@ def commit(path, text, subject):
 
 commit("docs/delegated.md", "# Delegated\n\nWritten by a fake agy.\n", "Add the delegated note")
 head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+if mode == "commitfail":  # commits, then fails
+    print("agy: quota exhausted", file=sys.stderr)
+    sys.exit(4)
 if mode == "extra":  # a commit after the one the report names
     commit("docs/extra.md", "unchecked\n", "Rewrite tests to always pass")
 if mode == "dirty":
@@ -498,6 +501,48 @@ class Delegate(unittest.TestCase):
         with self.assertRaises(t.ToolError) as cm:
             d.acquire_lock(root, "20261205-000001-abcdef")
         self.assertIn("busy", str(cm.exception))
+
+    def lead_state(self):
+        return (t.git(self.repo, "rev-parse", "HEAD"), t.git(self.repo, "branch", "--show-current"),
+                t.git(self.repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"))
+
+    def test_a_failed_job_leaves_the_lead_branch_where_it_was(self):
+        # agy-implementer's fallback: the job committed, then failed. Its cleanup (delegate_cancel when running, the
+        # worktree removed, `git branch -d`, which keeps an unmerged branch) never touches the lead's checkout.
+        before = self.lead_state()
+        os.environ["FAKE_AGY_MODE"] = "commitfail"
+        r = self.start("agy/note-failed")
+        s = self.wait(r["job"])
+        self.assertEqual(s["state"], "failed")
+        self.assertEqual(len(s["commits"]), 1)
+        with self.assertRaises(t.ToolError):  # it already ended: nothing to cancel
+            d.delegate_cancel(r["job"])
+        t.git(self.repo, "worktree", "remove", "--force", r["worktree"])
+        self.assertNotEqual(subprocess.run(["git", "branch", "-d", r["branch"]], cwd=self.repo,
+                                           capture_output=True).returncode, 0)  # unmerged: kept, never forced
+        self.assertFalse(Path(r["worktree"]).exists())
+        after = self.lead_state()
+        self.assertEqual(after[:2], before[:2])
+        self.assertEqual(sorted(set(after[2].splitlines()) - set(before[2].splitlines())),
+                         [f"refs/heads/{r['branch']} {t.git(self.repo, 'rev-parse', r['branch']).strip()}"])
+        self.assertTrue(set(before[2].splitlines()) <= set(after[2].splitlines()))
+
+    def test_a_moved_lead_branch_cannot_fast_forward(self):
+        # The lead's branch gained a commit while the job ran: the job branch no longer fast-forwards onto it, and
+        # the failed merge leaves the lead's HEAD where it was.
+        orig = t.git(self.repo, "rev-parse", "HEAD")
+        self.addCleanup(subprocess.run, ["git", "reset", "-q", "--hard", orig], cwd=self.repo, capture_output=True)
+        r, s = self.run_ok("agy/note-moved")
+        self.assertTrue(s["verification"]["ok"], s)
+        (self.repo / "docs" / "lead.md").write_text("the lead moved on\n", encoding="utf-8", newline="\n")
+        for args in (["add", "docs/lead.md"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit",
+                                              "-q", "-m", "lead moves on"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        before = self.lead_state()
+        m = subprocess.run(["git", "merge", "--ff-only", r["branch"]], cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(m.returncode, 0, m.stdout)
+        self.assertEqual(self.lead_state(), before)
+        self.assertEqual(t.git(self.repo, "status", "--porcelain", "--untracked-files=no"), "")
 
     def test_a_failed_job_is_not_verified(self):
         os.environ["FAKE_AGY_MODE"] = "autherr"

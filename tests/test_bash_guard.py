@@ -355,6 +355,31 @@ class ImplementerGitGuardrails(unittest.TestCase):
         self.assertIsNotNone(deny_reason(self.run_as_impl("git switch main", env={"PROOFMARK_OFF": "push_gate"})))
 
 
+    def test_agy_implementer_has_the_implementer_guardrails_plus_cleanup(self):
+        # It brings an Antigravity job's branch over and removes the job's worktree and branch; nothing else changes.
+        for agent_type in ("proofmark:agy-implementer", "agy-implementer"):
+            with self.subTest(agent_type=agent_type):
+                for cmd in ("git checkout main", "git switch main", "git worktree add ../wt main",
+                            "git branch -D x", "git branch -D agy/x", "git branch -d -f agy/x",
+                            "git branch --delete --force agy/x", "git branch -df agy/x", "git branch -d main",
+                            "git branch -d agy/x main", "git reset --hard origin/main", "git branch new-branch",
+                            "git worktree remove -f -f /x", f"git worktree remove {self.repo}",
+                            f"git worktree remove --force {self.repo.parent}", "git worktree remove .",
+                            "git worktree remove", "git worktree move /x /y", "git worktree lock /x"):
+                    reason = deny_reason(self.run_as_impl(cmd, agent_type=agent_type))
+                    self.assertIsNotNone(reason, cmd)
+                    self.assertIn("agy-implementer", reason)
+                for cmd in ("git worktree remove /x", "git worktree remove --force /x", "git worktree prune",
+                            "git branch -d agy/x", "git branch --delete agy/task-3-1a2b3c4",
+                            "git merge --ff-only agy/x", "git worktree list", "git branch --show-current",
+                            "git checkout -- src/app.py"):
+                    self.assertIsNone(self.run_as_impl(cmd, agent_type=agent_type), cmd)
+        # sp-implementer still gets none of it.
+        for cmd in ("git worktree remove /x", "git worktree prune", "git branch -d agy/x"):
+            self.assertIsNotNone(deny_reason(self.run_as_impl(cmd)), cmd)
+        self.assertIsNone(self.run_as_impl("git worktree remove /x", agent_type="proofmark:agy-implementer",
+                                           env={"PROOFMARK_OFF": "git_guard"}))
+
     def test_denials_tell_the_agent_to_report_rather_than_opt_out(self):
         reason = deny_reason(self.run_as_impl("git switch main"))
         self.assertNotIn("PROOFMARK_OFF=git_guard to opt out", reason)

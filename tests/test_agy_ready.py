@@ -129,6 +129,26 @@ class AgyReady(unittest.TestCase):
         self.cache(checked=self.now + 30)
         self.assertTrue(self.can()[0])
 
+    def test_the_reason_names_the_models_cache_when_it_is_the_cause(self):
+        # The routing hook logs this reason as `agy`; a cold cache is the usual cause, and the fix is the models tool.
+        (self.jobs / "models-cache.json").unlink()
+        ok, why = self.can()
+        self.assertFalse(ok)
+        self.assertIn("models cache", why)
+        (self.jobs / "models-cache.json").write_text("{not json", encoding="utf-8")
+        self.assertIn("models cache", self.can()[1])
+        self.cache(checked=self.now - 3601)
+        self.assertIn("models cache", self.can()[1])
+
+    def test_a_usage_row_whose_window_has_reset_is_skipped(self):
+        # As delegate_start does: a reading whose window has reset since says nothing about now.
+        past = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now - 60))
+        future = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now + 3600))
+        self.cache(usage=[{"group": CLAUDE, "window": "five_hour", "left_percent": 0, "resets": past}])
+        self.assertTrue(self.can()[0])
+        self.cache(usage=[{"group": CLAUDE, "window": "five_hour", "left_percent": 0, "resets": future}])
+        self.assertFalse(self.can()[0])
+
     def test_not_when_claude_quota_is_low(self):
         self.cache(usage=[{"group": CLAUDE, "window": "five_hour", "left_percent": 80},
                           {"group": CLAUDE, "window": "weekly", "left_percent": 19.9}])

@@ -6,6 +6,9 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+- `hooks/agy_ready.py` answers whether Antigravity can take an implementer task now (delegation on and trusted,
+  `PROOFMARK_AGY_SKIP_PERMISSIONS=1`, no busy job, a fresh models cache, Claude quota at 20% or more); the routing hook
+  will use it.
 - `models` takes `tier` (sonnet or opus): Antigravity's pick is its Claude model of that tier. `delegate_start` also
   returns `watch_step`, the watch command bounded to 540 seconds, to run repeatedly in the foreground.
 - Gemini CLI and Antigravity can install proofmark directly: `gemini-extension.json` (with a context file,

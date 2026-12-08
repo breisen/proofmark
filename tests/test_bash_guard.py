@@ -1,0 +1,370 @@
+"""Tests for verify receipts (proofmark_mcp/tools.py) and hooks/bash_guard.py (PreToolUse Bash hook: push/PR gate
+and sp-implementer git guardrails). Run: `python -m unittest tests/test_bash_guard.py`."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from proofmark_mcp import config as rc  # noqa: E402
+from proofmark_mcp import tools as t  # noqa: E402
+
+HOOK = ROOT / "hooks" / "bash_guard.py"
+
+_TRUST_DIR = None
+_OLD_TRUST_FILE = None
+_RECEIPTS_DIR = None
+_OLD_RECEIPTS_DIR = None
+
+
+def setUpModule():
+    """Isolate both trust store and verify receipts from the user's home directory."""
+    global _TRUST_DIR, _OLD_TRUST_FILE, _RECEIPTS_DIR, _OLD_RECEIPTS_DIR
+    _TRUST_DIR = tempfile.mkdtemp(prefix="proofmark-bg-trust-")
+    _OLD_TRUST_FILE = os.environ.get(rc.TRUST_FILE_ENV)
+    os.environ[rc.TRUST_FILE_ENV] = os.path.join(_TRUST_DIR, "trusted.json")
+    _RECEIPTS_DIR = tempfile.mkdtemp(prefix="proofmark-bg-receipts-")
+    _OLD_RECEIPTS_DIR = os.environ.get("PROOFMARK_RECEIPTS_DIR")
+    os.environ["PROOFMARK_RECEIPTS_DIR"] = _RECEIPTS_DIR
+
+
+def tearDownModule():
+    if _OLD_TRUST_FILE is None:
+        os.environ.pop(rc.TRUST_FILE_ENV, None)
+    else:
+        os.environ[rc.TRUST_FILE_ENV] = _OLD_TRUST_FILE
+    if _OLD_RECEIPTS_DIR is None:
+        os.environ.pop("PROOFMARK_RECEIPTS_DIR", None)
+    else:
+        os.environ["PROOFMARK_RECEIPTS_DIR"] = _OLD_RECEIPTS_DIR
+    shutil.rmtree(_TRUST_DIR, ignore_errors=True)
+    shutil.rmtree(_RECEIPTS_DIR, ignore_errors=True)
+
+
+def run_bash_hook(command, cwd, receipts_dir, *, agent_type=None, tool_name="Bash", env=None, raw=None):
+    """Run hooks/bash_guard.py as Claude Code invokes PreToolUse hooks; returns parsed JSON or None if allowed."""
+    if raw is None:
+        payload = {
+            "session_id": "s1",
+            "hook_event_name": "PreToolUse",
+            "cwd": str(cwd),
+            "tool_name": tool_name,
+            "tool_input": {"command": command},
+        }
+        if agent_type is not None:
+            payload["agent_type"] = agent_type
+            payload["agent_id"] = "agent-123"
+        raw = json.dumps(payload, ensure_ascii=False)
+    e = {k: v for k, v in os.environ.items() if k != "PROOFMARK_OFF"}
+    e["PROOFMARK_RECEIPTS_DIR"] = str(receipts_dir)
+    if env:
+        e.update(env)
+    r = subprocess.run([sys.executable, str(HOOK)], input=raw.encode("utf-8"), capture_output=True, env=e, timeout=30)
+    if r.returncode != 0:
+        raise AssertionError(f"hook exited {r.returncode}: {r.stderr.decode('utf-8', 'replace')}")
+    out = r.stdout.decode("utf-8").strip()
+    return json.loads(out) if out else None
+
+
+def deny_reason(result):
+    if not result:
+        return None
+    hso = result["hookSpecificOutput"]
+    if hso["hookEventName"] != "PreToolUse" or hso["permissionDecision"] != "deny":
+        raise AssertionError(f"unexpected hook output: {result}")
+    return hso["permissionDecisionReason"]
+
+
+class VerifyReceipts(unittest.TestCase):
+    def setUp(self):
+        self.receipts = Path(tempfile.mkdtemp(prefix="proofmark-receipts-"))
+        self.addCleanup(shutil.rmtree, self.receipts, True)
+        self.old_dir = os.environ.get("PROOFMARK_RECEIPTS_DIR")
+        os.environ["PROOFMARK_RECEIPTS_DIR"] = str(self.receipts)
+
+    def tearDown(self):
+        if self.old_dir is None:
+            os.environ.pop("PROOFMARK_RECEIPTS_DIR", None)
+        else:
+            os.environ["PROOFMARK_RECEIPTS_DIR"] = self.old_dir
+
+    def fixture(self, scenario):
+        f = t.fixture_repo(scenario)
+        self.addCleanup(shutil.rmtree, f["path"], True)
+        rc.trust(f["path"])
+        return f
+
+    def test_passing_verify_writes_receipt_outside_repo(self):
+        f = self.fixture("fix")
+        r = t.verify(f["base"], f["head"], kind="fix", test_command=f["test_command"], repo=f["path"])
+        self.assertEqual(r["verdict"], "pass", r)
+        # Never writes into the repository itself.
+        self.assertEqual(t.git(Path(f["path"]), "status", "--porcelain"), "")
+        files = list(self.receipts.rglob("*.json"))
+        self.assertEqual(len(files), 1, files)
+        rec = json.loads(files[0].read_text(encoding="utf-8"))
+        self.assertEqual(rec["head_sha"], f["head"])
+        self.assertEqual(rec["base"], f["base"])
+        self.assertEqual(rec["kind"], "fix")
+        self.assertEqual(rec["status"], "pass")
+        self.assertTrue(rec["ts"])
+        self.assertTrue(rec["repo_common_dir"])
+
+    def test_failing_or_incomplete_verify_writes_no_receipt(self):
+        unproved = self.fixture("unproved")
+        r = t.verify(unproved["base"], unproved["head"], kind="fix", test_command=unproved["test_command"],
+                     repo=unproved["path"])
+        self.assertEqual(r["verdict"], "fail", r)
+        self.assertEqual(list(self.receipts.rglob("*.json")), [])
+
+        fix = self.fixture("fix")
+        empty_trust = Path(tempfile.mkdtemp(prefix="proofmark-untrusted-"))
+        self.addCleanup(shutil.rmtree, empty_trust, True)
+        old = os.environ[rc.TRUST_FILE_ENV]
+        try:
+            os.environ[rc.TRUST_FILE_ENV] = str(empty_trust / "trusted.json")
+            rc.clear_cache()
+            inc = t.verify(fix["base"], fix["head"], kind="fix", repo=fix["path"])
+            self.assertEqual(inc["verdict"], "incomplete", inc)
+            self.assertEqual(list(self.receipts.rglob("*.json")), [])
+        finally:
+            os.environ[rc.TRUST_FILE_ENV] = old
+            rc.clear_cache()
+
+    def test_parallel_worktrees_keep_separate_head_receipts(self):
+        f = self.fixture("fix")
+        repo = Path(f["path"])
+        wt = Path(tempfile.mkdtemp(prefix="proofmark-wt-")) / "branch2"
+        self.addCleanup(shutil.rmtree, wt.parent, True)
+        t.git(repo, "worktree", "add", "-q", "-b", "second", str(wt), f["head"])
+        self.addCleanup(lambda: subprocess.run(["git", "worktree", "remove", "--force", str(wt)],
+                                               cwd=repo, capture_output=True))
+        (wt / "docs" / "usage.md").write_text("# Updated\n", encoding="utf-8", newline="\n")
+        t.git(wt, "add", "docs/usage.md")
+        t.git(wt, "commit", "-q", "-m", "docs on worktree")
+        wt_head = t.git(wt, "rev-parse", "HEAD").strip()
+
+        r1 = t.verify(f["base"], f["head"], kind="fix", test_command=f["test_command"], repo=str(repo))
+        r2 = t.verify(f["head"], wt_head, kind="other", test_command=f["test_command"], repo=str(wt))
+        self.assertEqual((r1["verdict"], r2["verdict"]), ("pass", "pass"))
+        # Both HEADs remain verified simultaneously.
+        self.assertIsNone(run_bash_hook("git push origin main", repo, self.receipts))
+        self.assertIsNone(run_bash_hook("git push origin second", wt, self.receipts))
+
+
+class PushAndPrGate(unittest.TestCase):
+    def setUp(self):
+        self.receipts = Path(tempfile.mkdtemp(prefix="proofmark-gate-receipts-"))
+        self.addCleanup(shutil.rmtree, self.receipts, True)
+        self.old_dir = os.environ.get("PROOFMARK_RECEIPTS_DIR")
+        os.environ["PROOFMARK_RECEIPTS_DIR"] = str(self.receipts)
+        self.fx = t.fixture_repo("fix")
+        self.addCleanup(shutil.rmtree, self.fx["path"], True)
+        rc.trust(self.fx["path"])
+        self.repo = Path(self.fx["path"])
+
+    def tearDown(self):
+        if self.old_dir is None:
+            os.environ.pop("PROOFMARK_RECEIPTS_DIR", None)
+        else:
+            os.environ["PROOFMARK_RECEIPTS_DIR"] = self.old_dir
+
+    def verify_head(self):
+        r = t.verify(self.fx["base"], self.fx["head"], kind="fix", test_command=self.fx["test_command"],
+                     repo=str(self.repo))
+        self.assertEqual(r["verdict"], "pass", r)
+
+    def test_push_and_pr_create_denied_without_receipt(self):
+        for cmd in ("git push", "git push -u origin feat/x", "gh pr create --fill", "git -C . push origin main"):
+            with self.subTest(cmd=cmd):
+                res = run_bash_hook(cmd, self.repo, self.receipts)
+                reason = deny_reason(res)
+                self.assertIsNotNone(reason, cmd)
+                self.assertIn("verify", reason.lower())
+
+    def test_push_and_pr_create_allowed_with_passing_receipt(self):
+        self.verify_head()
+        for cmd in ("git push", "git push -u origin feat/x", "gh pr create --title test --body ok"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(run_bash_hook(cmd, self.repo, self.receipts), cmd)
+
+    def test_new_commit_invalidates_previous_receipt(self):
+        self.verify_head()
+        self.assertIsNone(run_bash_hook("git push", self.repo, self.receipts))
+        (self.repo / "docs" / "usage.md").write_text("# More docs\n", encoding="utf-8", newline="\n")
+        t.git(self.repo, "add", "docs/usage.md")
+        t.git(self.repo, "commit", "-q", "-m", "unverified commit")
+        reason = deny_reason(run_bash_hook("git push", self.repo, self.receipts))
+        self.assertIsNotNone(reason)
+        self.assertIn("verify", reason.lower())
+
+    def test_dirty_tracked_files_block_even_with_receipt(self):
+        self.verify_head()
+        # Untracked files do not invalidate the verified HEAD commit.
+        (self.repo / "notes.tmp").write_text("scratch\n", encoding="utf-8")
+        self.assertIsNone(run_bash_hook("git push", self.repo, self.receipts))
+        # Uncommitted edit to a tracked file must block.
+        (self.repo / "src" / "app.py").write_text("# edited after verify\n", encoding="utf-8")
+        reason = deny_reason(run_bash_hook("git push", self.repo, self.receipts))
+        self.assertIsNotNone(reason)
+        self.assertIn("uncommitted", reason.lower())
+        # Staged edit to a tracked file must also block.
+        t.git(self.repo, "add", "src/app.py")
+        reason = deny_reason(run_bash_hook("gh pr create --fill", self.repo, self.receipts))
+        self.assertIsNotNone(reason)
+        self.assertIn("uncommitted", reason.lower())
+
+    def test_repo_without_proofmark_toml_is_not_gated(self):
+        plain = Path(tempfile.mkdtemp(prefix="proofmark-plain-"))
+        self.addCleanup(shutil.rmtree, plain, True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(plain)], check=True)
+        subprocess.run(["git", "-C", str(plain), "config", "user.email", "t@example.invalid"], check=True)
+        subprocess.run(["git", "-C", str(plain), "config", "user.name", "t"], check=True)
+        (plain / "a.txt").write_text("hi\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(plain), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(plain), "commit", "-q", "-m", "init"], check=True)
+        self.assertIsNone(run_bash_hook("git push origin main", plain, self.receipts))
+        self.assertIsNone(run_bash_hook("gh pr create --fill", plain, self.receipts))
+
+    def test_compound_cd_and_git_c_resolve_target_repo(self):
+        other = Path(tempfile.mkdtemp(prefix="proofmark-outside-"))
+        self.addCleanup(shutil.rmtree, other, True)
+        self.assertIsNotNone(deny_reason(run_bash_hook(f"cd '{self.repo}' && git push", other, self.receipts)))
+        self.assertIsNotNone(deny_reason(run_bash_hook(f"git -C '{self.repo}' push origin main", other, self.receipts)))
+        self.verify_head()
+        self.assertIsNone(run_bash_hook(f"cd '{self.repo}' && git push", other, self.receipts))
+        self.assertIsNone(run_bash_hook(f"git -C '{self.repo}' push origin main", other, self.receipts))
+
+    def test_quoted_mentions_and_dry_run_are_allowed(self):
+        for cmd in (
+            'echo "git push origin main"',
+            "git commit -m 'fix git push and gh pr create'",
+            "git status",
+            "git push --dry-run origin main",
+            "git push -n origin main",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(run_bash_hook(cmd, self.repo, self.receipts), cmd)
+
+    def test_push_gate_opt_out(self):
+        env = {"PROOFMARK_OFF": "push_gate"}
+        self.assertIsNone(run_bash_hook("git push origin main", self.repo, self.receipts, env=env))
+        self.assertIsNone(run_bash_hook("gh pr create --fill", self.repo, self.receipts, env=env))
+        # Unrelated opt-out still enforces push_gate.
+        self.assertIsNotNone(deny_reason(
+            run_bash_hook("git push origin main", self.repo, self.receipts, env={"PROOFMARK_OFF": "git_guard"})))
+
+
+class ImplementerGitGuardrails(unittest.TestCase):
+    def setUp(self):
+        self.receipts = Path(tempfile.mkdtemp(prefix="proofmark-guard-receipts-"))
+        self.addCleanup(shutil.rmtree, self.receipts, True)
+        self.repo = Path(tempfile.mkdtemp(prefix="proofmark-guard-repo-"))
+        self.addCleanup(shutil.rmtree, self.repo, True)
+
+    def run_as_impl(self, cmd, agent_type="proofmark:sp-implementer", env=None):
+        return run_bash_hook(cmd, self.repo, self.receipts, agent_type=agent_type, env=env)
+
+    def test_forbidden_git_commands_are_denied_for_implementer(self):
+        blocked = (
+            "git checkout main",
+            "git checkout -b other-branch",
+            "git checkout -B other-branch",
+            "git checkout -",
+            "git switch main",
+            "git switch -c feat/new",
+            "git worktree add ../wt main",
+            "git worktree list",
+            "git worktree remove ../wt",
+            "git branch -f main HEAD",
+            "git branch --force feat/x HEAD~1",
+            "git branch -D old-branch",
+            "git branch -M new-name",
+            "git branch new-branch main",
+            "git reset --hard origin/main",
+            "git reset --hard",
+            "git reset origin/main",
+            "git reset --soft HEAD~1",
+            "git reset --mixed main",
+            "echo ok && git switch main",
+            "git -C /tmp/repo checkout other",
+        )
+        for cmd in blocked:
+            with self.subTest(cmd=cmd):
+                reason = deny_reason(self.run_as_impl(cmd))
+                self.assertIsNotNone(reason, cmd)
+                self.assertIn("sp-implementer", reason)
+
+    def test_unqualified_sp_implementer_agent_type_also_guarded(self):
+        self.assertIsNotNone(deny_reason(self.run_as_impl("git switch main", agent_type="sp-implementer")))
+
+    def test_allowed_git_commands_pass_for_implementer(self):
+        allowed = (
+            "git checkout -- src/app.py",
+            "git checkout HEAD -- src/app.py tests/test_app.py",
+            "git restore src/app.py",
+            "git restore --staged src/app.py",
+            "git branch --show-current",
+            "git branch --list",
+            "git branch -a",
+            "git branch",
+            "git status",
+            "git diff",
+            "git add src/app.py",
+            "git commit -m 'implement git switch guardrails'",
+            "git reset",
+            "git reset HEAD",
+            "git reset -- src/app.py",
+            "git reset HEAD -- src/app.py",
+            'echo "git checkout main && git worktree add"',
+        )
+        for cmd in allowed:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.run_as_impl(cmd), cmd)
+
+    def test_other_agents_and_lead_are_not_blocked_by_git_guard(self):
+        for agent_type in (None, "general-purpose", "proofmark:sp-reviewer", "Explore"):
+            with self.subTest(agent_type=agent_type):
+                self.assertIsNone(self.run_as_impl("git switch main", agent_type=agent_type))
+                self.assertIsNone(self.run_as_impl("git worktree list", agent_type=agent_type))
+
+    def test_git_guard_opt_out(self):
+        self.assertIsNone(self.run_as_impl("git switch main", env={"PROOFMARK_OFF": "git_guard"}))
+        self.assertIsNone(self.run_as_impl("git worktree add ../wt", env={"PROOFMARK_OFF": "routing, git_guard"}))
+        # Unrelated opt-out still enforces git_guard.
+        self.assertIsNotNone(deny_reason(self.run_as_impl("git switch main", env={"PROOFMARK_OFF": "push_gate"})))
+
+
+class HookFailOpenAndWiring(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="proofmark-bg-misc-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_bad_input_and_non_bash_tool_fail_open(self):
+        self.assertIsNone(run_bash_hook("", self.tmp, self.tmp, raw="not json"))
+        self.assertIsNone(run_bash_hook("", self.tmp, self.tmp, raw=json.dumps({"tool_name": "Bash", "tool_input": "x"})))
+        self.assertIsNone(run_bash_hook("git push", self.tmp, self.tmp, tool_name="Agent"))
+
+    def test_hooks_json_registers_bash_guard_and_fails_open(self):
+        hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+        entries = hooks["hooks"]["PreToolUse"]
+        bash_entries = [e for e in entries if e.get("matcher") == "Bash"]
+        self.assertEqual(len(bash_entries), 1, entries)
+        command = bash_entries[0]["hooks"][0]["command"]
+        self.assertIn("bash_guard.py", command)
+        for root in ("", "/nonexistent-plugin-root"):
+            env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PLUGIN_ROOT"}
+            if root:
+                env["CLAUDE_PLUGIN_ROOT"] = root
+            r = subprocess.run(["sh", "-c", command], input="{}", capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual((r.returncode, r.stdout), (0, ""), (root, r.stderr))
+
+
+if __name__ == "__main__":
+    unittest.main()

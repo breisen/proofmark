@@ -122,8 +122,8 @@ own store. Test the untrusted path too.
 
 Maintainers release; contributors don't need to.
 
-1. `git fetch`, then bump `version` in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` and
-   `pyproject.toml` together, past origin/main's. `plugin_check` checks they agree and are past it.
+1. `git fetch`, then bump `version` in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `gemini-extension.json`,
+   `.antigravity-plugin/plugin.json` and `pyproject.toml` together, past origin/main's. `plugin_check` checks they agree and are past it.
 2. Move CHANGELOG.md's "Unreleased" lines under the new version, with the date.
 3. Run the tests and `plugin_check` with `release=True`, commit, push, and tag `vX.Y.Z`.
 4. Wherever the plugin is installed: `claude plugin marketplace update proofmark`, then

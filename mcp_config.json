@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "proofmark": {
+      "command": "uv",
+      "args": ["run", "--project", "${PLUGIN_ROOT}", "proofmark-mcp", "--stdio", "main"]
+    }
+  }
+}

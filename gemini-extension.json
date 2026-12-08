@@ -1,0 +1,12 @@
+{
+  "name": "proofmark",
+  "version": "0.11.1",
+  "description": "Gates and measurement for coding agents beside Superpowers: tests that bite, nothing quietly weakened, a chosen model per subagent, and what changes cost.",
+  "contextFileName": "gemini/proofmark.md",
+  "mcpServers": {
+    "proofmark": {
+      "command": "uv",
+      "args": ["run", "--project", "${extensionPath}", "proofmark-mcp", "--stdio", "main"]
+    }
+  }
+}

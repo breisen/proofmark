@@ -6,6 +6,10 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+- Gemini CLI and Antigravity can install proofmark directly: `gemini-extension.json` (with a context file,
+  `gemini/proofmark.md`), `.antigravity-plugin/plugin.json` and `mcp_config.json`. `plugin_check` and `manifests()` now
+  check that their versions match `plugin.json`'s; release bumps them too.
+
 ## 0.11.1 - 2026-12-08
 
 Fixes 0.11.0 after three rounds of independent review. The structural CI-YAML diff is removed; the push gate

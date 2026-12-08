@@ -381,6 +381,14 @@ class Tool(unittest.TestCase):
         self.assertTrue(any("haiku" in x for x in r["passed_over"]), r["passed_over"])
         self.assertEqual(m.models(role="implement")["roles"][0]["antigravity"]["model"], "claude-opus-5-5-high")
 
+    def test_a_tier_leaves_a_gemini_only_role_alone(self):
+        plain = {r["role"]: r["antigravity"] for r in m.models()["roles"]}
+        tiered = {r["role"]: r["antigravity"] for r in m.models(tier="opus")["roles"]}
+        self.assertIsNotNone(plain["second-opinion"])
+        self.assertEqual(tiered["second-opinion"], plain["second-opinion"])
+        self.assertEqual(m.models(role="second-opinion", tier="opus", risk=True)["roles"][0]["antigravity"],
+                         m.models(role="second-opinion", risk=True)["roles"][0]["antigravity"])
+
     def test_the_machine_names_its_own_second_opinion(self):
         with mock.patch.dict(os.environ, {"PROOFMARK_SECOND_OPINION_MODEL": "gemini-4-hydrogen-high"}):
             one = m.models(role="second-opinion")["roles"][0]

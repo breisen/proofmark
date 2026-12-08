@@ -274,8 +274,12 @@ flowchart LR
     none; for `gh pr`, its `--head` branch, else `HEAD`. A passing `verify` over a non-empty range writes a receipt
     to `~/.cache/proofmark/receipts/` (or `PROOFMARK_RECEIPTS_DIR`); the gate takes it when it names this repository
     and a base in the commit's history, and a later failing `verify` of that commit withdraws it. When `HEAD` is
-    sent, tracked files must have no uncommitted edits. Tag pushes, deletes, dry runs (`-n`, `--dry-run`) and a branch
-    the remote-tracking ref already has at that commit aren't gated. When the gate can't be sure, it lets the call through: a refspec with an expansion (`$BR`, `$(...)`), a glob, a name that isn't a commit here, quoting it can't follow, or a git call that fails or takes over 2 seconds. To satisfy it, run
+    sent, tracked files must have no uncommitted edits. Tag pushes, deletes and dry runs (`-n`, `--dry-run`) aren't
+    gated, nor is a push of a branch the remote-tracking ref already has at that commit (a pull request is always
+    checked: it asks for a merge). A refspec from a variable or a command substitution (`"$BR"`,
+    `"$(git branch --show-current)"`) is checked as `HEAD`. When the gate can't be sure, it lets the call through: a
+    glob refspec, a name that isn't a commit here, quoting it can't follow, or a git call that fails or takes over 2
+    seconds. To satisfy it, run
     `verify` last, on the final commit, with `base` the branch point (`kind` other is enough for the gate); every new
     commit needs it again. The refusal says which commit and which base. When `verify` can't pass, the agent reports
     it to you; only you can turn the gate off, with `PROOFMARK_OFF=push_gate` in Claude Code's environment (its

@@ -283,12 +283,16 @@ flowchart LR
   [agents/agy-implementer.md](agents/agy-implementer.md) (sp-implementer's tools plus `models`, `delegate_start`,
   `delegate_status` and `delegate_cancel`) starts a `kind="change"` job from its branch's HEAD on the implement role's
   Antigravity Claude model of its own tier, with a 30-minute timeout and an `Implemented-by: antigravity/<model>`
-  trailer asked for on each commit. It waits with `watch_step`, and when the job is done and verified it brings the
-  commits over with `git merge --ff-only` and removes the job's worktree and branch. Before each job it checks
+  trailer asked for on each commit; the brief tells agy to work only in the job's worktree. It waits with
+  `watch_step` (35 minutes at most), and when the job is done and verified it brings the commits over with
+  `git merge --ff-only`, removes the job's worktree and branch, and re-runs the job's focused tests in its own checkout
+  for the report's test evidence. Before each job it checks
   `PROOFMARK_AGY_SKIP_PERMISSIONS=1` and `PROOFMARK_OFF` itself, since resumed fix rounds don't pass the hook. If the
   job can't start, fails, times out or fails verification, it cleans up and does the task itself as `sp-implementer`
   would; its report's first line says which happened. If its branch moved while the job ran (so the job can't
-  fast-forward), it reports BLOCKED with both commits rather than building on it.
+  fast-forward), it reports BLOCKED with both commits rather than building on it, and likewise when its checkout's
+  `git status --porcelain` changed. In a session with delegation on, the gates skill has the lead call `models` once
+  at the start, since the hook needs that fresh models cache.
   `PROOFMARK_REVIEW_FLOOR=sonnet` runs per-task reviews on Sonnet on your machine; risk paths still take Opus.
 - **Bash guardrails** (Claude Code): a hook on every Bash call ([hooks/bash_guard.py](hooks/bash_guard.py)) enforces
   two deterministic gates without extra MCP tools:
@@ -654,7 +658,9 @@ The routing hook sends implementer tasks to Antigravity only with it set, and on
 delegation.
 
 `proofmark:agy-implementer`, the Claude agent that hands such a task to agy, has sp-implementer's tools and git guard,
-plus proofmark's `models`, `delegate_start`, `delegate_status` and `delegate_cancel`. It brings a job's commits onto
+plus proofmark's `models`, `delegate_start`, `delegate_status` and `delegate_cancel`. Its brief tells agy to work
+only in the job's worktree; nothing enforces that, so it compares its own checkout's `git status --porcelain` before
+and after the job and reports BLOCKED, without cleaning anything, when it changed. It brings a job's commits onto
 its branch only with `git merge --ff-only`, after `delegate_status` verified the job's report against git, and the
 guard lets it delete only `agy/` jobs' worktrees (never the one it runs in) and `agy/` branches git agrees are
 merged.

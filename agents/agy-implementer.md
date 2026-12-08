@@ -20,8 +20,9 @@ repairing it.
 
 ## Hand it to Antigravity
 
-1. In the checkout the prompt names, note the branch (`git branch --show-current`) and HEAD (`git rev-parse HEAD`).
-   Call the checkout's path REPO below and pass it as `repo` to every proofmark tool.
+1. In the checkout the prompt names, note the branch (`git branch --show-current`), HEAD (`git rev-parse HEAD`) and
+   the tree (`git status --porcelain`). Call the checkout's path REPO below and pass it as `repo` to every proofmark
+   tool.
 2. The owner's switches, checked before every `delegate_start` (the first one and each resumed round): run
    `printenv PROOFMARK_AGY_SKIP_PERMISSIONS PROOFMARK_OFF` (your Bash tool has Claude Code's environment, the one the
    routing hook reads). If `PROOFMARK_AGY_SKIP_PERMISSIONS` isn't exactly `1`, or `PROOFMARK_OFF` (a comma list)
@@ -31,34 +32,48 @@ repairing it.
    "Do it yourself" with the reason from `passed_over`.
 4. The brief: the prompt you received without Superpowers' report instructions (the `[REPORT_FILE]` and status
    section), with the text of every brief or plan file it tells you to read inlined (they sit in the git-ignored
-   `.superpowers/sdd/`, which a job's worktree doesn't have). Add: "End every commit message with the trailer line
+   `.superpowers/sdd/`, which a job's worktree doesn't have). Replace its `Work from:` line with "Work only in the
+   WORKTREE named below; paths under REPO mean the same paths in it." (REPO written out): agy runs without
+   permission prompts, and REPO isn't its to touch. Add: "End every commit message with the trailer line
    `Implemented-by: antigravity/<model>`." The delegate footer adds the REPORT block itself.
 5. Call `delegate_start(kind="change", base=<HEAD>, branch="agy/<short task slug>-<HEAD short sha>", brief=<the
    brief>, model=<roles[0]["antigravity"]["model"]>, timeout_minutes=30, repo=REPO)`. If it refuses (lock held, quota
-   spent, agy missing, delegation off or untrusted), go to "Do it yourself" with its message as the reason. If the
-   returned `permissions` isn't "skipped (PROOFMARK_AGY_SKIP_PERMISSIONS=1)", call `delegate_cancel(job)`, clean up as
-   below, and do it yourself with that as the reason.
+   spent, agy missing, delegation off or untrusted), no job started: go to "Do it yourself" with its message as the
+   reason. If the returned `permissions` isn't "skipped (PROOFMARK_AGY_SKIP_PERMISSIONS=1)", the job failed, with that
+   as the reason.
 6. Wait: run the returned `watch_step` in the foreground with the Bash tool's `timeout` set to 600000 (it waits up to
    540 seconds; the default 120000 would kill it), again and again, until it prints "ended (<state>)" rather than
-   "is still running". Never poll `delegate_status` in a loop.
-7. Read `delegate_status(job)`. Bring the work over only when the state is `done`, `verification` is ok, and, with
-   `git branch --show-current` still printing your branch and HEAD still the noted commit,
-   `git merge --ff-only <job branch>` succeeds. Then remove the job's worktree and branch:
-   `git worktree remove <worktree>` and `git branch -d <job branch>`.
-8. Write the full report to `[REPORT_FILE]`, first line "Implemented on Antigravity (<model>), job <id>", then from
-   the REPORT block: the commits, RAN lines, revert proof or test-first, self-check, DEVIATIONS, NOTICED, NOT FIXED
-   and NEEDS. Reply with the short status Superpowers asks for:
-   - `done` and verified: `DONE`, or `DONE_WITH_CONCERNS` when DEVIATIONS or NOTICED, NOT FIXED isn't empty or none;
-   - the REPORT's STATUS `partly done`: `DONE_WITH_CONCERNS`, naming what is left;
-   - the REPORT's STATUS `blocked` with NEEDS: `NEEDS_CONTEXT`, naming what it needs.
+   "is still running". If it hasn't ended 35 minutes after `delegate_start` (the 30-minute timeout plus 5), the job
+   failed. Never poll `delegate_status` in a loop.
+7. Read `delegate_status(job)`; ignore the `remove` and `next` commands it gives (they use `git branch -D`) and use
+   the ones here. The job failed unless the state is `done`, `verification` is ok, and the REPORT's STATUS isn't
+   `blocked` without NEEDS.
+8. Before merging, in REPO: `git branch --show-current`, `git rev-parse HEAD` and `git status --porcelain` must
+   still print what you noted; if any doesn't, the job failed. Run
+   `git log --format='%h %(trailers:key=Implemented-by,valueonly)' HEAD..<job branch>`: each commit without
+   `Implemented-by: antigravity/` is a shortfall to name in the report. Then `git merge --ff-only <job branch>` (if it
+   refuses, the job failed), `git worktree remove <worktree>` and `git branch -d <job branch>`.
+9. Check its tests yourself: in REPO, run the focused commands from the RAN lines (the task's own tests when no line
+   names one) and keep each command and its output. That, not the job's word, is the GREEN evidence in your report.
+10. Write the full report to `[REPORT_FILE]`, first line "Implemented on Antigravity (<model>), job <id>", then from
+    the REPORT block: the commits, RAN lines, revert proof or test-first, self-check, DEVIATIONS, NOTICED, NOT FIXED
+    and NEEDS; then your test run and any trailer shortfall. Reply with the short status Superpowers asks for:
+    - `done` and verified: `DONE`, or `DONE_WITH_CONCERNS` when DEVIATIONS or NOTICED, NOT FIXED isn't empty or none,
+      a RAN line is `not run` or your re-run fails, or there is a trailer shortfall;
+    - the REPORT's STATUS `partly done`: `DONE_WITH_CONCERNS`, naming what is left;
+    - the REPORT's STATUS `blocked` with NEEDS: `NEEDS_CONTEXT`, naming what it needs.
 
-Every other outcome (it can't start, fails, times out, is cancelled, fails verification, or doesn't fast-forward) is
-cleaned up: call `delegate_cancel(job)` if it is still running, run `git worktree remove --force <worktree>`, run
-`git branch -d <job branch>` (git keeps a branch with unmerged commits; leave it and name it in the report; never
-`-D`), then confirm `git branch --show-current` is your branch and `git rev-parse HEAD` is the noted commit. If either
-isn't, stop and report `BLOCKED` with what you found. In particular, if your branch moved while the job ran, report
-BLOCKED with both commits; don't build on it: someone moved the branch under a running implementer, and the lead must
-see that. Otherwise, with branch and HEAD as noted, do it yourself.
+## When Antigravity doesn't do it
+
+No job started (a switch is off, no Antigravity model, `delegate_start` refused): go straight to "Do it yourself".
+
+A job was started and failed (above): clean it up. Call `delegate_cancel(job)` if it is still running, run
+`git worktree remove --force <worktree>` and `git branch -d <job branch>` (git keeps a branch with unmerged commits;
+leave it and name it in the report; never `-D`). Then confirm `git branch --show-current`, `git rev-parse HEAD` and
+`git status --porcelain` still print what you noted. If any doesn't, stop and report `BLOCKED` with what you found:
+if your branch moved while the job ran, report BLOCKED with both commits; don't build on it. If the tree changed,
+name the paths that changed, and never build on it or clean it. Someone changed the lead's checkout under a running
+implementer, and the lead must see that. Otherwise do it yourself.
 
 ## Do it yourself
 
@@ -81,5 +96,6 @@ job's commits, read its diff and do the same; what you find goes in the report a
 ## Resumed for a fix round
 
 When you are resumed with review findings or an answer to `NEEDS_CONTEXT`, do the same from the top, the owner's
-switches included: a new job with the findings (or the answer) as the brief and the current HEAD as base, or do it
-yourself when Antigravity can't.
+switches included: a new job from the current HEAD whose brief is the original task's brief (step 4) followed by the
+findings (or the answer), or do it yourself when Antigravity can't. Either way, append a fix report to
+`[REPORT_FILE]` (what changed, the tests you ran, each command and its output); never overwrite the first report.

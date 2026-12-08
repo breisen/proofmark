@@ -12,16 +12,22 @@ version is 0.x, a minor version may break them, and the entry says how.
 - The routing hook picks Superpowers' implementer: `proofmark:agy-implementer` (`agy_agent` in `routing.json`) when
   `hooks/agy_ready.py` says Antigravity can take the task, else `proofmark:sp-implementer`, and logs why as `agy`. A
   call naming `proofmark:agy-implementer` is never refused for its type; reviews never go to Antigravity.
-  `PROOFMARK_OFF=agy_worker` keeps implementers on Claude.
+  `PROOFMARK_OFF=agy_worker` keeps implementers on Claude. Where delegation is on, the gates skill has the lead call
+  `models` once at the start of the session, which writes the models cache the hook needs; the hook's `agy` reason
+  names the models cache when it is missing, unreadable or over an hour old.
 - The `proofmark:agy-implementer` agent: it hands a Superpowers implementer task to Antigravity (`delegate_start`,
   `kind="change"`, 30-minute timeout, the implement role's Antigravity model of its own tier), waits with `watch_step`,
   and brings verified commits over with `git merge --ff-only`; otherwise it cleans up and does the task itself as
   `sp-implementer` would (BLOCKED if its branch moved under the job). It checks `PROOFMARK_AGY_SKIP_PERMISSIONS` and
-  `PROOFMARK_OFF=agy_worker` itself before each job. The Bash guard gives it sp-implementer's guardrails plus
-  `git worktree remove` of an `agy/` job's worktree, `git worktree prune` and `git branch -d agy/<name>`.
+  `PROOFMARK_OFF=agy_worker` itself before each job. The brief tells agy to work only in the job's worktree; the
+  agent reports BLOCKED when its own checkout's `git status --porcelain` changed during the job, gives up on a job
+  after 35 minutes, counts the commits' `Implemented-by: antigravity/` trailers, re-runs the job's focused tests in
+  its checkout as the report's test evidence, and appends a fix report in fix rounds. The Bash guard gives it
+  sp-implementer's guardrails plus `git worktree remove` of an `agy/` job's worktree, `git worktree prune` and
+  `git branch -d agy/<name>`.
 - `hooks/agy_ready.py` answers whether Antigravity can take an implementer task now (delegation on and trusted,
-  `PROOFMARK_AGY_SKIP_PERMISSIONS=1`, no busy job, a fresh models cache, Claude quota at 20% or more); the routing hook
-  will use it.
+  `PROOFMARK_AGY_SKIP_PERMISSIONS=1`, no busy job, a fresh models cache, Claude quota at 20% or more, skipping usage
+  rows whose window has reset); the routing hook uses it.
 - `models` takes `tier` (sonnet or opus): Antigravity's pick is its Claude model of that tier. `delegate_start` also
   returns `watch_step`, the watch command bounded to 540 seconds, to run repeatedly in the foreground.
 - Gemini CLI and Antigravity can install proofmark directly: `gemini-extension.json` (with a context file,

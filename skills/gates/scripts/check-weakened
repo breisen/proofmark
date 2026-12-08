@@ -13,7 +13,11 @@
 # tests and docs.paths), code.broad_catch_pattern (empty: no broad-catch scan), ci.paths and ci.command_pattern. The
 # coverage settings are read from BASE's and HEAD's own .proofmark.toml, and the baseline file each names is checked
 # whenever BASE has it, so turning coverage off or moving the file doesn't hide a deletion. Python runs isolated (-I),
-# so a module file in the checkout (a json.py, say) is never imported. The
+# so a module file in the checkout (a json.py, say) is never imported. check_weakened_ast.py beside this script then
+# reads the changed .py files' syntax trees: tautological test assertions, an early return before a test's
+# assertions, a test mocking a name the change defines, a broad except that swallows; a file it can't parse is listed
+# as not scanned. CI files are scanned line by line only: continue-on-error and if: false anywhere, `|| true` and
+# removed command lines under ci.paths. The
 # patterns are matched by awk and grep -E, so they are kept to what POSIX extended regular expressions and Python's re
 # both read; `proofmark_config.py check` refuses the rest ((?...), \d, \w, \s, and \b in the awk ones). The project's
 # .proofmark.toml is left out of the skip scan: the markers in it are settings.
@@ -48,10 +52,8 @@ code = c.get("code.paths") or (["."] + [":(exclude)" + p for p in c.get("tests.d
 out("tests_dirs", tests)
 out("code_paths", code + [own])
 out("skip_paths", [".", own])
-wf_excludes = [":(exclude,glob).github/workflows/*.yml", ":(exclude,glob).github/workflows/*.yaml"]
 out("broad_re", c.get("code.broad_catch_pattern"))
 out("ci_paths", c.get("ci.paths"))
-out("ci_other_paths", (c.get("ci.paths") + wf_excludes) if c.get("ci.paths") else [])
 out("ci_re", c.get("ci.command_pattern"))
 out("assert_re", c.get("tests.assert_pattern"))
 out("skip_re", "|".join(c.get("tests.skip_patterns")))
@@ -132,22 +134,14 @@ added() {
 }
 
 # Suppressions any project can add, then the project's own test-skip markers (tests.skip_patterns).
-# `continue-on-error` and `if: false` are CI workflow keys: .github/workflows/*.yml|yaml are checked structurally below
-# so YAML comments don't trigger false positives, and other CI files under ci.paths are checked here.
-suppress='unittest\.skip|skipTest|skipIf|skipUnless|expectedFailure|# *type: *ignore|# *nosec|# *pragma: *no cover|--no-verify|eslint-disable|# *noqa: *S[0-9]'
+suppress='unittest\.skip|skipTest|skipIf|skipUnless|expectedFailure|# *type: *ignore|# *nosec|# *pragma: *no cover|continue-on-error|if: *false|--no-verify|eslint-disable|# *noqa: *S[0-9]'
 skips=$(added "$suppress${skip_re:+|$skip_re}" $skip_paths)
-if [ -n "$ci_other_paths" ]; then
-  ci_kw_skips=$(added 'continue-on-error|if: *false' $ci_other_paths)
-  if [ -n "$ci_kw_skips" ]; then
-    skips="${skips:+$skips$nl}$ci_kw_skips"
-  fi
-fi
 [ -z "$skips" ] || say "Skips or suppressions added:
 $skips
 "
 
-if [ -n "$ci_other_paths" ]; then
-  cont=$(added '\|\| *true' $ci_other_paths)
+if [ -n "$ci_paths" ]; then
+  cont=$(added '\|\| *true' $ci_paths)
   [ -z "$cont" ] || say "CI commands whose failure is ignored (|| true):
 $cont
 "
@@ -155,11 +149,35 @@ fi
 
 # A broad handler whose body ends in a bare `raise` (Python), with no return, continue, break, pass or yield anywhere
 # in it, hides nothing: it cleans up and passes the error on. Each hit comes as "path<TAB>line at head<TAB>text"; the
-# ones that re-raise (or, for valid Python files, lines inside comments/strings that aren't real ExceptHandlers) are
-# dropped. Lines are split on \n only, as git counts them.
+# ones that re-raise are dropped, and so, in a Python file that tokenizes, is a hit only a comment or a string makes
+# (the pattern is matched again with those blanked out). Lines are split on \n only, as git counts them.
 reraise_prog='
-import ast, re, subprocess, sys
-head, files, py_handlers = sys.argv[1], {}, {}
+import io, re, subprocess, sys, tokenize
+head, files, code = sys.argv[1], {}, {}
+try:
+    broad = re.compile(sys.argv[2])
+except re.error:
+    broad = None
+blank = {tokenize.COMMENT, tokenize.STRING} | {getattr(tokenize, n) for n in ("FSTRING_MIDDLE", "TSTRING_MIDDLE")
+                                               if hasattr(tokenize, n)}
+def code_only(src):
+    """Each line with its comments and string contents blanked, or None when the file does not tokenize."""
+    lines = [list(x) for x in src.split("\n")]
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(src, newline="\n").readline):
+            if tok.type not in blank:
+                continue
+            (r0, c0), (r1, c1) = tok.start, tok.end
+            for r in range(r0, r1 + 1):
+                if r - 1 >= len(lines):
+                    break
+                ln = lines[r - 1]
+                for c in range(c0 if r == r0 else 0, c1 if r == r1 else len(ln)):
+                    if c < len(ln):
+                        ln[c] = " "
+    except (tokenize.TokenError, SyntaxError, ValueError):
+        return None
+    return ["".join(x) for x in lines]
 swallow = re.compile(r"(return|continue|break|pass|yield)\b")
 def reraises(lines, i):
     line = lines[i]
@@ -188,20 +206,13 @@ for row in filter(None, sys.stdin.buffer.read().decode("utf-8", "replace").split
     path, n, text = row.split("\t", 2)
     if path not in files:
         r = subprocess.run(["git", "show", head + ":" + path], capture_output=True)
-        src = r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
-        files[path] = src.split("\n") if r.returncode == 0 else []
-        if path.endswith(".py") and src:
-            try:
-                tree = ast.parse(src, filename=path)
-                py_handlers[path] = {nd.lineno for nd in ast.walk(tree) if isinstance(nd, ast.ExceptHandler)}
-            except SyntaxError:
-                py_handlers[path] = None
-        else:
-            py_handlers[path] = None
-    ln_no = int(n)
-    if py_handlers.get(path) is not None and ln_no not in py_handlers[path]:
+        text_at = r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
+        files[path] = text_at.split("\n") if r.returncode == 0 else []
+        code[path] = code_only(text_at) if path.endswith(".py") and text_at and broad else None
+    i = int(n) - 1
+    # awk matched the diff line, "+" and all, so the code-only line is matched the same way.
+    if code[path] is not None and 0 <= i < len(code[path]) and not broad.search("+" + code[path][i]):
         continue
-    i = ln_no - 1
     if not (0 <= i < len(files[path]) and reraises(files[path], i)):
         out.append(path + ": " + text.rstrip("\r"))
 sys.stdout.buffer.write("".join(x + "\n" for x in out).encode("utf-8"))
@@ -217,7 +228,7 @@ added_at() {
 
 if [ -n "$broad_re" ]; then
   hits_at=$(added_at "$broad_re" $code_paths)
-  broad=$(printf '%s\n' "$hits_at" | "$py" -I -c "$reraise_prog" "$head") ||
+  broad=$(printf '%s\n' "$hits_at" | "$py" -I -c "$reraise_prog" "$head" "$broad_re") ||
     { echo "check-weakened: the broad-except scan failed" >&2; exit 2; }
   [ -z "$broad" ] || say "Broad excepts added in source paths (each must refuse, or say why carrying on is safe):
 $broad
@@ -235,8 +246,8 @@ fi
 # every word of it and adds only words that aren't flags (a file appended to a py_compile list, say). A comment, or an
 # added flag such as --ignore, -k or --collect-only, doesn't excuse it, and each added line excuses one removed line
 # at most.
-if [ -n "$ci_other_paths" ] && [ -n "$ci_re" ]; then
-  ci=$(git diff -U0 "$base" "$head" -- $ci_other_paths | cre="$ci_re" awk '
+if [ -n "$ci_paths" ] && [ -n "$ci_re" ]; then
+  ci=$(git diff -U0 "$base" "$head" -- $ci_paths | cre="$ci_re" awk '
     /^\+\+\+ / { f = substr($0, 7); next }
     /^--- / { next }
     /^-/ { if (substr($0, 2) ~ ENVIRON["cre"]) { nr++; rf[nr] = f; rl[nr] = substr($0, 2) } next }
@@ -282,19 +293,17 @@ fi
 $cov_hits
 "
 
-ast_hits=$("$py" -I "$here/check_weakened_ast.py" ast "$here" "$base" "$head") ||
+ast_out=$("$py" -I "$here/check_weakened_ast.py" "$here" "$base" "$head") ||
   { echo "check-weakened: the Python AST scan failed" >&2; exit 2; }
+# Its hits come first, then, after a line "--", the files it couldn't parse.
+ast_hits=$(printf '%s\n' "$ast_out" | awk '/^--$/ { exit } { print }')
+ast_skipped=$(printf '%s\n' "$ast_out" | awk 'f { print } /^--$/ { f = 1 }')
 [ -z "$ast_hits" ] || say "Python AST checks (tautological assertions, early test returns, mocking modified code, swallowed excepts):
 $ast_hits
 "
-
-if [ -n "$ci_paths" ]; then
-  ci_struct=$("$py" -I "$here/check_weakened_ast.py" ci "$here" "$base" "$head") ||
-    { echo "check-weakened: the structural CI-YAML scan failed" >&2; exit 2; }
-  [ -z "$ci_struct" ] || say "CI workflow weakened (structural diff):
-$ci_struct
+[ -z "$ast_skipped" ] || say "Python files the AST checks could not scan (check them by hand):
+$ast_skipped
 "
-fi
 
 [ $hits -eq 1 ] || echo "check-weakened: nothing found in $base..$head"
 exit $hits

@@ -79,7 +79,8 @@ PROPERTY_TEST = re.compile(r"hypothesis|@given|for .* in .*(cases|samples|inputs
 
 # The lines check-weakened prints above each group of hits.
 HEADERS = re.compile(r"^(Skips or suppressions added|CI commands whose failure is ignored|Broad excepts added|Test files deleted|"
-                     r"CI lines removed|Coverage ratchet loosened|Python AST checks|CI workflow weakened|"
+                     r"CI lines removed|Coverage ratchet loosened|Python AST checks|"
+                     r"Python files the AST checks could not scan|"
                      r"check-weakened: nothing found)")
 MAX_OUTPUT = 4000
 

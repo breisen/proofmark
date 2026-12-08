@@ -9,8 +9,9 @@ with --github, the GitHub CLI. Writes only the metrics log.
       --split none) the report goes by ISO week.
       --by change: what each change cost, a change being a branch (or the pull request it went into). Every model call
       is tied to the git branch its transcript line names; a subagent's calls go to the change its lead was on when it
-      started; delegated (Antigravity) jobs a lead started go to the same change, counted apart (another vendor's
-      tokens). A branch used again after a gap of over a week is a new change. With --github, branches are matched to
+      started; delegated (Antigravity) jobs a lead or a subagent started go to the same change, counted apart (another vendor's
+      tokens); a row also counts antigravity_jobs (those of kind change) and antigravity_commits (commits past the
+      default branch with an Implemented-by: antigravity/ trailer). A branch used again after a gap of over a week is a new change. With --github, branches are matched to
       pull requests and their size (lines added and removed).
       The log is shared by every project on the machine: a report reads this project's records (and old ones that
       name no project); --all-projects reads every project's. Transcripts are always this project's.
@@ -687,6 +688,20 @@ def agy_job(job):
             "tokens": tokens}
 
 
+def antigravity_commits(branch):
+    """Commits on the branch, past the default branch, whose message has an Implemented-by: antigravity/ trailer.
+    0 when the branch is gone (merged and deleted) or the repository can't be read."""
+    base = CFG.get("project.default_branch")
+    try:
+        r = subprocess.run(["git", "log", "--format=%x00%B", f"{base}..{branch}", "--"], cwd=str(CFG.root),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    if r.returncode:
+        return 0
+    return sum(1 for m in r.stdout.split("\0") if re.search(r"^Implemented-by:\s*antigravity/", m, re.M | re.I))
+
+
 def github_prs():
     if not REPO:
         return None, NO_REPO
@@ -766,6 +781,14 @@ def by_change(a, split, keep):
         b = s.at(x["start"]) if s else None
         if b is None:  # no lead transcript, or a lead on no change branch: the agent's own branch, if it had one
             b = Session(x["timeline"]).at(x["start"])
+        for job, ts in x["jobs"].items():  # a job the agent started (agy-implementer does) is its change's
+            if job in seen_jobs:
+                continue
+            seen_jobs.add(job)
+            if b:
+                add(b, ts, "job", job)
+            else:
+                notes.append(f"delegated job {job} was started on no change branch: not counted")
         if b:
             add(b, x["start"], "agent", (fresh, wt))
         elif epoch(x["start"]) is not None:
@@ -886,6 +909,8 @@ def by_change(a, split, keep):
                        agy_minutes=round(sum(j["minutes"] for j in got), 1))
             if len(known) < len(m["jobs"]):
                 row["agy_jobs_without_tokens"] = len(m["jobs"]) - len(known)
+        row["antigravity_jobs"] = sum(1 for x in m["jobs"] if (agy_job(x) or {}).get("kind") == "change")
+        row["antigravity_commits"] = sum(antigravity_commits(b) for b in m["branches"])
         for k in ("rounds", "fix_induced", "gating", "lines", "merged"):
             if k in m:
                 row[k] = m[k]

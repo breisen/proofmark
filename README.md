@@ -280,6 +280,13 @@ flowchart LR
   Claude quota at 20% or more), else `proofmark:sp-implementer`; any doubt or error keeps it on Claude, and it logs
   the reason as `agy`. A call naming `proofmark:agy-implementer` is never refused for its type, and reviews never go
   to Antigravity. `PROOFMARK_OFF=agy_worker` keeps implementers on Claude.
+  [agents/agy-implementer.md](agents/agy-implementer.md) (sp-implementer's tools plus `models`, `delegate_start`,
+  `delegate_status` and `delegate_cancel`) starts a `kind="change"` job from its branch's HEAD on the implement role's
+  Antigravity Claude model of its own tier, with a 30-minute timeout and an `Implemented-by: antigravity/<model>`
+  trailer asked for on each commit. It waits with `watch_step`, and when the job is done and verified it brings the
+  commits over with `git merge --ff-only` and removes the job's worktree and branch. If the job can't start, fails,
+  times out, fails verification or can't fast-forward, it cleans up and does the task itself as `sp-implementer`
+  would; its report's first line says which happened.
   `PROOFMARK_REVIEW_FLOOR=sonnet` runs per-task reviews on Sonnet on your machine; risk paths still take Opus.
 - **Bash guardrails** (Claude Code): a hook on every Bash call ([hooks/bash_guard.py](hooks/bash_guard.py)) enforces
   two deterministic gates without extra MCP tools:
@@ -302,6 +309,9 @@ flowchart LR
     `git checkout <branch>`, `git switch`, `git worktree` other than `list`, branch-moving `git branch` flags/args,
     branch-moving `git reset`, `git update-ref` of a branch or `HEAD`, and `git symbolic-ref` writing `HEAD`, while
     allowing file restores (`git checkout [<rev>] -- <path>`, `git restore`) and read-only checks.
+    `proofmark:agy-implementer` gets the same guard, plus the cleanup after its job: `git worktree remove [--force]
+    <path>` of an `agy/` job's worktree (a folder named `agy~<name>`, never the one it runs in), `git worktree prune`,
+    and `git branch -d agy/<name>` (never `-D`, so a branch with unmerged commits stays). `git merge --ff-only` is never refused.
     `PROOFMARK_OFF=git_guard` in Claude Code's environment turns it off.
   The hook parses the command without running it: a heredoc body (one with its closing line, inside `"$(...)"` too)
   isn't a command, redirections such as `2>&1` aren't arguments, and a `cd` in a subshell doesn't move later
@@ -547,7 +557,7 @@ it after changing one.
 | `PROOFMARK_REPO` | The project checkout the tools use when a call names no `repo`. | none |
 | `PROOFMARK_ROUTING_LOG` | Where the model-routing hook logs each Agent call: stage, model in and out, action. | `~/.claude/proofmark-routing.jsonl` |
 | `PROOFMARK_REVIEW_FLOOR` | The model for Superpowers' per-task reviews on this machine (`haiku`, `sonnet` or `opus`): their default and floor. A review that names a path in `review.risks` still runs on Opus, and the final review is unchanged. | `opus` (routing.json) |
-| `PROOFMARK_OFF` | A comma list of behaviours to turn off: `routing` turns the model-routing hook off (it still logs what it would have picked); `lean_agents` keeps Superpowers' stages on general-purpose (and so off Antigravity); `agy_worker` keeps Superpowers' implementers on Claude (the routing hook never picks `proofmark:agy-implementer`); `push_gate` turns off the Bash push/PR verify-receipt gate; `git_guard` turns off `sp-implementer`'s Bash git guardrails. | empty |
+| `PROOFMARK_OFF` | A comma list of behaviours to turn off: `routing` turns the model-routing hook off (it still logs what it would have picked); `lean_agents` keeps Superpowers' stages on general-purpose (and so off Antigravity); `agy_worker` keeps Superpowers' implementers on Claude (the routing hook never picks `proofmark:agy-implementer`); `push_gate` turns off the Bash push/PR verify-receipt gate; `git_guard` turns off the implementers' Bash git guardrails. | empty |
 | `PROOFMARK_RECEIPTS_DIR` | Where `verify` writes passing verification receipts and the Bash push/PR gate reads them (never inside the repository). | `~/.cache/proofmark/receipts` |
 | `PROOFMARK_TRUST_FILE` | The trust store: hashes of the `.proofmark.toml` files you have trusted. | `~/.config/proofmark/trusted.json` on every platform |
 | `PROOFMARK_MCP_PORT`, `PROOFMARK_MCP_HOST` | Where the HTTP server listens. Any host but loopback needs `PROOFMARK_MCP_TOKEN`. | `8766`, `127.0.0.1` |
@@ -617,7 +627,7 @@ shell can still run anything you let it run.
 | `verify` | The selected tests' commands (from a trusted file, or the `test_command` the caller passes), with `sh -c`, in a temporary worktree; then `revert_proof` or `test_first`. On `pass` over a non-empty range, writes a local receipt under `~/.cache/proofmark/receipts/`; on `fail`, removes that commit's receipt. |
 | The gates skill | Your agent runs the project's test, long-check, app-test and deploy commands; from an untrusted file, only with your OK. |
 | The model-routing hook | `python3` (or `python`) on `hooks/route_agent.py`, before every Agent call in Claude Code. It can refuse a Superpowers call, naming the fields to resend, and never changes one. It runs none of the project's commands. To read the project's `.proofmark.toml` (only to raise a review's model, so an untrusted file can't lower one) it runs `git` in the session's folder, and it reads a diff file a review's prompt names. For an implementer it also reads the same file's `delegate.enabled` and its trust, and the delegate folder's lock and `models-cache.json` (file times and contents, never a process), to choose between `proofmark:agy-implementer` and `proofmark:sp-implementer`; any doubt picks the Claude one. The risk check needs Python 3.11 and is skipped on older ones. |
-| The Bash guard hook | `python3` (or `python`) on `hooks/bash_guard.py`, before every Bash call in Claude Code. It runs none of the project's commands: it parses the command string and, for `git push` / `gh pr create` / `gh pr new` in repos with `.proofmark.toml`, runs read-only `git` (`--no-optional-locks`: `rev-parse`, `show-ref`, `merge-base`, `for-each-ref`, `status --porcelain`; 2 seconds each) to find the commits sent and check their `verify` receipts; for `proofmark:sp-implementer`, it blocks branch-switching and worktree commands. When it can't be sure (a git call that errors or times out, an argument it can't resolve, quoting it can't follow) or the hook itself fails, the call goes ahead. |
+| The Bash guard hook | `python3` (or `python`) on `hooks/bash_guard.py`, before every Bash call in Claude Code. It runs none of the project's commands: it parses the command string and, for `git push` / `gh pr create` / `gh pr new` in repos with `.proofmark.toml`, runs read-only `git` (`--no-optional-locks`: `rev-parse`, `show-ref`, `merge-base`, `for-each-ref`, `status --porcelain`; 2 seconds each) to find the commits sent and check their `verify` receipts; for `proofmark:sp-implementer` and `proofmark:agy-implementer`, it blocks branch-switching and worktree commands (the latter may remove its job's worktree and merged `agy/` branch). When it can't be sure (a git call that errors or times out, an argument it can't resolve, quoting it can't follow) or the hook itself fails, the call goes ahead. |
 
 Because any caller can run commands, who can reach the server matters.
 
@@ -640,6 +650,13 @@ when you set `PROOFMARK_AGY_SKIP_PERMISSIONS=1` on your machine does it run with
 That is a machine setting, never a repository key, and every result reports which mode was used (`permissions`).
 The routing hook sends implementer tasks to Antigravity only with it set, and only for a trusted file that enables
 delegation.
+
+`proofmark:agy-implementer`, the Claude agent that hands such a task to agy, has sp-implementer's tools and git guard,
+plus proofmark's `models`, `delegate_start`, `delegate_status` and `delegate_cancel`. It brings a job's commits onto
+its branch only with `git merge --ff-only`, after `delegate_status` verified the job's report against git, and the
+guard lets it delete only `agy/` jobs' worktrees (never the one it runs in) and `agy/` branches git agrees are
+merged.
+Like any implementer's work, those commits then go through the task review and proofmark's gates.
 
 ### What is written where
 
@@ -697,8 +714,8 @@ again. `--repo` is remembered in `.proofmark-mcp/state.json`.
 | Gates skill | `proofmark:gates`, at Superpowers' checkpoints | the extension or plugin's `skills/` (gates, post-mortem, app-test); Gemini CLI also gets a context file (`gemini/proofmark.md`) that points at the gates skill | copied to the checkout's `.agents/skills/proofmark`; Antigravity and Codex load it from there | copied the same way; tell the agent to read it (below) |
 | Post-mortem | only where the project's instructions ask, or you ask | the same | the same; copied beside the gates skill | the same |
 | Model routing | the hook on every Agent call | no: it is a Claude Code hook | no | no |
-| Bash guardrails | the hook on every Bash call (push/PR verify gate and `sp-implementer` git guard) | no: it is a Claude Code hook | no | no |
-| Lean agents | `proofmark:sp-implementer`, `proofmark:sp-reviewer` | no | no | no |
+| Bash guardrails | the hook on every Bash call (push/PR verify gate and the implementers' git guard) | no: it is a Claude Code hook | no | no |
+| Lean agents | `proofmark:sp-implementer`, `proofmark:sp-reviewer`, and `proofmark:agy-implementer`, which hands an implementer task to Antigravity | no | no | no |
 | Token metrics | yes | no: metrics read Claude Code transcripts only | no | no |
 
 Gemini CLI, Cursor and Copilot don't load skills from `.agents/skills`, so tell them, in your prompt or their own

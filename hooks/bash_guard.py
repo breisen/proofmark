@@ -1,4 +1,4 @@
-"""PreToolUse hook for the Bash tool: the push / pull request gate on verify receipts, and sp-implementer's git guard.
+"""PreToolUse hook for the Bash tool: the push / pull request gate on verify receipts, and the implementers' git guard.
 
 Claude Code runs it before every Bash call, with the call as JSON on stdin. It enforces two deterministic gates:
 
@@ -14,7 +14,10 @@ Claude Code runs it before every Bash call, with the call as JSON on stdin. It e
 - Implementer git guard: when `agent_type` is `proofmark:sp-implementer` (or `sp-implementer`), refuses switching
   branches (`git checkout <branch>`, `git switch`), `git worktree` other than `list`, branch-moving `git branch`, `git
   reset` onto another commit, `git update-ref` of a branch or HEAD, and `git symbolic-ref` writing HEAD; file restores
-  (`git checkout [<rev>] -- <path>`, `git restore`) and read-only checks pass. `PROOFMARK_OFF=git_guard` turns it off.
+  (`git checkout [<rev>] -- <path>`, `git restore`) and read-only checks pass. `proofmark:agy-implementer` (or
+  `agy-implementer`) gets the same guard, except that it may clean up after an Antigravity job: `git worktree remove
+  [--force] <path>` of an `agy/` job's worktree (a folder named `agy~<name>`, never the one it runs in), `git worktree
+  prune`, and `git branch -d <agy/...>` (never `-D`). `git merge --ff-only` is never refused. `PROOFMARK_OFF=git_guard` turns it off.
 
 The command string is parsed, never run: heredoc bodies with a closing line are removed first (inside "$(...)" too),
 redirections are dropped from a command's words, a command substitution stands for an unknown word, and a `cd` inside
@@ -34,7 +37,8 @@ import time
 from pathlib import Path
 
 RECEIPTS_DIR_ENV = "PROOFMARK_RECEIPTS_DIR"
-IMPLEMENTER_TYPES = frozenset({"proofmark:sp-implementer", "sp-implementer"})
+AGY_IMPLEMENTER_TYPES = frozenset({"proofmark:agy-implementer", "agy-implementer"})
+IMPLEMENTER_TYPES = frozenset({"proofmark:sp-implementer", "sp-implementer"}) | AGY_IMPLEMENTER_TYPES
 GIT_TIMEOUT = 2.0  # seconds per git call
 DEADLINE = 7.0  # seconds for all of them: hooks.json gives the hook 10
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -381,14 +385,52 @@ def _parse_git(tokens: list[str], cwd: str) -> tuple[str | None, list[str], str]
     return None, [], eff_cwd
 
 
-def _check_implementer_git(subcmd: str, args: list[str]) -> str | None:
-    """Return a denial reason if `git <subcmd> <args>` violates sp-implementer's branch guardrails, else None."""
-    pre = "proofmark git guard (sp-implementer): "
+def _is_inside(path: str, folder: str) -> bool:
+    """`path` is `folder` or somewhere under it."""
+    p, f = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(folder))
+    return p == f or p.startswith(f.rstrip(os.sep) + os.sep)
+
+
+def _agy_cleanup_ok(subcmd: str, args: list[str], cwd: str) -> bool:
+    """agy-implementer's cleanup after an Antigravity job: remove an `agy/` job's worktree (its folder is `agy~<name>`;
+    never the one it runs in), prune worktree records, and delete merged `agy/` branches with `-d` (git refuses an
+    unmerged one)."""
+    if subcmd == "worktree":
+        if args[:1] == ["prune"]:
+            return all(a in ("-n", "--dry-run", "-v", "--verbose") or a.startswith("--expire") for a in args[1:])
+        if args[:1] == ["remove"]:
+            rest = args[1:]
+            forces = [a for a in rest if a in ("-f", "--force")]
+            paths = [a for a in rest if not a.startswith("-")]
+            if len(forces) > 1 or len(paths) != 1 or len(forces) + len(paths) != len(rest):
+                return False
+            if any(ch in paths[0] for ch in "$`*?["):
+                return False
+            target = os.path.normpath(os.path.join(cwd, os.path.expanduser(paths[0])))
+            # delegate names an `agy/<x>` job's worktree folder `agy~<x>`: no other worktree, never its own.
+            return os.path.basename(target).startswith("agy~") and not _is_inside(cwd, target)
+        return False
+    if subcmd == "branch":
+        if not args or args[0] not in ("-d", "--delete"):
+            return False
+        names = args[1:]
+        return bool(names) and all(n.startswith("agy/") and len(n) > 4 for n in names)
+    return False
+
+
+def _check_implementer_git(subcmd: str, args: list[str], agent: str = "sp-implementer", cwd: str = ".") -> str | None:
+    """Return a denial reason if `git <subcmd> <args>` violates an implementer's branch guardrails, else None."""
+    pre = f"proofmark git guard ({agent}): "
+    if agent == "agy-implementer" and _agy_cleanup_ok(subcmd, args, cwd):
+        return None
     if subcmd == "switch":
         return pre + "`git switch` is forbidden; stay on the branch you were given." + GUARD_TAIL
     if subcmd == "worktree":
         if args[:1] == ["list"]:
             return None
+        if agent == "agy-implementer":
+            return pre + ("`git worktree` is forbidden except `list`, `prune` and `remove [--force] <path>` of an agy/ "
+                          "job's worktree (its folder is named agy~<name>; never the one you work in).") + GUARD_TAIL
         return pre + "`git worktree` (other than `git worktree list`) is forbidden; stay in your assigned checkout." \
             + GUARD_TAIL
     if subcmd == "checkout":
@@ -405,6 +447,9 @@ def _check_implementer_git(subcmd: str, args: list[str]) -> str | None:
     if subcmd == "branch":
         branch_msg = pre + ("moving or modifying branches with `git branch` is forbidden; only read-only checks like "
                             "`git branch --show-current` are allowed.") + GUARD_TAIL
+        if agent == "agy-implementer":
+            branch_msg = branch_msg.replace(" are allowed.", " are allowed, and `git branch -d agy/<name>` (never -D, "
+                                            "no other flag) for a job's branch.", 1)
         list_mode = False
         positional: list[str] = []
         i = 0
@@ -741,6 +786,7 @@ def inspect_command(event: dict, off: set[str]) -> str | None:
     cur_cwd = str(event.get("cwd") or os.getcwd())
     outer: list[str] = []  # the folder outside each open subshell
     is_implementer = event.get("agent_type") in IMPLEMENTER_TYPES
+    guard_agent = "agy-implementer" if event.get("agent_type") in AGY_IMPLEMENTER_TYPES else "sp-implementer"
     check_git_guard = is_implementer and "git_guard" not in off
     check_push = "push_gate" not in off
 
@@ -766,7 +812,7 @@ def inspect_command(event: dict, off: set[str]) -> str | None:
             if not subcmd:
                 continue
             if check_git_guard:
-                reason = _check_implementer_git(subcmd, subargs)
+                reason = _check_implementer_git(subcmd, subargs, guard_agent, eff_cwd)
                 if reason:
                     return reason
             if check_push and subcmd == "push":

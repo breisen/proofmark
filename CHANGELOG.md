@@ -6,6 +6,35 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+Fixes from two reviews of 0.11.0. The structural CI-YAML diff is removed; the push gate checks what a push sends.
+
+### Removed
+
+- `check_weakened`'s structural GitHub Actions diff. Its YAML reader dropped the rest of a file at a wrapped value, a
+  leading `%YAML`/`---` or an anchor, renamed or moved workflows hid removed steps, and composite actions, an empty
+  `ci.paths` and other CI files went unscanned. 0.10.1's line scans are back: `continue-on-error` and `if: false` in
+  the repository-wide skip scan, `|| true` and removed command lines over `ci.paths`.
+
+### Fixed
+
+- `check_weakened`'s broad-except scan keeps a `code.broad_catch_pattern` hit off an `except` line (a
+  `contextlib.suppress(Exception)`, the second line of a wrapped `except (A,\n Exception):`); only hits inside comments
+  or strings are dropped. An empty pattern turns the AST pass's swallowed-except check off too.
+- The AST checks: a renamed test file counts only its changed lines; mocking where a name is used
+  (`patch("pkg.client.requests.get")`) or after an `__init__.py` change isn't flagged, only the modified module or a
+  name it defines; a `return` after an assertion on its own branch isn't an early return; a file too deep for the
+  parser, or that doesn't parse (Python 2, a syntax error), is listed as not scanned instead of crashing
+  `check_weakened` or being skipped.
+- The push gate checks each commit a push sends (refspecs, or HEAD by default) and `gh pr create`/`gh pr new`'s
+  `--head`; tag pushes, deletes and dry runs (`-fn` too) pass. A receipt needs a non-empty range whose base is in the
+  commit's history: `verify` writes none for base = head, and a failing `verify` removes the commit's receipt. The
+  refusal names the commit and the base to verify, and tells the agent to report to the owner, who alone can set
+  `PROOFMARK_OFF` (the hook reads Claude Code's environment). The gates skill says to run `verify` last, before
+  pushing. Heredoc bodies aren't read as commands, a `cd` in a subshell doesn't move later commands, `git status`
+  runs with `--no-optional-locks`, and each git call times out after 2 seconds.
+- The `sp-implementer` git guard allows `git checkout <rev> -- <path>` and `git worktree list`, and refuses
+  `git update-ref` of a branch or HEAD and `git symbolic-ref` writing HEAD.
+
 ## 0.11.0 - 2026-12-08
 
 Receipt-gated `PreToolUse(Bash)` hook (push/PR `verify` gate and `sp-implementer` git guardrails), plus Python AST checks and structural GitHub Actions CI-YAML diff in `check_weakened`.

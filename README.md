@@ -269,15 +269,23 @@ flowchart LR
   `PROOFMARK_REVIEW_FLOOR=sonnet` runs per-task reviews on Sonnet on your machine; risk paths still take Opus.
 - **Bash guardrails** (Claude Code): a hook on every Bash call ([hooks/bash_guard.py](hooks/bash_guard.py)) enforces
   two deterministic gates without extra MCP tools:
-  - *Push / PR gate*: in any repository with a `.proofmark.toml`, refuses `git push` (except `--dry-run` / `-n`) and
-    `gh pr create` unless tracked files have no uncommitted edits and `~/.cache/proofmark/receipts/` (or
-    `PROOFMARK_RECEIPTS_DIR`) holds a passing `verify` receipt for the current `HEAD` and repository common dir.
-    `PROOFMARK_OFF=push_gate` turns it off.
+  - *Push / PR gate*: in any repository with a `.proofmark.toml`, `git push` and `gh pr create` (or `gh pr new`)
+    need a passing `verify` for each commit they send: each refspec's source commit, or `HEAD` when the push names
+    none; for `gh pr`, its `--head` branch, else `HEAD`. A passing `verify` over a non-empty range writes a receipt
+    to `~/.cache/proofmark/receipts/` (or `PROOFMARK_RECEIPTS_DIR`); the gate takes it when it names this repository
+    and a base in the commit's history, and a later failing `verify` of that commit withdraws it. Tracked files must
+    have no uncommitted edits. Tag pushes, deletes and dry runs (`-n`, `--dry-run`) aren't gated. To satisfy it, run
+    `verify` last, on the final commit, with `base` the branch point (`kind` other is enough for the gate); every new
+    commit needs it again. The refusal says which commit and which base. When `verify` can't pass, the agent reports
+    it to you; only you can turn the gate off, with `PROOFMARK_OFF=push_gate` in Claude Code's environment (its
+    settings' `env`): the hook reads Claude Code's environment, not the command's.
   - *Implementer git guardrails*: when `agent_type` is `proofmark:sp-implementer`, refuses branch-switching
-    `git checkout <branch>`, `git switch`, `git worktree`, branch-moving `git branch` flags/args, and branch-moving
-    `git reset`, while allowing file restoration (`git checkout -- <path>`, `git restore`) and read-only checks.
-    `PROOFMARK_OFF=git_guard` turns it off.
-  If the hook fails or is missing, the call goes ahead unchanged.
+    `git checkout <branch>`, `git switch`, `git worktree` other than `list`, branch-moving `git branch` flags/args,
+    branch-moving `git reset`, `git update-ref` of a branch or `HEAD`, and `git symbolic-ref` writing `HEAD`, while
+    allowing file restores (`git checkout [<rev>] -- <path>`, `git restore`) and read-only checks.
+    `PROOFMARK_OFF=git_guard` in Claude Code's environment turns it off.
+  The hook parses the command without running it (heredoc bodies aren't commands; a `cd` in a subshell doesn't move
+  later ones). If the hook fails or is missing, the call goes ahead unchanged.
 - **Second opinions** from another model family: `models` picks a Gemini model when Antigravity's quota allows, and
   `delegate_start` with `kind="review"` runs it (see [Delegation to Antigravity](#delegation-to-antigravity)).
 - **Metrics** read Claude Code's transcripts on your machine, delegated jobs' results and a log of escaped bugs, to
@@ -315,7 +323,7 @@ proofmark itself.
 |---|---|
 | `project_config` | The project's settings as the tools read them: every value and where it came from, any problems in the file, notes for a missing `rules.file` or `changelog.file`, and the trust state (`trusted`; when false, `untrusted_commands`, `untrusted_settings` and the `trust_command` to run). |
 | `review_package` | Writes the review file for `base..head` and returns risk lines (`review.risks`) and deleted guard lines (`review.guard_pattern`), which the file also lists before its diff. Past 800 lines it says to read the file in parts. `out` must be a `.md` file under the system temp folder, outside the repository, and new or an earlier `review-*.md`. |
-| `check_weakened` | What can turn a check green without fixing anything: deleted tests, removed assertions, new skips, Python AST shortcuts (tautological assertions, early `return` short-circuiting test assertions, mocking a non-test module modified in the same diff, broad swallowed `except`s), structural GitHub Actions CI-YAML weakening (dropped steps, added `continue-on-error: true`, `|| true`, `if: false`, narrowed `on:` triggers — ignoring harmless YAML reformatting or reordering), a loosened coverage ratchet (the baseline lowered, deleted or moved, the tolerance raised, the command or pattern changed), and any change to `.proofmark.toml` (the owner merges those). A hit with `weakened: <reason>` beside it is excused, except a settings-file change. |
+| `check_weakened` | What can turn a check green without fixing anything: deleted tests, removed assertions, new skips (`continue-on-error` and `if: false` anywhere), `|| true` and removed command lines in CI files, Python AST shortcuts in the changed `.py` files (tautological assertions, a `return` before a test's assertions, a test mocking a name a modified module defines, broad swallowed `except`s; a file that doesn't parse is listed as not scanned), a loosened coverage ratchet (the baseline lowered, deleted or moved, the tolerance raised, the command or pattern changed), and any change to `.proofmark.toml` (the owner merges those). A hit with `weakened: <reason>` beside it is excused, except a settings-file change. |
 | `select_tests` | Which test files a diff touches, from `tests.map`, `tests.rules` and `tests.line_rules`, plus every test file that names a changed file by its path or file name (`tests.mentions`), with the `tests.run_one` commands to run them: `command` runs them all in one call, `commands` one per file (the form for a runner that takes one file, such as `python {files}`). It always says `trusted`; while the file is untrusted, `command` is empty and a `trust` note says why. A head not built on the base is refused. |
 | `verify` | The gates at "verification before completion" in one call, without touching the working tree: `select_tests` and a run of each of its `commands` (in a temporary worktree at head), the proof for `kind` (`fix`: `revert_proof`; `feature`: `test_first`; `other`: none) and `check_weakened`. Returns `pass`, `fail` or `incomplete` with a one-line summary and each step's failures. `test_command` overrides the selected commands. `fix_commits` (one fix's commits) goes to `revert_proof`; without it, a `fix` range that interleaves tasks (a tests-only commit after a code commit) leaves the proof `incomplete`, as do fix commits with a tests-only commit between them. A pass on one fix of such a range says which other fixes need their own proof. A head not built on the base is refused. |
 | `revert_proof` | In a temporary worktree, reverts a fix's non-test files and runs the test command you give: it must fail, then pass with the fix restored. `fix_commits` names the commits of one fix when a branch interleaves several tasks' tests and fixes: only their non-test changes are reverted, on top of head, so each test stays as it is at head. Fix commits with a tests-only commit between them look like separate fixes and are refused. With `PROOFMARK_TEST_PYTHON` set, `python`/`python3` in the test commands every tool builds or runs is that interpreter. |
@@ -531,7 +539,7 @@ it after changing one.
 | `PROOFMARK_METRICS_LOG` | The log of escaped bugs (and review rounds logged before 0.7.0), shared by every project. | `~/.claude/proofmark-metrics.jsonl` |
 | `PROOFMARK_TRANSCRIPTS` | Globs of the Claude Code project folders metrics reads, separated by `:` (`;` on Windows). | Claude Code's folders for the repository and its worktrees |
 | `PROOFMARK_SUGGESTIONS_DB` | The suggestion box's SQLite database. | `~/.claude/proofmark-suggestions.db` |
-| `PROOFMARK_PYTHON` | The Python 3.11+ that `check-weakened` uses to read `.proofmark.toml` and run its stdlib Python AST and structural CI-YAML checks (`python -I`). | `python3`, else `python` |
+| `PROOFMARK_PYTHON` | The Python 3.11+ that `check-weakened` uses to read `.proofmark.toml` and run its stdlib Python AST checks (`python -I`). | `python3`, else `python` |
 | `PROOFMARK_TEST_PYTHON` | The Python this machine's tests run with (one that has their packages, such as Playwright). `select_tests`' commands and the commands `revert_proof`, `test_first`, `verify` and `check_coverage` run use it for `python`/`python3`, with its folder first on `PATH`. A path that isn't a file, or that the shell would need quoted, is refused. | unset: the `python3` on `PATH` |
 | `PROOFMARK_LONG_CHECK_PARALLEL` | How many long-check parts this machine runs at once. Wins over `long_check.parallel` without a re-trust; a value that isn't a whole number of 1 or more is ignored. | `long_check.parallel` |
 | `PROOFMARK_SECOND_OPINION_MODEL` | The agy model id `models` tries first for the `second-opinion` role, picked even when `agy models` doesn't list it, while its group has quota. | the role's list |
@@ -585,11 +593,11 @@ shell can still run anything you let it run.
 | `delegate_start` | `agy` in a new worktree, only when delegation is on. |
 | `models` | `agy`, to list models and quota, only when delegation is on. |
 | `github_issues`, `ci_status`, `metrics_report` with `github` | `gh`, read-only. |
-| `check_weakened`, `review_package` | The plugin's own shell scripts, which run `git`, `grep`, `awk` and isolated stdlib Python (`python -I`, including `check_weakened_ast.py` for AST and structural CI-YAML checks; never executes repository code). |
-| `verify` | The selected tests' commands (from a trusted file, or the `test_command` the caller passes), with `sh -c`, in a temporary worktree; then `revert_proof` or `test_first`. On `pass`, writes a local receipt under `~/.cache/proofmark/receipts/`. |
+| `check_weakened`, `review_package` | The plugin's own shell scripts, which run `git`, `grep`, `awk` and isolated stdlib Python (`python -I`, including `check_weakened_ast.py` for the AST checks, which parses the changed `.py` files and never imports or runs repository code). |
+| `verify` | The selected tests' commands (from a trusted file, or the `test_command` the caller passes), with `sh -c`, in a temporary worktree; then `revert_proof` or `test_first`. On `pass` over a non-empty range, writes a local receipt under `~/.cache/proofmark/receipts/`; on `fail`, removes that commit's receipt. |
 | The gates skill | Your agent runs the project's test, long-check, app-test and deploy commands; from an untrusted file, only with your OK. |
 | The model-routing hook | `python3` (or `python`) on `hooks/route_agent.py`, before every Agent call in Claude Code. It can refuse a Superpowers call, naming the fields to resend, and never changes one. It runs none of the project's commands. To read the project's `.proofmark.toml` (only to raise a review's model, so an untrusted file can't lower one) it runs `git` in the session's folder, and it reads a diff file a review's prompt names. The risk check needs Python 3.11 and is skipped on older ones. |
-| The Bash guard hook | `python3` (or `python`) on `hooks/bash_guard.py`, before every Bash call in Claude Code. It runs none of the project's commands: it parses the command string and, for `git push` / `gh pr create` in repos with `.proofmark.toml`, runs read-only `git` (`rev-parse`, `status --porcelain`) to check the passing `verify` receipt; for `proofmark:sp-implementer`, it blocks branch-switching and worktree commands. Fails open on errors. |
+| The Bash guard hook | `python3` (or `python`) on `hooks/bash_guard.py`, before every Bash call in Claude Code. It runs none of the project's commands: it parses the command string and, for `git push` / `gh pr create` / `gh pr new` in repos with `.proofmark.toml`, runs read-only `git` (`--no-optional-locks`: `rev-parse`, `show-ref`, `merge-base`, `for-each-ref`, `status --porcelain`; 2 seconds each) to find the commits sent and check their `verify` receipts; for `proofmark:sp-implementer`, it blocks branch-switching and worktree commands. Fails open on errors. |
 
 Because any caller can run commands, who can reach the server matters.
 
@@ -621,7 +629,7 @@ That is a machine setting, never a repository key, and every result reports whic
 | The system temp folder | review files (each written beside its path first, then put in place); the temporary worktrees of `revert_proof`, `test_first` and `verify` (`proofmark-verify-*`), removed afterwards | the tools |
 | `~/.config/proofmark/trusted.json` | the trust store | `trust`, and `trust_project` when you say yes |
 | `~/.cache/proofmark/delegate/` | each job's `job.json` (with the full prompt and agy's arguments), `prompt.md` and logs; the models cache | `delegate_start`, `models` |
-| `~/.cache/proofmark/receipts/` | passing `verify` receipts (`<repo-hash>/<head-sha>.json`) read by the Bash push/PR gate | `verify` |
+| `~/.cache/proofmark/receipts/` | passing `verify` receipts (`<repo-hash>/<head-sha>.json`, with the base) read by the Bash push/PR gate | `verify` (a failing one removes its commit's) |
 | `~/.claude/proofmark-metrics.jsonl` | escaped bugs, and review rounds logged with `metrics round` (the app tester's, and the old workflow's before 0.7.0) | `metrics_escaped`, the `metrics` script |
 | `~/.claude/proofmark-suggestions.db` | post-mortem entries, only where the post-mortem is used | the `suggestion-box` script |
 | `~/.claude/proofmark-routing.jsonl` | for each Agent call it reads: time, session and agent ids, the session's folder, the agent type, the description (first 120 characters), the stage, the model in and out, the risks found, and any error | the model-routing hook |

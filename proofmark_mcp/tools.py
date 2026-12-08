@@ -140,6 +140,14 @@ def _write_verify_receipt(repo: Path, head_sha: str, base_sha: str, kind: str) -
         return None
 
 
+def _remove_verify_receipt(repo: Path, head_sha: str) -> None:
+    """A failing verify withdraws an earlier pass for the same commit."""
+    try:
+        receipt_path(repo, head_sha).unlink(missing_ok=True)
+    except (OSError, ToolError):
+        pass
+
+
 def resolve_repo(repo: str | None) -> Path:
     """The checkout a tool works in: the argument, else (only when it is omitted) $PROOFMARK_REPO. Must be inside a
     git work tree. An empty `repo` is refused: it is a caller's mistake, never a request for the default."""
@@ -631,9 +639,10 @@ def review_package(base: Base, head: Head, out: Annotated[str | None, Field(
 
 def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[str, Any]:
     """What could turn a check green without fixing anything, in base..head: skips and suppressions added, `|| true` in
-    CI, broad catches in source code, deleted test files or more assertions removed than added, removed CI lines, a
-    loosened coverage ratchet, and any change to .proofmark.toml (the owner merges those; no reason excuses one). A
-    hit whose line carries `weakened: <reason>` is excused; every other hit blocks until the report gives its reason."""
+    CI, broad catches in source code, deleted test files or more assertions removed than added, removed CI lines,
+    Python AST shortcuts in changed .py files (and any it couldn't parse), a loosened coverage ratchet, and any change
+    to .proofmark.toml (the owner merges those; no reason excuses one). A hit whose line carries `weakened: <reason>`
+    is excused; every other hit blocks until the report gives its reason."""
     # The settings each scan uses: tests.skip_patterns, ci.paths, code.broad_catch_pattern in code.paths,
     # tests.assert_pattern in tests.dirs and tests.files. The coverage ratchet counts as loosened when the baseline
     # (coverage.baseline_file) is lowered, made unreadable or deleted while base had one, or base's coverage settings
@@ -1385,8 +1394,14 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
                            "base": b, "head": h, "kind": kind, "unmapped": sel["unmapped"]}
     if sel.get("long_check"):
         out["long_check"] = sel["long_check"]
-    if verdict == "pass":
+    # The receipt the push gate reads: only for a pass over a non-empty range (base == head proves nothing).
+    if verdict == "pass" and b != h:
         _write_verify_receipt(r, h, b, kind)
+    elif verdict == "pass":
+        out["receipt"] = ("none: the range is empty, so this proves nothing and the push gate won't take it; verify "
+                          "from the branch point")
+    elif verdict == "fail":
+        _remove_verify_receipt(r, h)
     return _noted(out, cfg)
 
 

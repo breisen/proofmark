@@ -6,6 +6,10 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-08
+
+Antigravity as a worker for Superpowers' implementer tasks, and manifests for Gemini CLI and Antigravity.
+
 - `metrics report --by change` rows gain `antigravity_commits` (commits past the default branch with an
   `Implemented-by: antigravity/` trailer, from the pull request with `--github`, else the live branch, else `null`) and `antigravity_jobs` (delegated `change` jobs); delegated jobs a subagent
   started, as `agy-implementer` does, now count for the change too.

@@ -47,4 +47,5 @@ jobs:
           [ -x "$py" ] || py=.venv/Scripts/python
           "$py" -m unittest tests/test_config.py tests/test_mcp_server.py tests/test_features.py \
             tests/test_server_security.py tests/test_bootstrap.py tests/test_suggestion_box.py tests/test_models.py \
-            tests/test_github.py tests/test_metrics.py tests/test_skill.py tests/test_routing.py tests/test_delegate.py
+            tests/test_github.py tests/test_metrics.py tests/test_skill.py tests/test_routing.py tests/test_bash_guard.py \
+            tests/test_delegate.py

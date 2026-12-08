@@ -267,6 +267,17 @@ flowchart LR
   `~/.claude/proofmark-routing.jsonl`. If it fails or is missing, the call goes ahead unchanged.
   `PROOFMARK_OFF=routing` turns it off; `PROOFMARK_OFF=lean_agents` keeps general-purpose but still routes models.
   `PROOFMARK_REVIEW_FLOOR=sonnet` runs per-task reviews on Sonnet on your machine; risk paths still take Opus.
+- **Bash guardrails** (Claude Code): a hook on every Bash call ([hooks/bash_guard.py](hooks/bash_guard.py)) enforces
+  two deterministic gates without extra MCP tools:
+  - *Push / PR gate*: in any repository with a `.proofmark.toml`, refuses `git push` (except `--dry-run` / `-n`) and
+    `gh pr create` unless tracked files have no uncommitted edits and `~/.cache/proofmark/receipts/` (or
+    `PROOFMARK_RECEIPTS_DIR`) holds a passing `verify` receipt for the current `HEAD` and repository common dir.
+    `PROOFMARK_OFF=push_gate` turns it off.
+  - *Implementer git guardrails*: when `agent_type` is `proofmark:sp-implementer`, refuses branch-switching
+    `git checkout <branch>`, `git switch`, `git worktree`, branch-moving `git branch` flags/args, and branch-moving
+    `git reset`, while allowing file restoration (`git checkout -- <path>`, `git restore`) and read-only checks.
+    `PROOFMARK_OFF=git_guard` turns it off.
+  If the hook fails or is missing, the call goes ahead unchanged.
 - **Second opinions** from another model family: `models` picks a Gemini model when Antigravity's quota allows, and
   `delegate_start` with `kind="review"` runs it (see [Delegation to Antigravity](#delegation-to-antigravity)).
 - **Metrics** read Claude Code's transcripts on your machine, delegated jobs' results and a log of escaped bugs, to
@@ -508,7 +519,8 @@ it after changing one.
 | `PROOFMARK_REPO` | The project checkout the tools use when a call names no `repo`. | none |
 | `PROOFMARK_ROUTING_LOG` | Where the model-routing hook logs each Agent call: stage, model in and out, action. | `~/.claude/proofmark-routing.jsonl` |
 | `PROOFMARK_REVIEW_FLOOR` | The model for Superpowers' per-task reviews on this machine (`haiku`, `sonnet` or `opus`): their default and floor. A review that names a path in `review.risks` still runs on Opus, and the final review is unchanged. | `opus` (routing.json) |
-| `PROOFMARK_OFF` | A comma list of behaviours to turn off: `routing` turns the model-routing hook off (it still logs what it would have picked); `lean_agents` keeps Superpowers' stages on general-purpose. | empty |
+| `PROOFMARK_OFF` | A comma list of behaviours to turn off: `routing` turns the model-routing hook off (it still logs what it would have picked); `lean_agents` keeps Superpowers' stages on general-purpose; `push_gate` turns off the Bash push/PR verify-receipt gate; `git_guard` turns off `sp-implementer`'s Bash git guardrails. | empty |
+| `PROOFMARK_RECEIPTS_DIR` | Where `verify` writes passing verification receipts and the Bash push/PR gate reads them (never inside the repository). | `~/.cache/proofmark/receipts` |
 | `PROOFMARK_TRUST_FILE` | The trust store: hashes of the `.proofmark.toml` files you have trusted. | `~/.config/proofmark/trusted.json` on every platform |
 | `PROOFMARK_MCP_PORT`, `PROOFMARK_MCP_HOST` | Where the HTTP server listens. Any host but loopback needs `PROOFMARK_MCP_TOKEN`. | `8766`, `127.0.0.1` |
 | `PROOFMARK_MCP_TOKEN` | When set, every HTTP request needs `Authorization: Bearer <token>`. Required off loopback. | unset |
@@ -574,9 +586,10 @@ shell can still run anything you let it run.
 | `models` | `agy`, to list models and quota, only when delegation is on. |
 | `github_issues`, `ci_status`, `metrics_report` with `github` | `gh`, read-only. |
 | `check_weakened`, `review_package` | The plugin's own shell scripts, which run `git`, `grep`, `awk` and Python. |
-| `verify` | The selected tests' commands (from a trusted file, or the `test_command` the caller passes), with `sh -c`, in a temporary worktree; then `revert_proof` or `test_first`. |
+| `verify` | The selected tests' commands (from a trusted file, or the `test_command` the caller passes), with `sh -c`, in a temporary worktree; then `revert_proof` or `test_first`. On `pass`, writes a local receipt under `~/.cache/proofmark/receipts/`. |
 | The gates skill | Your agent runs the project's test, long-check, app-test and deploy commands; from an untrusted file, only with your OK. |
 | The model-routing hook | `python3` (or `python`) on `hooks/route_agent.py`, before every Agent call in Claude Code. It can refuse a Superpowers call, naming the fields to resend, and never changes one. It runs none of the project's commands. To read the project's `.proofmark.toml` (only to raise a review's model, so an untrusted file can't lower one) it runs `git` in the session's folder, and it reads a diff file a review's prompt names. The risk check needs Python 3.11 and is skipped on older ones. |
+| The Bash guard hook | `python3` (or `python`) on `hooks/bash_guard.py`, before every Bash call in Claude Code. It runs none of the project's commands: it parses the command string and, for `git push` / `gh pr create` in repos with `.proofmark.toml`, runs read-only `git` (`rev-parse`, `status --porcelain`) to check the passing `verify` receipt; for `proofmark:sp-implementer`, it blocks branch-switching and worktree commands. Fails open on errors. |
 
 Because any caller can run commands, who can reach the server matters.
 
@@ -608,6 +621,7 @@ That is a machine setting, never a repository key, and every result reports whic
 | The system temp folder | review files (each written beside its path first, then put in place); the temporary worktrees of `revert_proof`, `test_first` and `verify` (`proofmark-verify-*`), removed afterwards | the tools |
 | `~/.config/proofmark/trusted.json` | the trust store | `trust`, and `trust_project` when you say yes |
 | `~/.cache/proofmark/delegate/` | each job's `job.json` (with the full prompt and agy's arguments), `prompt.md` and logs; the models cache | `delegate_start`, `models` |
+| `~/.cache/proofmark/receipts/` | passing `verify` receipts (`<repo-hash>/<head-sha>.json`) read by the Bash push/PR gate | `verify` |
 | `~/.claude/proofmark-metrics.jsonl` | escaped bugs, and review rounds logged with `metrics round` (the app tester's, and the old workflow's before 0.7.0) | `metrics_escaped`, the `metrics` script |
 | `~/.claude/proofmark-suggestions.db` | post-mortem entries, only where the post-mortem is used | the `suggestion-box` script |
 | `~/.claude/proofmark-routing.jsonl` | for each Agent call it reads: time, session and agent ids, the session's folder, the agent type, the description (first 120 characters), the stage, the model in and out, the risks found, and any error | the model-routing hook |
@@ -653,6 +667,7 @@ again. `--repo` is remembered in `.proofmark-mcp/state.json`.
 | Gates skill | `proofmark:gates`, at Superpowers' checkpoints | copied to the checkout's `.agents/skills/proofmark`; Antigravity and Codex load it from there | copied the same way; tell the agent to read it (below) |
 | Post-mortem | only where the project's instructions ask, or you ask | the same; copied beside the gates skill | the same |
 | Model routing | the hook on every Agent call | no: it is a Claude Code hook | no |
+| Bash guardrails | the hook on every Bash call (push/PR verify gate and `sp-implementer` git guard) | no: it is a Claude Code hook | no |
 | Token metrics | yes | no: metrics read Claude Code transcripts only | no |
 
 Gemini CLI, Cursor and Copilot don't load skills from `.agents/skills`, so tell them, in your prompt or their own

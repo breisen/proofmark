@@ -15,6 +15,7 @@ revert_proof and test_first work in temporary worktrees, and the metrics tools w
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import math
 import os
@@ -86,8 +87,55 @@ def _tail(s: str, n: int = MAX_OUTPUT) -> str:
     return s if len(s) <= n else "…" + s[-n:]
 
 
+RECEIPTS_DIR_ENV = "PROOFMARK_RECEIPTS_DIR"
+
+
 def metrics_log_path() -> str:
     return os.path.expanduser(os.environ.get("PROOFMARK_METRICS_LOG", "~/.claude/proofmark-metrics.jsonl"))
+
+
+def receipts_dir() -> Path:
+    raw = os.environ.get(RECEIPTS_DIR_ENV, "").strip()
+    return Path(os.path.expanduser(raw)) if raw else Path.home() / ".cache" / "proofmark" / "receipts"
+
+
+def _repo_common_dir(repo: Path) -> str:
+    raw = git(repo, "rev-parse", "--git-common-dir").strip()
+    p = Path(raw)
+    return os.path.realpath(p if p.is_absolute() else repo / p)
+
+
+def receipt_path(repo: Path, head_sha: str) -> Path:
+    common = _repo_common_dir(repo)
+    key = hashlib.sha256(os.path.normcase(common).encode("utf-8")).hexdigest()[:16]
+    return receipts_dir() / key / f"{head_sha}.json"
+
+
+def _write_verify_receipt(repo: Path, head_sha: str, base_sha: str, kind: str) -> Path | None:
+    """Record a passing verify receipt outside the repository, keyed by repo common dir and HEAD sha."""
+    try:
+        common = _repo_common_dir(repo)
+        dest = receipt_path(repo, head_sha)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        rec = {
+            "base": base_sha,
+            "head_sha": head_sha,
+            "kind": kind,
+            "repo_common_dir": common,
+            "status": "pass",
+            "ts": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
+        }
+        fd, tmp = tempfile.mkstemp(prefix=f".receipt-{head_sha[:9]}-", dir=dest.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps(rec, sort_keys=True) + "\n")
+            os.replace(tmp, dest)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        return dest
+    except OSError:
+        return None
 
 
 def resolve_repo(repo: str | None) -> Path:
@@ -1335,6 +1383,8 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
                            "base": b, "head": h, "kind": kind, "unmapped": sel["unmapped"]}
     if sel.get("long_check"):
         out["long_check"] = sel["long_check"]
+    if verdict == "pass":
+        _write_verify_receipt(r, h, b, kind)
     return _noted(out, cfg)
 
 
@@ -1943,7 +1993,8 @@ def plugin_check(validate: Annotated[bool, Field(description="run `claude plugin
                 problems.append(f"{s} doesn't parse: {r.stderr.strip()}")
         else:
             problems.append("no sh on PATH: shell scripts not checked")
-    for py in [SCRIPTS / "metrics", *sorted((PLUGIN_ROOT / "proofmark_mcp").glob("*.py"))]:
+    for py in [SCRIPTS / "metrics", *sorted((PLUGIN_ROOT / "proofmark_mcp").glob("*.py")),
+               *sorted((PLUGIN_ROOT / "hooks").glob("*.py"))]:
         try:
             compile(py.read_text(encoding="utf-8"), str(py), "exec")
         except SyntaxError as e:

@@ -1,5 +1,5 @@
 {
-  "description": "proofmark: pick each subagent's model from hooks/routing.json (fills a missing model, keeps the owner's floors, never lowers one)",
+  "description": "proofmark: pick each subagent's model from hooks/routing.json, gate git push / gh pr create on verify receipts, and enforce sp-implementer git guardrails",
   "hooks": {
     "PreToolUse": [
       {
@@ -8,6 +8,16 @@
           {
             "type": "command",
             "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/route_agent.py\"; [ -f \"$f\" ] || exit 0; if command -v python3 >/dev/null 2>&1; then python3 \"$f\"; else python \"$f\"; fi; exit 0",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/bash_guard.py\"; [ -f \"$f\" ] || exit 0; if command -v python3 >/dev/null 2>&1; then python3 \"$f\"; else python \"$f\"; fi; exit 0",
             "timeout": 10
           }
         ]

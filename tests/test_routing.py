@@ -257,7 +257,9 @@ class RouteAgent(unittest.TestCase):
         self.assertEqual(tools("sp-reviewer"), {"Bash", "Read", "Grep", "Glob"})  # reviewers change nothing
         table = json.loads((ROOT / "hooks" / "routing.json").read_text(encoding="utf-8"))
         for st in table["stages"].values():
-            self.assertTrue((ROOT / "agents" / f"{st['agent'].split(':', 1)[1]}.md").exists(), st["agent"])
+            for key in ("agent", "agy_agent"):
+                if key in st:
+                    self.assertTrue((ROOT / "agents" / f"{st[key].split(':', 1)[1]}.md").exists(), st[key])
 
     def test_an_implementer_goes_to_antigravity_when_it_can_take_it(self):
         env = self.agy_ready()
@@ -297,6 +299,12 @@ class RouteAgent(unittest.TestCase):
         self.assertEqual(self.logged()[-1]["agy"], "ready")
         # A model below nothing is kept; only a missing one is filled, as for sp-implementer.
         self.assertIsNone(self.run_hook(dict(call, model="haiku")))
+
+    def test_a_ready_agy_implementer_call_naming_no_model_runs_on_its_own(self):
+        # Its frontmatter model meets the stage, so the call goes ahead as it is.
+        env = self.agy_ready()
+        self.assertIsNone(self.run_hook(dict(SP_IMPLEMENT, subagent_type=AGY), env=env))
+        self.assertEqual(self.logged()[-1]["agy"], "ready")
 
     def test_reviews_are_never_sent_to_antigravity(self):
         env = self.agy_ready()

@@ -372,6 +372,15 @@ class Tool(unittest.TestCase):
         self.assertEqual(self.asked(), ["models", "usage", "models", "usage"])
         self.assertEqual(m.known_model_ids()[0], "gemini-4-neon-high")
 
+    def test_a_tier_picks_that_claude_model(self):
+        for tier, want in (("sonnet", "claude-sonnet-5-5-high"), ("opus", "claude-opus-5-5-high")):
+            r = m.models(role="implement", tier=tier)["roles"][0]
+            self.assertEqual(r["antigravity"]["model"], want)
+        r = m.models(role="implement", tier="haiku")["roles"][0]
+        self.assertIsNone(r["antigravity"])
+        self.assertTrue(any("haiku" in x for x in r["passed_over"]), r["passed_over"])
+        self.assertEqual(m.models(role="implement")["roles"][0]["antigravity"]["model"], "claude-opus-5-5-high")
+
     def test_the_machine_names_its_own_second_opinion(self):
         with mock.patch.dict(os.environ, {"PROOFMARK_SECOND_OPINION_MODEL": "gemini-4-hydrogen-high"}):
             one = m.models(role="second-opinion")["roles"][0]

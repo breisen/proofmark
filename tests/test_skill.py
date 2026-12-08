@@ -136,6 +136,16 @@ class LeanAgentsAndBatches(unittest.TestCase):
         self.assertIn("every 30 minutes", text)
         self.assertIn("tell the owner at once", text)
 
+    def test_a_delegating_session_warms_the_models_cache(self):
+        # The routing hook sends an implementer to Antigravity only with a models cache under an hour old, and only
+        # the models tool writes it.
+        text = flat(read(SKILL))
+        self.assertIn("`models` once at the start", text)
+        self.assertIn("delegate.enabled", text)
+
+    def test_an_agy_implementer_isnt_a_stall_while_its_job_runs(self):
+        self.assertIn("agy-implementer shows no commits on the lead's branch until its job ends", flat(read(SKILL)))
+
     def test_a_session_starts_by_reading_ci(self):
         self.assertIn("ci_status", flat(read(SKILL)))
 
@@ -183,6 +193,34 @@ class Delegation(unittest.TestCase):
         have = main_tools()
         for tool in re.findall(r"mcp__plugin_proofmark_proofmark__(\w+)", fm):
             self.assertIn(tool, have)
+
+    def test_the_agy_implementer_keeps_the_job_in_its_worktree_and_checks_its_work(self):
+        body = flat(read(ROOT / "agents" / "agy-implementer.md").split("---", 2)[2])
+        # agy runs unconfined: the brief points it at the job's worktree, not the lead's checkout.
+        self.assertIn("Replace its `Work from:` line with", body)
+        self.assertIn("Work only in the WORKTREE named below; paths under", body)
+        # The lead's tree is recorded and compared; a change is surfaced, never built on or cleaned.
+        self.assertIn("git status --porcelain", body)
+        self.assertIn("never build on it or clean it", body)
+        # The job's test evidence is re-run in the lead's checkout, not passed on unchecked.
+        self.assertIn("the focused commands from the RAN lines", body)
+        self.assertIn("GREEN evidence", body)
+        self.assertIn("a RAN line is `not run` or your re-run fails", body)
+        # Its commits' trailers are counted before the merge.
+        self.assertIn("Implemented-by: antigravity/", body)
+        self.assertIn("shortfall", body)
+
+    def test_the_agy_implementer_handles_every_outcome(self):
+        body = flat(read(ROOT / "agents" / "agy-implementer.md").split("---", 2)[2])
+        self.assertIn("No job started", body)
+        self.assertIn("A job was started", body)
+        self.assertIn("`blocked` without NEEDS", body)
+        self.assertIn("35 minutes", body)  # the watch loop's cap: the 30-minute timeout plus 5
+        # delegate_status's own remove/next commands use `git branch -D`.
+        self.assertIn("ignore the `remove` and `next` commands", body)
+        # Fix rounds append to the report, and the fix job knows the task.
+        self.assertIn("append a fix report", body)
+        self.assertIn("the original task", body)
 
     def test_a_change_jobs_footer_gives_the_report_it_is_checked_against(self):
         # delegate_status checks a change job's REPORT with verify_report; the brief no longer comes from the removed

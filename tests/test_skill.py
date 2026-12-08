@@ -163,6 +163,15 @@ class Delegation(unittest.TestCase):
         for needle in ("watch_step", "--ff-only", "Implemented-by:", "timeout_minutes=30",
                        'models(role="implement"', "delegate_cancel", "Implemented on Antigravity ("):
             self.assertIn(needle, body)
+        # The owner's switches, checked before every job (resumed rounds don't pass the routing hook).
+        for needle in ("printenv", "PROOFMARK_AGY_SKIP_PERMISSIONS", "agy_worker", "each resumed round",
+                       "skipped (PROOFMARK_AGY_SKIP_PERMISSIONS=1)"):
+            self.assertIn(needle, body)
+        # watch_step waits up to 540 s; the Bash tool's default 120 s timeout would kill it.
+        self.assertIn("`timeout` set to 600000", body)
+        # A branch moved under the job is surfaced, not built on.
+        self.assertIn("if your branch moved while the job ran, report BLOCKED with both commits; don't build on it",
+                      body)
         # When Antigravity can't take it, the agent does the task itself, under sp-implementer's rules.
         self.assertIn("do the task yourself", body)
         for needle in ("git branch --show-current", "review.actors", "a branch name no pull request has used",

@@ -1760,7 +1760,10 @@ def manifests() -> dict[str, Any]:
         gemini = json.load(f)
     with open(PLUGIN_ROOT / ".antigravity-plugin" / "plugin.json", encoding="utf-8") as f:
         antigravity = json.load(f)
-    return {"plugin": plugin, "marketplace": market, "gemini": gemini, "antigravity": antigravity}
+    with open(PLUGIN_ROOT / "mcp_config.json", encoding="utf-8") as f:
+        antigravity_mcp = json.load(f)
+    return {"plugin": plugin, "marketplace": market, "gemini": gemini, "antigravity": antigravity,
+            "antigravity_mcp": antigravity_mcp}
 
 
 # Warnings `claude plugin validate` gives this plugin on purpose, with the reason. Anything else is reported.

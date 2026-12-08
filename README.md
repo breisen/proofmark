@@ -153,7 +153,7 @@ gemini extensions install https://github.com/breisen/proofmark
 agy plugin install https://github.com/breisen/proofmark
 ```
 
-They get the MCP tools and the skills; the hooks, routing, lean agents and metrics are Claude Code's (below).
+They get the MCP tools and proofmark's skills (gates, post-mortem, app-test) from the extension or plugin; the hooks, routing, lean agents and metrics are Claude Code's (below).
 
 ### 2. Adopt it in a project
 
@@ -686,7 +686,7 @@ again. `--repo` is remembered in `.proofmark-mcp/state.json`.
 |---|---|---|---|---|
 | MCP tools | stdio, started by the plugin with uv | stdio, started with uv from `gemini-extension.json` or `mcp_config.json` | stdio, from a config setup writes here and in the project checkout | HTTP, from `.vscode/mcp.json` here; the HTTP server must be running |
 | Default project | none: agents pass `repo` | none: agents pass `repo` | `PROOFMARK_REPO`, from `--repo` | `PROOFMARK_REPO`, from `--repo` |
-| Gates skill | `proofmark:gates`, at Superpowers' checkpoints | Antigravity loads `skills/`; Gemini CLI gets a context file (`gemini/proofmark.md`) that points at the skill | copied to the checkout's `.agents/skills/proofmark`; Antigravity and Codex load it from there | copied the same way; tell the agent to read it (below) |
+| Gates skill | `proofmark:gates`, at Superpowers' checkpoints | the extension or plugin's `skills/` (gates, post-mortem, app-test); Gemini CLI also gets a context file (`gemini/proofmark.md`) that points at the gates skill | copied to the checkout's `.agents/skills/proofmark`; Antigravity and Codex load it from there | copied the same way; tell the agent to read it (below) |
 | Post-mortem | only where the project's instructions ask, or you ask | the same | the same; copied beside the gates skill | the same |
 | Model routing | the hook on every Agent call | no: it is a Claude Code hook | no | no |
 | Bash guardrails | the hook on every Bash call (push/PR verify gate and `sp-implementer` git guard) | no: it is a Claude Code hook | no | no |

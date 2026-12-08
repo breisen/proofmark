@@ -194,6 +194,34 @@ class ByChange(unittest.TestCase):
         self.assertIn("1290", notes)  # an issue number doesn't join
         self.assertIn("2 change(s)", notes)
 
+    def test_a_change_counts_its_antigravity_commits(self):
+        proj = self.tmp / "projects" / "-work-app--claude-worktrees-bridge-1"
+        git(self.repo, "checkout", "-q", "-b", "claude/agy")
+        for name, msg in (("a.txt", "by claude"), ("b.txt", "by agy\n\nImplemented-by: antigravity/claude-sonnet-5-5")):
+            (self.repo / name).write_text("x\n", encoding="utf-8", newline="\n")
+            git(self.repo, "add", "-A")
+            git(self.repo, "commit", "-q", "-m", msg)
+        git(self.repo, "checkout", "-q", "main")
+        write(proj / "s10.jsonl", [call("g1", "2026-12-03T09:00:00Z", "claude/agy", 100_000)])
+        rows = self.rows()
+        self.assertEqual(rows["claude/agy"]["antigravity_commits"], 1)
+        self.assertEqual(rows["claude/agy"]["antigravity_jobs"], 0)
+        self.assertEqual(rows["claude/other"]["antigravity_commits"], 0)  # no such branch in the repository
+
+    def test_a_job_started_by_a_subagent_counts_for_the_change(self):
+        proj = self.tmp / "projects" / "-work-app--claude-worktrees-bridge-1"
+        start = "mcp__plugin_proofmark_proofmark__delegate_start"
+        job = "20261203-100000-aaaaaa"
+        job_dir(self.tmp / "delegate", job, {"job": job, "kind": "change", "model": "claude-sonnet-5-5"},
+                {"exit": 0, "agy": {"duration_seconds": 600, "usage": {"input_tokens": 400_000, "output_tokens": 100_000}}})
+        write(proj / "s11.jsonl", [call("h1", "2026-12-03T09:50:00Z", "claude/sub", 100_000)])
+        write(proj / "s11" / "subagents" / "agent-i.jsonl", [
+            call("h2", "2026-12-03T09:55:00Z", "claude/sub", 30_000),
+            *tool("2026-12-03T10:00:00Z", "claude/sub", "tuj", start, {"job": job, "kind": "change"}, "h2t")])
+        row = self.rows()["claude/sub"]
+        self.assertEqual((row["antigravity_jobs"], row["agy_jobs"], row["agy_tokens_k"]), (1, 1, 500))
+        self.assertEqual(row["agents"], 1)
+
     def test_a_placeholder_and_what_starts_on_it_go_to_the_same_change(self):
         rows = self.rows()
         self.assertEqual((rows["claude/x"]["total_fresh_k"], rows["claude/x"]["agents"]), (150, 0))

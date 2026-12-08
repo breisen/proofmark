@@ -230,6 +230,8 @@ class RouteAgent(unittest.TestCase):
         out = self.run_hook({k: v for k, v in SP_IMPLEMENT.items() if k != "subagent_type"})  # type left out
         self.assertEqual(out["subagent_type"], "proofmark:sp-implementer")
         self.assertEqual(out["prompt"], SP_IMPLEMENT["prompt"])
+        out = self.run_hook({k: v for k, v in SP_REVIEW.items() if k != "subagent_type"})  # a review's too
+        self.assertEqual(out["subagent_type"], "proofmark:sp-reviewer")
         # A model Superpowers named is kept while the type changes.
         out = self.run_hook(dict(SP_IMPLEMENT, model="haiku"))
         self.assertEqual((out["subagent_type"], out["model"]), ("proofmark:sp-implementer", "haiku"))

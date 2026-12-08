@@ -206,7 +206,47 @@ class ByChange(unittest.TestCase):
         rows = self.rows()
         self.assertEqual(rows["claude/agy"]["antigravity_commits"], 1)
         self.assertEqual(rows["claude/agy"]["antigravity_jobs"], 0)
-        self.assertEqual(rows["claude/other"]["antigravity_commits"], 0)  # no such branch in the repository
+        self.assertIsNone(rows["claude/other (2026-12-20)"]["antigravity_commits"])  # no such branch: unknown
+
+    def fake_gh_with_commits(self, prs, commits):
+        fake = self.tmp / "fake_gh2.py"
+        fake.write_text("import json, sys\nif sys.argv[1:3] == ['pr', 'view']:\n    n = sys.argv[3]\n    c = "
+                        + repr({str(k): v for k, v in commits.items()})
+                        + "\n    if n not in c:\n        sys.exit(1)\n    print(json.dumps({'commits': c[n]}))\n"
+                        "else:\n    print(json.dumps(" + repr(prs) + "))\n", encoding="utf-8")
+        self.env["PROOFMARK_GH_CLI"] = str(fake)
+
+    def test_a_merged_pr_whose_branch_is_gone_counts_its_trailers_from_github(self):
+        proj = self.tmp / "projects" / "-work-app--claude-worktrees-bridge-1"
+        write(proj / "s12.jsonl", [call("k1", "2026-12-03T09:00:00Z", "claude/gone", 100_000),
+                                   {"type": "pr-link", "timestamp": "2026-12-03T09:01:00Z", "prNumber": 55,
+                                    "prRepository": "owner/app", "gitBranch": "claude/gone"}])
+        self.fake_gh_with_commits(
+            [{"number": 55, "headRefName": "claude/gone", "additions": 1, "deletions": 0,
+              "createdAt": "2026-12-03T09:01:00Z", "mergedAt": "2026-12-03T12:00:00Z"}],
+            {55: [{"messageHeadline": "a", "messageBody": "Implemented-by: antigravity/claude-sonnet-5-5"},
+                  {"messageHeadline": "b", "messageBody": ""},
+                  {"messageHeadline": "c", "messageBody": "Implemented-by: antigravity/claude-opus-5-5"}]})
+        r = self.report("--github")
+        rows = {x["change"]: x for x in r["changes"]}
+        self.assertEqual(rows["PR #55"]["antigravity_commits"], 2)
+        # Without GitHub and without the branch, it is unknown, not 0.
+        rows = self.rows()
+        self.assertIsNone(rows["PR #55"]["antigravity_commits"])
+        self.assertIn("antigravity_commits", " ".join(self.report()["notes"]))
+
+    def test_a_branchs_local_commits_count_for_its_latest_segment_only(self):
+        proj = self.tmp / "projects" / "-work-app--claude-worktrees-bridge-1"
+        git(self.repo, "checkout", "-q", "-b", "claude/again")
+        (self.repo / "a.txt").write_text("x\n", encoding="utf-8", newline="\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "x\n\nImplemented-by: antigravity/m")
+        git(self.repo, "checkout", "-q", "main")
+        write(proj / "s13.jsonl", [call("r1", "2026-12-03T09:00:00Z", "claude/again", 100_000),
+                                   call("r2", "2026-12-25T09:00:00Z", "claude/again", 100_000)])
+        rows = self.rows()
+        self.assertEqual(rows["claude/again"]["antigravity_commits"], 0)
+        self.assertEqual(rows["claude/again (2026-12-25)"]["antigravity_commits"], 1)
 
     def test_a_job_started_by_a_subagent_counts_for_the_change(self):
         proj = self.tmp / "projects" / "-work-app--claude-worktrees-bridge-1"

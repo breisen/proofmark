@@ -690,16 +690,36 @@ def agy_job(job):
 
 def antigravity_commits(branch):
     """Commits on the branch, past the default branch, whose message has an Implemented-by: antigravity/ trailer.
-    0 when the branch is gone (merged and deleted) or the repository can't be read."""
+    None (unknown) when the branch is gone (merged and deleted) or the repository can't be read."""
     base = CFG.get("project.default_branch")
     try:
         r = subprocess.run(["git", "log", "--format=%x00%B", f"{base}..{branch}", "--"], cwd=str(CFG.root),
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     except (OSError, subprocess.TimeoutExpired):
-        return 0
+        return None
     if r.returncode:
-        return 0
-    return sum(1 for m in r.stdout.split("\0") if re.search(r"^Implemented-by:\s*antigravity/", m, re.M | re.I))
+        return None
+    return sum(1 for m in r.stdout.split("\0") if TRAILER.search(m))
+
+
+TRAILER = re.compile(r"^Implemented-by:\s*antigravity/", re.M | re.I)
+
+
+def pr_antigravity_commits(number):
+    """The trailer count over a pull request's commits, from GitHub (it keeps them after a rebase-merge and the
+    branch's deletion). (count, None), or (None, why)."""
+    cmd = gh() + ["pr", "view", str(number), "--repo", REPO, "--json", "commits"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, f"gh didn't run: {e}"
+    if r.returncode:
+        return None, f"gh exit {r.returncode}: {r.stderr.strip()[:200]}"
+    try:
+        commits = json.loads(r.stdout)["commits"]
+        return sum(1 for c in commits if TRAILER.search(f"{c.get('messageHeadline') or ''}\n\n{c.get('messageBody') or ''}")), None
+    except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+        return None, "gh gave no commits"
 
 
 def github_prs():
@@ -889,6 +909,12 @@ def by_change(a, split, keep):
         notes.append("logged rounds matching no branch or pull request (log the branch or PR as --change): "
                      + ", ".join(sorted(unmatched)))
 
+    latest_owner, unknown = {}, []
+    for m in merged.values():
+        for s in m["segments"]:
+            cur = latest_owner.get(s["branch"])
+            if cur is None or s["start"] > max(x["start"] for x in cur["segments"] if x["branch"] == s["branch"]):
+                latest_owner[s["branch"]] = m
     rows = []
     for m in merged.values():
         if not keep(iso(m["start"])):
@@ -910,7 +936,20 @@ def by_change(a, split, keep):
             if len(known) < len(m["jobs"]):
                 row["agy_jobs_without_tokens"] = len(m["jobs"]) - len(known)
         row["antigravity_jobs"] = sum(1 for x in m["jobs"] if (agy_job(x) or {}).get("kind") == "change")
-        row["antigravity_commits"] = sum(antigravity_commits(b) for b in m["branches"])
+        row["antigravity_commits"] = None
+        if a.github and REPO and m["pr"]:
+            row["antigravity_commits"], why = pr_antigravity_commits(m["pr"])
+            if why:
+                notes.append(f"antigravity_commits of PR #{m['pr']} from the local branch, if any: {why}")
+        if row["antigravity_commits"] is None:
+            # A branch's commits count for its latest segment only (a branch used again after a gap is two changes).
+            mine = [b for b in m["branches"] if latest_owner.get(b) is m]
+            got = [antigravity_commits(b) for b in mine]
+            known = [g for g in got if g is not None]
+            if known or (not mine and m["branches"]):
+                row["antigravity_commits"] = sum(known)
+            if not known and mine:
+                unknown.append(m["change"])
         for k in ("rounds", "fix_induced", "gating", "lines", "merged"):
             if k in m:
                 row[k] = m[k]
@@ -920,6 +959,9 @@ def by_change(a, split, keep):
         rows.append(row)
     rows.sort(key=lambda r: r["start"])
 
+    if unknown:
+        notes.append("antigravity_commits unknown (null) where the branch is gone and GitHub wasn't asked or didn't "
+                     "answer (--github reads a pull request's commits): " + ", ".join(unknown))
     counted = [r for r in rows if r["counted"]]
     strays = [r for r in rows if not r["counted"]]
     if strays:

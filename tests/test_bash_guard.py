@@ -544,16 +544,55 @@ class PushGateWhatIsPushed(unittest.TestCase):
                     "git push origin main &>/dev/null", "git push origin main 2> err.txt"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(self.hook(cmd), cmd)
-        # A refspec the gate can't expand, or a name that isn't a commit here, is let through.
+        # A glob, or a name that isn't a commit here, is let through.
         self.unverified_branch()
         git_in(self.repo, "checkout", "-q", "other")
-        for cmd in ('git push -u origin "$(git branch --show-current)"', 'git push origin "$BR"',
-                    "git push origin `git branch --show-current`", "git push origin 'refs/heads/*:refs/heads/*'",
-                    "git push origin no-such-branch"):
+        for cmd in ("git push origin 'refs/heads/*:refs/heads/*'", "git push origin no-such-branch"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(self.hook(cmd), cmd)
-        # Redirections don't hide a refspec that is checked.
-        self.assertIsNotNone(self.hook("git push origin other 2>&1 | tail -5"))
+        # Redirections don't hide a refspec that is checked, with or without a space before them.
+        for cmd in ("git push origin other 2>&1 | tail -5", "git push origin other>/dev/null",
+                    "git push origin other&>/dev/null"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(self.hook(cmd), cmd)
+        git_in(self.repo, "branch", "m2", "other")
+        for cmd in ("git push origin m2>/dev/null", "git push origin m2&>/dev/null", "git push origin m2 2>/dev/null"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(self.hook(cmd), cmd)
+
+    def test_a_refspec_from_a_substitution_or_variable_is_checked_as_head(self):
+        self.verify_main()
+        self.unverified_branch()
+        git_in(self.repo, "checkout", "-q", "other")
+        subs = ('git push -u origin $(git branch --show-current)', 'git push -u origin "$(git branch --show-current)"',
+                "git push -u origin `git branch --show-current`", 'git push origin "$(git rev-parse --abbrev-ref HEAD)"',
+                'git push origin "$BR"', "git push origin $BR:refs/heads/other")
+        for cmd in subs:
+            with self.subTest(cmd=cmd, head="unverified"):
+                self.assertIsNotNone(self.hook(cmd), cmd)
+        # The remote already has HEAD at that commit: nothing is sent.
+        git_in(self.repo, "update-ref", "refs/remotes/origin/other", "other")
+        git_in(self.repo, "remote", "add", "origin", str(self.repo / "no-such-remote"))
+        git_in(self.repo, "branch", "-q", "--set-upstream-to=origin/other")
+        for cmd in subs:
+            with self.subTest(cmd=cmd, head="already on the remote"):
+                self.assertIsNone(self.hook(cmd), cmd)
+        # On the verified branch, they pass.
+        git_in(self.repo, "checkout", "-q", "main")
+        for cmd in subs:
+            with self.subTest(cmd=cmd, head="verified"):
+                self.assertIsNone(self.hook(cmd), cmd)
+
+    def test_a_pull_request_is_checked_even_when_the_branch_is_pushed(self):
+        other = self.unverified_branch()
+        git_in(self.repo, "checkout", "-q", "other")
+        git_in(self.repo, "update-ref", "refs/remotes/origin/other", other)
+        git_in(self.repo, "remote", "add", "origin", str(self.repo / "no-such-remote"))
+        git_in(self.repo, "branch", "-q", "--set-upstream-to=origin/other")
+        for cmd in ("gh pr create --fill", "gh pr create --base main", "gh pr new --fill",
+                    "gh pr create --head other --fill"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(self.hook(cmd), cmd)
 
     def test_heredocs_inside_command_substitutions(self):
         self.verify_main()

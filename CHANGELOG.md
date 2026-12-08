@@ -19,6 +19,8 @@ Antigravity as a worker for Superpowers' implementer tasks, and manifests for Ge
   `PROOFMARK_OFF=agy_worker` keeps implementers on Claude. Where delegation is on, the gates skill has the lead call
   `models` once at the start of the session, which writes the models cache the hook needs; the hook's `agy` reason
   names the models cache when it is missing, unreadable or over an hour old.
+- `review_package` takes turns in one process for its last step, and retries a replace that Windows answers with
+  access denied (five tries), then removes its partial file and raises an error naming `out`.
 - The `proofmark:agy-implementer` agent: it hands a Superpowers implementer task to Antigravity (`delegate_start`,
   `kind="change"`, 30-minute timeout, the implement role's Antigravity model of its own tier), waits with `watch_step`,
   and brings verified commits over with `git merge --ff-only`; otherwise it cleans up and does the task itself as

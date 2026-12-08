@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated, Any
@@ -619,7 +620,7 @@ def review_package(base: Base, head: Head, out: Annotated[str | None, Field(
                               path_, check=False)
                     guards.append({"path": path_, "line": needle, "added_by": [x for x in log.splitlines() if x]})
         lines = _write_risk_sections(Path(part), risks, guards) or lines
-        os.replace(part, final)
+        _replace_final(part, final)
     finally:
         if os.path.exists(part):
             os.unlink(part)
@@ -633,6 +634,24 @@ def review_package(base: Base, head: Head, out: Annotated[str | None, Field(
         "note": "Depth follows risk: each risk listed gets the deep pass. A deleted guard that a fix added is a finding "
                 "unless the report says why it can go.",
     }, cfg)
+
+
+_REPLACE_LOCK = threading.Lock()
+
+
+def _replace_final(part: str, final: Path) -> None:
+    """Move a call's own file onto `out`. On Windows a replace onto a file another call is replacing, or still has
+    open, can fail with access denied: calls in this process take turns, and a denied replace is tried again."""
+    tries = 5
+    with _REPLACE_LOCK:
+        for n in range(tries):
+            try:
+                os.replace(part, final)
+                return
+            except PermissionError as e:
+                if n == tries - 1:
+                    raise ToolError(f"could not write {final}: {e}") from e
+                time.sleep(0.05)
 
 
 # ------------------------------------------------------------------------------------------------------------------ §4

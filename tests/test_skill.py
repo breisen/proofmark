@@ -113,6 +113,13 @@ class LeanAgentsAndBatches(unittest.TestCase):
         self.assertIn("proofmark:sp-implementer", text)
         self.assertIn("proofmark:sp-reviewer", text)
 
+    def test_the_skill_says_the_hook_picks_the_implementer(self):
+        # The routing hook sends an implementer to Antigravity when it can take it; the lead passes either agent.
+        text = flat(read(SKILL))
+        self.assertIn("proofmark:sp-implementer", text)
+        self.assertIn("proofmark:agy-implementer", text)
+        self.assertRegex(text, r"hook picks")
+
     def test_the_implementer_uses_a_fresh_branch_and_a_changelog_spot_of_its_own(self):
         # Suggestion box #65 (a merged PR's branch name refused as stale) and #66 (every PR's CHANGELOG line at the
         # top of the same section, so each merge left the others conflicting).

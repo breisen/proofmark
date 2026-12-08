@@ -181,7 +181,7 @@ class PushAndPrGate(unittest.TestCase):
         self.assertEqual(r["verdict"], "pass", r)
 
     def test_push_and_pr_create_denied_without_receipt(self):
-        for cmd in ("git push", "git push -u origin feat/x", "gh pr create --fill", "git -C . push origin main"):
+        for cmd in ("git push", "git push -u origin main", "gh pr create --fill", "git -C . push origin main"):
             with self.subTest(cmd=cmd):
                 res = run_bash_hook(cmd, self.repo, self.receipts)
                 reason = deny_reason(res)
@@ -285,6 +285,8 @@ class ImplementerGitGuardrails(unittest.TestCase):
             "git update-ref refs/heads/main HEAD~1",
             "git update-ref -d refs/heads/old",
             "git symbolic-ref HEAD refs/heads/other",
+            "git update-ref HEAD 1a2b3c4",
+            "git update-ref -m why refs/heads/main 1a2b3c4",
             "git branch -f main HEAD",
             "git branch --force feat/x HEAD~1",
             "git branch -D old-branch",
@@ -333,6 +335,8 @@ class ImplementerGitGuardrails(unittest.TestCase):
             "git worktree list --porcelain",
             "git symbolic-ref HEAD",
             "git symbolic-ref --short HEAD",
+            "git update-ref refs/remotes/origin/x HEAD",
+            "git update-ref refs/proofmark/mark HEAD~1",
         )
         for cmd in allowed:
             with self.subTest(cmd=cmd):
@@ -525,6 +529,96 @@ class PushGateWhatIsPushed(unittest.TestCase):
         finally:
             mod.subprocess.run = real
         self.assertTrue(seen and all(x is not None and x <= 2 for x in seen), seen)
+
+    def load_hook(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("bash_guard_unsure", HOOK)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_redirections_and_expansions_are_not_refspecs(self):
+        self.verify_main()
+        for cmd in ("git push -u origin main 2>&1", "git push -u origin main 2>&1 | tail -5",
+                    "git push origin main > /tmp/proofmark-out.txt", "git push origin main >log 2>&1",
+                    "git push origin main &>/dev/null", "git push origin main 2> err.txt"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.hook(cmd), cmd)
+        # A refspec the gate can't expand, or a name that isn't a commit here, is let through.
+        self.unverified_branch()
+        git_in(self.repo, "checkout", "-q", "other")
+        for cmd in ('git push -u origin "$(git branch --show-current)"', 'git push origin "$BR"',
+                    "git push origin `git branch --show-current`", "git push origin 'refs/heads/*:refs/heads/*'",
+                    "git push origin no-such-branch"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.hook(cmd), cmd)
+        # Redirections don't hide a refspec that is checked.
+        self.assertIsNotNone(self.hook("git push origin other 2>&1 | tail -5"))
+
+    def test_heredocs_inside_command_substitutions(self):
+        self.verify_main()
+        self.unverified_branch()
+        # Wrongful pass: the apostrophe inside the heredoc must not swallow the push after it.
+        self.assertIsNotNone(self.hook(
+            "git commit -m \"$(cat <<'EOF'\nFix the \"it's broken\" message\nEOF\n)\" && git push origin other"))
+        # Wrongful block: a push quoted in a pull request's body isn't a command.
+        self.assertIsNone(self.hook(
+            "gh pr create --title \"t\" --body \"$(cat <<'EOF'\nBefore, \"`git push origin other`\" was "
+            "refused.\nEOF\n)\""))
+        self.assertIsNone(self.hook("echo \"$(cat <<EOF\nrun git push origin other later\nEOF\n)\""))
+        # Arithmetic shifts aren't heredocs: the rest of the command is still read.
+        self.assertIsNotNone(self.hook("echo $((1<<2))\ngit push origin other"))
+        # Without a closing line it isn't a heredoc.
+        self.assertIsNotNone(self.hook("cat <<EOF\ngit push origin other"))
+
+    def test_git_failures_and_timeouts_let_the_push_through(self):
+        self.verify_main()
+        real = None
+
+        def failing(which, rc):
+            def run(cwd, *args):
+                if args[:len(which)] == which:
+                    return rc, ""
+                return real(cwd, *args)
+            return run
+
+        for which, rc in ((("merge-base", "--is-ancestor"), None), (("merge-base", "--is-ancestor"), 128),
+                          (("rev-parse", "--verify"), None), (("rev-parse", "--verify"), 128),
+                          (("show-ref",), None)):
+            with self.subTest(which=which, rc=rc):
+                mod = self.load_hook()
+                real = mod._run_git
+                mod._run_git = failing(which, rc)
+                # main's receipt is fine; git failing to answer must not turn into a refusal.
+                self.assertIsNone(mod._check_push_gate(str(self.repo), "git push", push_args=["origin", "main"]))
+        # The documented "no" still refuses: an unrelated base, merge-base exit 1.
+        mod = self.load_hook()
+        real = mod._run_git
+        mod._run_git = failing(("merge-base", "--is-ancestor"), 1)
+        self.assertIsNotNone(mod._check_push_gate(str(self.repo), "git push", push_args=["origin", "main"]))
+
+    def test_a_dirty_tree_matters_only_when_head_is_sent(self):
+        self.verify_main()
+        self.unverified_branch("feat2")
+        git_in(self.repo, "checkout", "-q", "feat2")
+        r = t.verify(self.fx["head"], git_in(self.repo, "rev-parse", "HEAD"), kind="other",
+                     test_command=self.fx["test_command"], repo=str(self.repo))
+        self.assertEqual(r["verdict"], "pass", r)
+        git_in(self.repo, "checkout", "-q", "main")
+        (self.repo / "src" / "app.py").write_text("# edited\n", encoding="utf-8")
+        self.assertIsNone(self.hook("git push origin feat2"))
+        self.assertIn("uncommitted", self.hook("git push origin main"))
+
+    def test_a_branch_already_on_the_remote_sends_nothing(self):
+        other = self.unverified_branch()
+        git_in(self.repo, "update-ref", "refs/remotes/origin/other", other)
+        self.assertIsNone(self.hook("git push origin other"))
+        self.assertIsNotNone(self.hook("git push origin other:release"))
+
+    def test_gh_repo_flag_with_equals_is_gated(self):
+        self.assertIsNotNone(self.hook("gh --repo=o/r pr create --fill"))
+        self.assertIsNotNone(self.hook("gh -Ro/r pr create --fill"))
+        self.assertIsNotNone(self.hook("gh --repo o/r pr create --fill"))
 
     def test_the_gates_skill_says_to_verify_before_pushing(self):
         skill = (ROOT / "skills" / "gates" / "SKILL.md").read_text(encoding="utf-8")

@@ -13,6 +13,11 @@ version is 0.x, a minor version may break them, and the entry says how.
 - `PreToolUse(Bash)` hook (`hooks/bash_guard.py`) in Claude Code: gates `git push` and `gh pr create` in repositories
   with `.proofmark.toml` on a clean tracked tree and a passing `verify` receipt (`PROOFMARK_OFF=push_gate` opts out),
   and enforces `proofmark:sp-implementer` branch/worktree git guardrails (`PROOFMARK_OFF=git_guard` opts out).
+- `check_weakened` adds a stdlib Python AST pass (`skills/gates/scripts/check_weakened_ast.py`) catching tautological
+  test assertions, early `return`s short-circuiting test assertions, tests mocking non-test modules modified in the
+  same diff, and swallowed broad `except` handlers (plus ignoring comments/strings), and a structural GitHub Actions
+  CI-YAML diff that ignores harmless reformatting/reordering while still catching dropped steps, `continue-on-error`,
+  `|| true`, `if: false`, and narrowed `on:` triggers.
 
 ## 0.10.1 - 2026-12-07
 

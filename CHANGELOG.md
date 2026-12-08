@@ -27,10 +27,11 @@ Fixes from two reviews of 0.11.0. The structural CI-YAML diff is removed; the pu
   parser, or that this Python can't parse (newer syntax, Python 2, a broken fixture), is listed as a notice
   (`notices`; not a hit, so it doesn't fail `verify`) instead of crashing `check_weakened` or being skipped.
 - The push gate checks each commit a push sends (refspecs, or HEAD by default) and `gh pr create`/`gh pr new`'s
-  `--head`; tag pushes, deletes, dry runs (`-fn` too) and a branch the remote already has at that commit pass, and
-  uncommitted edits matter only when HEAD is sent. When it isn't sure (an expansion like `"$BR"` or `$(...)`, a glob,
-  a name that isn't a commit here, a git call that errors or times out) it lets the call through. A receipt needs a non-empty range whose base is in the
-  commit's history: `verify` writes none for base = head, and a failing `verify` removes the commit's receipt. The
+  `--head`; tag pushes, deletes, dry runs (`-fn` too) and a push of a branch the remote already has at that commit
+  pass (a pull request is always checked), and uncommitted edits matter only when HEAD is sent. A refspec from a
+  variable or a command substitution (`"$BR"`, `$(git branch --show-current)`) is checked as HEAD. When it isn't sure
+  (a glob, a name that isn't a commit here, a git call that errors or times out) it lets the call through. A receipt
+  needs a non-empty range whose base is in the commit's history: `verify` writes none for base = head, and a failing `verify` removes the commit's receipt. The
   refusal names the commit and the base to verify, and tells the agent to report to the owner, who alone can set
   `PROOFMARK_OFF` (the hook reads Claude Code's environment). The gates skill says to run `verify` last, before
   pushing. Heredoc bodies aren't read as commands (inside `"$(...)"` too; `$((1<<2))` isn't one), redirections

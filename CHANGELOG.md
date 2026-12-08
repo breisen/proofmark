@@ -13,8 +13,9 @@ version is 0.x, a minor version may break them, and the entry says how.
 - The `proofmark:agy-implementer` agent: it hands a Superpowers implementer task to Antigravity (`delegate_start`,
   `kind="change"`, 30-minute timeout, the implement role's Antigravity model of its own tier), waits with `watch_step`,
   and brings verified commits over with `git merge --ff-only`; otherwise it cleans up and does the task itself as
-  `sp-implementer` would. The Bash guard gives it sp-implementer's guardrails plus `git worktree remove` of an `agy/`
-  job's worktree, `git worktree prune` and `git branch -d agy/<name>`.
+  `sp-implementer` would (BLOCKED if its branch moved under the job). It checks `PROOFMARK_AGY_SKIP_PERMISSIONS` and
+  `PROOFMARK_OFF=agy_worker` itself before each job. The Bash guard gives it sp-implementer's guardrails plus
+  `git worktree remove` of an `agy/` job's worktree, `git worktree prune` and `git branch -d agy/<name>`.
 - `hooks/agy_ready.py` answers whether Antigravity can take an implementer task now (delegation on and trusted,
   `PROOFMARK_AGY_SKIP_PERMISSIONS=1`, no busy job, a fresh models cache, Claude quota at 20% or more); the routing hook
   will use it.

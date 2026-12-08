@@ -54,14 +54,19 @@ WORKFLOW |= {"ci_status"}  # failed scheduled CI runs on the default branch
 
 _TRUST_DIR = None
 _OLD_TRUST_FILE = None
+_RECEIPTS_DIR = None
+_OLD_RECEIPTS_DIR = None
 
 
 def setUpModule():
-    """Every test here uses its own trust store, never the user's."""
-    global _TRUST_DIR, _OLD_TRUST_FILE
+    """Every test here uses its own trust store and receipts dir, never the user's."""
+    global _TRUST_DIR, _OLD_TRUST_FILE, _RECEIPTS_DIR, _OLD_RECEIPTS_DIR
     _TRUST_DIR = tempfile.mkdtemp(prefix="proofmark-trust-")
     _OLD_TRUST_FILE = os.environ.get(rc.TRUST_FILE_ENV)
     os.environ[rc.TRUST_FILE_ENV] = os.path.join(_TRUST_DIR, "trusted.json")
+    _RECEIPTS_DIR = tempfile.mkdtemp(prefix="proofmark-receipts-")
+    _OLD_RECEIPTS_DIR = os.environ.get(t.RECEIPTS_DIR_ENV)
+    os.environ[t.RECEIPTS_DIR_ENV] = _RECEIPTS_DIR
 
 
 def tearDownModule():
@@ -69,7 +74,12 @@ def tearDownModule():
         os.environ.pop(rc.TRUST_FILE_ENV, None)
     else:
         os.environ[rc.TRUST_FILE_ENV] = _OLD_TRUST_FILE
+    if _OLD_RECEIPTS_DIR is None:
+        os.environ.pop(t.RECEIPTS_DIR_ENV, None)
+    else:
+        os.environ[t.RECEIPTS_DIR_ENV] = _OLD_RECEIPTS_DIR
     shutil.rmtree(_TRUST_DIR, ignore_errors=True)
+    shutil.rmtree(_RECEIPTS_DIR, ignore_errors=True)
 
 
 def configured(test: unittest.TestCase, scenario: str, toml: str | None, trusted: bool = True) -> dict:

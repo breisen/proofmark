@@ -24,8 +24,8 @@ can't ask), give them that to run.
 Dispatch Superpowers' implementer as `subagent_type` `proofmark:sp-implementer` and its reviewers as
 `proofmark:sp-reviewer`. proofmark's routing hook refuses a general-purpose call for those stages, naming the type
 and model to resend. The hook picks the implementer: `proofmark:agy-implementer` when Antigravity can take the task,
-else `proofmark:sp-implementer`; send the one it names. Where the project sets `delegate.enabled`, call `models` once at
-the start of the session: the hook picks Antigravity only while the models cache that call writes is under an hour old.
+else `proofmark:sp-implementer`; send the one it names. Where the project sets `delegate.enabled`, call `models` at
+the start of the session, and again before dispatching an implementer when your last call was over an hour ago: the hook picks Antigravity only while the models cache that call writes is under an hour old.
 
 While a subagent works, check its branch's commits about every 30 minutes; if it has stopped or stalled, tell the
 owner at once: Claude Code can stop an agent without telling you. An agy-implementer shows no commits on the lead's

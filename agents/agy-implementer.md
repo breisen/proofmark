@@ -33,7 +33,7 @@ repairing it.
 4. The brief: the prompt you received without Superpowers' report instructions (the `[REPORT_FILE]` and status
    section), with the text of every brief or plan file it tells you to read inlined (they sit in the git-ignored
    `.superpowers/sdd/`, which a job's worktree doesn't have). Replace its `Work from:` line with "Work only in the
-   WORKTREE named below; paths under REPO mean the same paths in it." (REPO written out): agy runs without
+   WORKTREE named below; paths under REPO mean the same paths in it." (or add that sentence when there is none) (REPO written out): agy runs without
    permission prompts, and REPO isn't its to touch. Add: "End every commit message with the trailer line
    `Implemented-by: antigravity/<model>`." The delegate footer adds the REPORT block itself.
 5. Call `delegate_start(kind="change", base=<HEAD>, branch="agy/<short task slug>-<HEAD short sha>", brief=<the
@@ -43,7 +43,8 @@ repairing it.
    as the reason.
 6. Wait: run the returned `watch_step` in the foreground with the Bash tool's `timeout` set to 600000 (it waits up to
    540 seconds; the default 120000 would kill it), again and again, until it prints "ended (<state>)" rather than
-   "is still running". If it hasn't ended 35 minutes after `delegate_start` (the 30-minute timeout plus 5), the job
+   "is still running". Note `date +%s` when you start the job (you have no clock of your own)
+   and compare against it: if it hasn't ended 35 minutes after `delegate_start` (the 30-minute timeout plus 5), the job
    failed. Never poll `delegate_status` in a loop.
 7. Read `delegate_status(job)`; ignore the `remove` and `next` commands it gives (they use `git branch -D`) and use
    the ones here. The job failed unless the state is `done`, `verification` is ok, and the REPORT's STATUS isn't
@@ -55,7 +56,7 @@ repairing it.
    refuses, the job failed), `git worktree remove <worktree>` and `git branch -d <job branch>`.
 9. Check its tests yourself: in REPO, run the focused commands from the RAN lines (the task's own tests when no line
    names one) and keep each command and its output. That, not the job's word, is the GREEN evidence in your report.
-10. Write the full report to `[REPORT_FILE]`, first line "Implemented on Antigravity (<model>), job <id>", then from
+10. Write the full report to `[REPORT_FILE]` (in a fix round, append the fix report instead), first line "Implemented on Antigravity (<model>), job <id>", then from
     the REPORT block: the commits, RAN lines, revert proof or test-first, self-check, DEVIATIONS, NOTICED, NOT FIXED
     and NEEDS; then your test run and any trailer shortfall. Reply with the short status Superpowers asks for:
     - `done` and verified: `DONE`, or `DONE_WITH_CONCERNS` when DEVIATIONS or NOTICED, NOT FIXED isn't empty or none,

@@ -201,7 +201,7 @@ class Delegation(unittest.TestCase):
         self.assertIn("Work only in the WORKTREE named below; paths under", body)
         self.assertIn("(or add that sentence when there is none)", body)
         # The wait cap is measured against a recorded clock reading; the agent has no clock of its own.
-        self.assertIn("note `date +%s` when you start the job", body)
+        self.assertIn("Note `date +%s` when you start the job", body)
         # In a fix round the report is appended, not overwritten.
         self.assertIn("in a fix round, append the fix report instead", body)
         # The lead's tree is recorded and compared; a change is surfaced, never built on or cleaned.

@@ -48,7 +48,7 @@ by one only to look closer at a step.
    `revert_proof` the fix's `fix_commits`, or prove a batch's fixes with one `revert_proofs` call, which runs them in
    parallel.
 3. `check_weakened` from the branch point. An unexcused hit blocks: fix it, or give its reason on the line as
-   `weakened: <reason>` and in the report (for a removed CI line, on the run line replacing it:
+   `weakened: <reason>` (or the comment just above a Python hit) and in the report (for a removed CI line, on the run line replacing it:
    `weakened: replaces "<part of the removed line>": <reason>`).
 4. Where the project sets `coverage.command`: `check_coverage`.
 5. `self_check`: answer each class it returns, CLEAR with a file:line or N/A with the reason.
@@ -63,6 +63,9 @@ brief asking for defects with file:line and a repro, and the package's path in `
 `delegate_start` returns as a background command: it ends when the job does, so you are told without polling; then
 read `delegate_status`; never poll it. When Gemini's quota is out, run the second opinion on the final branch before merging rather
 than skipping it.
+
+Where `git.pr_base` is set, start a release into the default branch with `check_weakened` over the whole range:
+a test mocking a module another pull request changed shows only there.
 
 Then, last, on the final commit and before you push or open a pull request: `verify` with `base` the branch point.
 In Claude Code proofmark's hook refuses `git push` and `gh pr create` for a commit without a passing `verify`

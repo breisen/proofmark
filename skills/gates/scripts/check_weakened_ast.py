@@ -217,6 +217,15 @@ def _node_line_with_excuse(src_lines: list[str], start: int, end: int | None = N
         txt = src_lines[ln - 1].rstrip("\r").strip()
         if _EXCUSE_RE.search(txt):
             return f"{first}  {txt}"
+    # The comment block directly above (no blank line or code between), where a reason goes when the line has no room.
+    above = []
+    ln = start - 1
+    while 1 <= ln <= len(src_lines) and src_lines[ln - 1].strip().startswith("#"):
+        above.insert(0, src_lines[ln - 1].rstrip("\r").strip())
+        ln -= 1
+    for i, txt in enumerate(above):
+        if _EXCUSE_RE.search(txt):
+            return f"{first}  {' '.join(above[i:])}"
     return first
 
 

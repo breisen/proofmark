@@ -17,6 +17,10 @@ version is 0.x, a minor version may break them, and the entry says how.
   while the tests' `python3` would be the server's own. Both failed quietly for days in Sanguity. The gates skill
   has the agent pass the notes on.
 - The server tests no longer fail on a machine that sets `PROOFMARK_TEST_PYTHON` or `PROOFMARK_AGY_SKIP_PERMISSIONS`.
+- `check_weakened`: a deliberately replaced CI command can be excused. The run line that replaces it says
+  `weakened: replaces "<10 or more characters of the removed line>": <reason>`. Before, a removed line had nowhere
+  to carry a reason, so the push gate blocked such a branch for good. A reason that doesn't quote the removed line
+  still excuses nothing.
 
 ## 0.12.0 - 2026-12-08
 

@@ -12,6 +12,11 @@ version is 0.x, a minor version may break them, and the entry says how.
   gate's refusal names the branch point against it (or against `gh pr create --base`), and `github_issues` reads a
   branch from it. Before, a branch made from `dev` was told to verify from where it leaves `main`, which pulled every
   `dev`-only change into the range.
+- `project_config`'s `notes` name machine settings the project needs that this machine lacks: delegation on without
+  `PROOFMARK_AGY_SKIP_PERMISSIONS=1` (implementer tasks then never go to Antigravity), and no `PROOFMARK_TEST_PYTHON`
+  while the tests' `python3` would be the server's own. Both failed quietly for days in Sanguity. The gates skill
+  has the agent pass the notes on.
+- The server tests no longer fail on a machine that sets `PROOFMARK_TEST_PYTHON` or `PROOFMARK_AGY_SKIP_PERMISSIONS`.
 
 ## 0.12.0 - 2026-12-08
 

@@ -6,6 +6,12 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-12
+
+Fixes for what got in the way in Sanguity's first week on the thin workflow: pull requests into a branch other than
+the default, machine settings that were missing without a word, and two `check_weakened` excuses that couldn't be
+given.
+
 - `metrics_report` with `by="change"` no longer fails with "printed no JSON" on a real project: the tool kept only
   the last 4,000 characters of the script's output, and a project's per-change report runs to tens of kilobytes.
 - New `.proofmark.toml` key `git.pr_base`: the branch pull requests go into when it isn't the default branch. The push

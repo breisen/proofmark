@@ -443,14 +443,15 @@ def _machine_notes(cfg) -> list[str]:
                      "tasks stay on Claude and delegated jobs keep agy's permission prompts (README, Delegation's "
                      "permissions). Only the owner sets it, in Claude Code's settings env.")
     commands = " ".join(str(cfg.get(k) or "") for k in ("tests.run_one", "tests.run_all"))
-    if re.search(r"\bpython3?\b", commands) and not os.environ.get(TEST_PYTHON_ENV, "").strip() \
-            and sys.prefix != sys.base_prefix:
-        found = shutil.which("python3") or shutil.which("python")
+    if not os.environ.get(TEST_PYTHON_ENV, "").strip() and sys.prefix != sys.base_prefix:
         own = os.path.normcase(os.path.abspath(sys.prefix)) + os.sep
-        if found and os.path.normcase(os.path.abspath(found)).startswith(own):
-            notes.append(f"the tests' python3 would be {found}, proofmark's own Python, which lacks the project's "
-                         f"packages: the owner sets {TEST_PYTHON_ENV} (README, Environment variables) to the one the "
-                         "tests run with.")
+        for name in sorted(set(re.findall(r"\bpython3?\b", commands))):  # a Windows venv has python but no python3
+            found = shutil.which(name)
+            if found and os.path.normcase(os.path.abspath(found)).startswith(own):
+                notes.append(f"the tests' {name} would be {found}, proofmark's own Python, which lacks the project's "
+                             f"packages: the owner sets {TEST_PYTHON_ENV} (README, Environment variables) to the one "
+                             "the tests run with.")
+                break
     return notes
 
 

@@ -502,7 +502,8 @@ class ConfigTests(unittest.TestCase):
         # failed on imports until the agent retyped each command.
         if sys.prefix == sys.base_prefix:
             self.skipTest("the test runner's Python isn't a virtual environment")
-        f = configured(self, "fix", '[tests]\nrun_one = "python3 {files}"\n')
+        # `python`: a virtual environment has it on every system (on Windows, no python3).
+        f = configured(self, "fix", '[tests]\nrun_one = "python {files}"\nrun_all = "python -m unittest"\n')
         own = os.path.dirname(sys.executable)
         path = own + os.pathsep + os.environ.get("PATH", "")
         note = "PROOFMARK_TEST_PYTHON"

@@ -21,6 +21,9 @@ version is 0.x, a minor version may break them, and the entry says how.
   `weakened: replaces "<10 or more characters of the removed line>": <reason>`. Before, a removed line had nowhere
   to carry a reason, so the push gate blocked such a branch for good. A reason that doesn't quote the removed line
   still excuses nothing.
+- `check_weakened`: a Python hit's reason may sit in the comment block directly above it, for a line with no room
+  left. The gates skill starts a release from `git.pr_base` with `check_weakened` over the whole range, where a test
+  mocking a module another pull request changed first shows.
 
 ## 0.12.0 - 2026-12-08
 

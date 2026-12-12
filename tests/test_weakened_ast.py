@@ -132,6 +132,30 @@ class PythonAstChecks(TempRepo):
         self.assertTrue(r["clean"], r)
         self.assertEqual(r["unexcused"], [], r)
 
+    def test_a_reason_in_the_comment_block_just_above_excuses_a_hit(self):
+        # Sanguity's 0.3.7 release: a line-length rule left no room for the reason on the mocking line, the agent put
+        # it in the comment just above, and the scan never read it.
+        base = self.commit("base", {
+            "src/__init__.py": "",
+            "src/billing.py": "def charge(n):\n    return n\n",
+            "tests/test_billing.py": "from src import billing\ndef test_charge():\n    assert billing.charge(5) == 5\n",
+        })
+        def hits(test_src):
+            self.git("reset", "-q", "--hard", base)
+            self.commit("mock", {"src/billing.py": "def charge(n):\n    return n * 2\n",
+                                 "tests/test_billing.py": test_src})
+            r = self.check(base)
+            return [len([h for h in r[k] if "test_billing.py" in h]) for k in ("unexcused", "excused")]
+        head = "from unittest import mock\nfrom src import billing\ndef test_charge():\n"
+        call = "    with mock.patch.object(billing, 'charge', return_value=10):\n        assert billing.charge(5) == 10\n"
+        self.assertEqual(hits(head + "    # weakened: the charge rule is tested in test_rules; this checks the\n"
+                                     "    # wrapper around it\n" + call), [0, 1])
+        self.assertEqual(hits(head + "    # weakened: a reason two lines up still counts\n    # (more of it)\n" + call),
+                         [0, 1])
+        # A reason above other code, or above a blank line, belongs to something else.
+        self.assertEqual(hits(head + "    # weakened: about x\n    x = 1\n" + call), [1, 0])
+        self.assertEqual(hits(head + "    # weakened: about x\n\n" + call), [1, 0])
+
     def test_mocking_modified_production_module_is_flagged_and_unmodified_is_allowed(self):
         base = self.commit("base", {
             "src/__init__.py": "",

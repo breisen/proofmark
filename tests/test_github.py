@@ -257,6 +257,15 @@ class Tool(unittest.TestCase):
         subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "main"], cwd=self.repo, check=True)
         self.assertEqual(g.github_issues(branch="work", repo=self.repo)["base"], "origin/main")
 
+    def test_the_base_is_git_pr_base_when_pull_requests_go_elsewhere(self):
+        # Sanguity's PRs go into dev: from main, a dev branch's range holds every issue dev's other changes close.
+        self.toml.write_text('[project]\ngithub_repo = "owner/app"\n[git]\npr_base = "dev"\n', encoding="utf-8")
+        subprocess.run(["git", "branch", "dev", "work~1"], cwd=self.repo, check=True)
+        r = g.github_issues(branch="work", repo=self.repo)
+        self.assertEqual((r["base"], r["commits"]), ("dev", 1))
+        subprocess.run(["git", "update-ref", "refs/remotes/origin/dev", "dev"], cwd=self.repo, check=True)
+        self.assertEqual(g.github_issues(branch="work", repo=self.repo)["base"], "origin/dev")
+
     def test_a_repository_that_isnt_owner_name_never_reaches_a_command(self):
         hostile = "owner/app/milestones?a=$(id)#"
         # From the config: a problem, and the key keeps its default (here gh says owner/app).

@@ -184,6 +184,9 @@
 #merge_method = "rebase"
 # ask: open a pull request only when the owner says so. auto: open one when the work is ready.
 #open_prs = "ask"
+# The branch pull requests go into, when it isn't the default branch (e.g. "dev"). The push gate's advice and
+# github_issues' default base start from where a branch leaves it.
+#pr_base = ""
 
 #[github]
 # Use milestones as release bars.

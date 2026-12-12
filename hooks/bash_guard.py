@@ -28,6 +28,7 @@ never traps an agent. Input is read as UTF-8 on every platform.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -37,6 +38,7 @@ import time
 from pathlib import Path
 
 RECEIPTS_DIR_ENV = "PROOFMARK_RECEIPTS_DIR"
+CONFIG = Path(__file__).resolve().parent.parent / "skills" / "gates" / "scripts" / "proofmark_config.py"
 AGY_IMPLEMENTER_TYPES = frozenset({"proofmark:agy-implementer", "agy-implementer"})
 IMPLEMENTER_TYPES = frozenset({"proofmark:sp-implementer", "sp-implementer"}) | AGY_IMPLEMENTER_TYPES
 GIT_TIMEOUT = 2.0  # seconds per git call
@@ -666,31 +668,48 @@ def _push_targets(args: list[str], root: str) -> list[tuple[str, str, str | None
     return targets
 
 
-def _gh_pr_head(args: list[str]) -> tuple[bool, str | None]:
-    """(gated, head branch) for `gh pr create|new <args>`: not gated for help or a dry run."""
-    head = None
+def _gh_pr_head(args: list[str]) -> tuple[bool, str | None, str | None]:
+    """(gated, head branch, base branch) for `gh pr create|new <args>`: not gated for help or a dry run."""
+    found: dict[str, str] = {}
     i = 0
     while i < len(args):
         a = args[i]
         if a in ("-h", "--help", "--dry-run"):
-            return False, None
-        if a in ("-H", "--head") and i + 1 < len(args):
-            head = args[i + 1]
-            i += 2
-            continue
-        if a.startswith("--head="):
-            head = a.split("=", 1)[1]
-        elif a.startswith("-H") and len(a) > 2:
-            head = a[2:]
+            return False, None, None
+        for key, short, long in (("head", "-H", "--head"), ("base", "-B", "--base")):
+            if a in (short, long) and i + 1 < len(args):
+                found[key] = args[i + 1]
+                i += 1
+            elif a.startswith(long + "="):
+                found[key] = a.split("=", 1)[1]
+            elif a.startswith(short) and len(a) > 2:
+                found[key] = a[2:]
         i += 1
+    head = found.get("head")
     if head and ":" in head:  # owner:branch
         head = head.split(":", 1)[1]
-    return True, head or None
+    return True, head or None, found.get("base") or None
 
 
-def _branch_point(root: str, sha: str) -> str:
+def _pr_base(root: str) -> str | None:
+    """git.pr_base from the project's .proofmark.toml (a branch name, not a command: trust doesn't matter); any
+    trouble reading it is no answer."""
+    try:
+        spec = importlib.util.spec_from_file_location("proofmark_config_gate", CONFIG)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return str(mod.load(root).get("git.pr_base") or "").strip() or None
+    except Exception:  # weakened: a broken file only loses the hint; the gate itself still refuses
+        return None
+
+
+def _branch_point(root: str, sha: str, base: str | None = None) -> str:
+    """Where `sha` leaves the branch its pull request goes into: gh pr create's --base, else git.pr_base, else the
+    default branch."""
     _, upstream = _run_git(root, "rev-parse", "--abbrev-ref", "origin/HEAD")
-    for ref in [upstream.strip()] + ["origin/main", "origin/master", "main", "master"]:
+    wanted = [b for b in (base, _pr_base(root)) if b and not b.startswith("-")]
+    for ref in [r for b in wanted for r in (f"origin/{b}", b)] + \
+               [upstream.strip()] + ["origin/main", "origin/master", "main", "master"]:
         if not ref or ref == "origin/HEAD":
             continue
         rc, mb = _run_git(root, "merge-base", sha, ref)
@@ -720,7 +739,7 @@ def _receipt_problem(root: str, common_dir: str, sha: str) -> str | None:
 
 
 def _check_push_gate(cwd: str, action: str, push_args: list[str] | None = None,
-                     pr_head: str | None = None) -> str | None:
+                     pr_head: str | None = None, pr_base: str | None = None) -> str | None:
     """In a repo with `.proofmark.toml`, require a clean tracked tree and a usable `verify` receipt for each commit
     sent. `push_args` (git push) or `pr_head` (gh pr) say which commits; neither: HEAD."""
     if not os.path.isdir(cwd):
@@ -768,7 +787,7 @@ def _check_push_gate(cwd: str, action: str, push_args: list[str] | None = None,
             sent = "HEAD" if what == "HEAD" else f"`{what}`"
             return (f"proofmark push gate: refusing `{action}`: it sends commit {sha[:12]} ({sent}), which {problem}. "
                     f"Call proofmark's `verify` with head {sha[:12]} and base the branch point "
-                    f"({_branch_point(root, sha)}); kind \"other\" is enough for this gate, though the gates skill "
+                    f"({_branch_point(root, sha, pr_base)}); kind \"other\" is enough for this gate, though the gates skill "
                     "asks for fix or feature where they apply. Run it last, on the final commit, before pushing or "
                     "opening a pull request: every new commit needs it again." + GATE_TAIL)
     return None
@@ -825,9 +844,9 @@ def inspect_command(event: dict, off: set[str]) -> str | None:
                 rest = rest[2:] if rest[0] in ("-R", "--repo") else rest[1:]
             sub = [a for a in rest if a != "--"]
             if len(sub) >= 2 and sub[0] == "pr" and sub[1] in ("create", "new"):
-                gated, head = _gh_pr_head(sub[2:])
+                gated, head, base = _gh_pr_head(sub[2:])
                 if gated:
-                    reason = _check_push_gate(cur_cwd, "gh pr " + sub[1], pr_head=head)
+                    reason = _check_push_gate(cur_cwd, "gh pr " + sub[1], pr_head=head, pr_base=base)
                     if reason:
                         return reason
     return None

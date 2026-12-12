@@ -308,7 +308,9 @@ flowchart LR
     glob refspec, a name that isn't a commit here, quoting it can't follow, or a git call that fails or takes over 2
     seconds. To satisfy it, run
     `verify` last, on the final commit, with `base` the branch point (`kind` other is enough for the gate); every new
-    commit needs it again. The refusal says which commit and which base. When `verify` can't pass, the agent reports
+    commit needs it again. The refusal says which commit and which base: where the commit leaves the branch its pull
+    request goes into (`gh pr create`'s `--base`, else `git.pr_base`, else the default branch). When `verify` can't
+    pass, the agent reports
     it to you; only you can turn the gate off, with `PROOFMARK_OFF=push_gate` in Claude Code's environment (its
     settings' `env`): the hook reads Claude Code's environment, not the command's.
   - *Implementer git guardrails*: when `agent_type` is `proofmark:sp-implementer`, refuses branch-switching
@@ -373,7 +375,7 @@ proofmark itself.
 | `delegate_start`, `delegate_status`, `delegate_cancel` | Hand a review (a second opinion) or a self-contained change to the Antigravity CLI (`agy`), check on it, stop it. Off unless the project sets `delegate.enabled` and the file is trusted. See [Delegation to Antigravity](#delegation-to-antigravity). |
 | `models` | The model and effort for each role, and the `agent_options` to pass into the agent call. `size`, `risk` and `escalate` shift the pick for the job at hand. When delegation is on, it also checks which Antigravity models are available and their quota, skipping a usage group under 20% left; agy is asked again after ten minutes, or once a delegated job has started since the last check (`refresh` asks now), and never while a delegated job runs. |
 | `ci_status` | Each scheduled workflow's last finished run on the default branch, and which failed, with the `gh` command that prints a failed run's log. For the start of a session; a project with no GitHub remote gets a line saying so. It reads GitHub through `gh` and changes nothing. |
-| `github_issues` | For a pull request or branch: which issues it will close, and with `github.milestones` what is left on its milestone. After the merge, the `gh` commands that close the rest. Without a GitHub remote (or `project.github_repo`) it says so. It reads GitHub through `gh` and changes nothing. |
+| `github_issues` | For a pull request or branch (read from `git.pr_base`, else the default branch, unless `base` is given): which issues it will close, and with `github.milestones` what is left on its milestone. After the merge, the `gh` commands that close the rest. Without a GitHub remote (or `project.github_repo`) it says so. It reads GitHub through `gh` and changes nothing. |
 
 ### On /mcp/dev
 

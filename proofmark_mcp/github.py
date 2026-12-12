@@ -164,7 +164,7 @@ def ci_status(repo: Repo = None) -> dict[str, Any]:
 def github_issues(pr: Annotated[int | None, Field(description="the pull request number; or give branch")] = None,
                   branch: Annotated[str | None, Field(
                       description="a branch whose commits base..branch are read for Closes/Fixes #N")] = None,
-                  base: Annotated[str | None, Field(description="default origin/<project.default_branch>")] = None,
+                  base: Annotated[str | None, Field(description="default origin/<git.pr_base, else project.default_branch>")] = None,
                   milestone: Annotated[str | None, Field(
                       description="a milestone title; default the pull request's when github.milestones is set")] = None,
                   repo: Repo = None) -> dict[str, Any]:
@@ -210,7 +210,7 @@ def github_issues(pr: Annotated[int | None, Field(description="the pull request 
         if len(p.get("closingIssuesReferences") or []) >= 100:
             out["warning"] = "GitHub lists at most 100 closing issues for a pull request; there may be more"
     else:
-        base = base or _default_base(r, cfg.get("project.default_branch"))
+        base = base or _default_base(r, cfg.get("git.pr_base") or cfg.get("project.default_branch"))
         for ref in (base, branch):
             _commit(r, ref)  # refuses a ref starting with "-"
         log = git(r, "log", "--format=%B%x00", "--end-of-options", f"{base}..{branch}")

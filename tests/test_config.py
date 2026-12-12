@@ -89,7 +89,7 @@ class Defaults(Base):
         with self.assertRaises(KeyError):
             cfg.get("tests.run_onee")
         self.assertIsNone(cfg.get("nope", None))
-        self.assertEqual(cfg.get("git"), {"merge_method": "rebase", "open_prs": "ask"})
+        self.assertEqual(cfg.get("git"), {"merge_method": "rebase", "open_prs": "ask", "pr_base": ""})
         # A returned value is a copy.
         cfg.get("docs.map").append("x")
         self.assertEqual(cfg.get("docs.map"), ["README.md", "CONTRIBUTING.md"])
@@ -488,7 +488,7 @@ class Cli(Base):
         code, out, _ = self.run_cli("get", "rules.fictional_data", "--repo", str(self.repo))
         self.assertEqual(out, "true\n")
         code, out, _ = self.run_cli("get", "git", "--repo", str(self.repo))
-        self.assertEqual(json.loads(out), {"merge_method": "rebase", "open_prs": "ask"})
+        self.assertEqual(json.loads(out), {"merge_method": "rebase", "open_prs": "ask", "pr_base": ""})
         code, out, _ = self.run_cli("get", "review.risks", "--repo", str(self.repo))
         self.assertEqual(json.loads(out.splitlines()[0]), rc.DEFAULTS["review"]["risks"][0])
         code, _, err = self.run_cli("get", "tests.nope", "--repo", str(self.repo))

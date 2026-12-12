@@ -153,6 +153,7 @@ DEFAULTS: dict[str, Any] = {
     "git": {
         "merge_method": "rebase",
         "open_prs": "ask",
+        "pr_base": "",
     },
     "github": {
         "milestones": False,
@@ -281,6 +282,7 @@ SCHEMA: dict[str, str] = {
     "changelog.section": "str",
     "git.merge_method": "enum:rebase|squash|merge",
     "git.open_prs": "enum:ask|auto",
+    "git.pr_base": "str",
     "github.milestones": "bool",
     "github.backlog_milestone": "str",
     "github.bug_label": "str",

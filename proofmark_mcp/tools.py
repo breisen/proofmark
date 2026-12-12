@@ -420,14 +420,38 @@ def _run_script(name: str, args: list[str] | None, repo: Repo, timeout: int) -> 
 def project_config(repo: Repo = None) -> dict[str, Any]:
     """The project's .proofmark.toml as the tools read it, merged over the defaults: its firm rules (rules.file,
     rules.extra), test commands, which optional features are on, and problems in the file (each bad key keeps its
-    default). Read it before building. `notes` name files a setting points to that are missing: tell the user.
+    default). Read it before building. `notes` name files a setting points to that are missing, and machine settings
+    the project needs that this machine lacks: tell the user.
     `trusted` says whether the user approved this exact file; when false, show the user each of `untrusted_commands`
     and run one only with their OK, and give them `trust_command` to trust it."""
     # Also returned: `source` (None when there is no file and the defaults apply), `derived` (values worked out from
     # git), the PROOFMARK_* variables that override a key, and `untrusted_settings`: what trusting approves besides the
     # commands (delegate.enabled, handoff.dir, models.file, coverage.baseline_file).
     r = resolve_repo(repo)
-    return _cfg(r).summary()
+    cfg = _cfg(r)
+    out = cfg.summary()
+    out["notes"] = list(out.get("notes") or []) + _machine_notes(cfg)
+    return out
+
+
+def _machine_notes(cfg) -> list[str]:
+    """Machine settings the project's own settings need but this machine lacks, which otherwise fail quietly."""
+    notes = []
+    if cfg.get("delegate.enabled") is True and cfg.trusted and "agy_worker" not in os.environ.get("PROOFMARK_OFF", "") \
+            and os.environ.get("PROOFMARK_AGY_SKIP_PERMISSIONS") != "1":
+        notes.append("delegate.enabled is on, but PROOFMARK_AGY_SKIP_PERMISSIONS isn't 1 on this machine: implementer "
+                     "tasks stay on Claude and delegated jobs keep agy's permission prompts (README, Delegation's "
+                     "permissions). Only the owner sets it, in Claude Code's settings env.")
+    commands = " ".join(str(cfg.get(k) or "") for k in ("tests.run_one", "tests.run_all"))
+    if re.search(r"\bpython3?\b", commands) and not os.environ.get(TEST_PYTHON_ENV, "").strip() \
+            and sys.prefix != sys.base_prefix:
+        found = shutil.which("python3") or shutil.which("python")
+        own = os.path.normcase(os.path.abspath(sys.prefix)) + os.sep
+        if found and os.path.normcase(os.path.abspath(found)).startswith(own):
+            notes.append(f"the tests' python3 would be {found}, proofmark's own Python, which lacks the project's "
+                         f"packages: the owner sets {TEST_PYTHON_ENV} (README, Environment variables) to the one the "
+                         "tests run with.")
+    return notes
 
 
 # ---------------------------------------------------------------------------------------------------------------- §6 step 1

@@ -58,6 +58,9 @@ _RECEIPTS_DIR = None
 _OLD_RECEIPTS_DIR = None
 
 
+_MACHINE: dict = {}
+
+
 def setUpModule():
     """Every test here uses its own trust store and receipts dir, never the user's."""
     global _TRUST_DIR, _OLD_TRUST_FILE, _RECEIPTS_DIR, _OLD_RECEIPTS_DIR
@@ -67,9 +70,15 @@ def setUpModule():
     _RECEIPTS_DIR = tempfile.mkdtemp(prefix="proofmark-receipts-")
     _OLD_RECEIPTS_DIR = os.environ.get(t.RECEIPTS_DIR_ENV)
     os.environ[t.RECEIPTS_DIR_ENV] = _RECEIPTS_DIR
+    # This machine's own settings change what the tools build; a test that wants one sets it itself.
+    for k in (t.TEST_PYTHON_ENV, d.SKIP_PERMISSIONS_ENV):
+        _MACHINE[k] = os.environ.pop(k, None)
 
 
 def tearDownModule():
+    for k, v in _MACHINE.items():
+        if v is not None:
+            os.environ[k] = v
     if _OLD_TRUST_FILE is None:
         os.environ.pop(rc.TRUST_FILE_ENV, None)
     else:
@@ -472,6 +481,38 @@ class ConfigTests(unittest.TestCase):
         r = t.select_tests(**{k: f[k] for k in ("base", "head")}, repo=f["path"])
         self.assertTrue(any("tests.run_on" in p for p in r["config_problems"]), r)
         self.assertEqual(r["tests"], ["tests/test_app.py"])  # the bad key is reported; the rest still works
+
+    def test_project_config_says_when_delegation_is_on_but_antigravity_cant_take_tasks(self):
+        # Sanguity, 0.12.0: delegate.enabled was on, the machine setting was not, and every implementer task stayed
+        # on Claude for three days with nothing said.
+        f = configured(self, "fix", "[delegate]\nenabled = true\n")
+        note = "PROOFMARK_AGY_SKIP_PERMISSIONS"
+        with mock.patch.dict(os.environ, {"PROOFMARK_AGY_SKIP_PERMISSIONS": "", "PROOFMARK_OFF": ""}):
+            self.assertTrue(any(note in n for n in t.project_config(f["path"])["notes"]))
+        with mock.patch.dict(os.environ, {"PROOFMARK_AGY_SKIP_PERMISSIONS": "1"}):
+            self.assertFalse(any(note in n for n in t.project_config(f["path"])["notes"]))
+        with mock.patch.dict(os.environ, {"PROOFMARK_AGY_SKIP_PERMISSIONS": "", "PROOFMARK_OFF": "agy_worker"}):
+            self.assertFalse(any(note in n for n in t.project_config(f["path"])["notes"]))  # turned off on purpose
+        off = configured(self, "fix", "")
+        with mock.patch.dict(os.environ, {"PROOFMARK_AGY_SKIP_PERMISSIONS": ""}):
+            self.assertFalse(any(note in n for n in t.project_config(off["path"])["notes"]))
+
+    def test_project_config_says_when_tests_would_run_with_the_servers_own_python(self):
+        # Sanguity: python3 on the server's PATH was its own venv's, without the app's packages, so every verify
+        # failed on imports until the agent retyped each command.
+        if sys.prefix == sys.base_prefix:
+            self.skipTest("the test runner's Python isn't a virtual environment")
+        f = configured(self, "fix", '[tests]\nrun_one = "python3 {files}"\n')
+        own = os.path.dirname(sys.executable)
+        path = own + os.pathsep + os.environ.get("PATH", "")
+        note = "PROOFMARK_TEST_PYTHON"
+        with mock.patch.dict(os.environ, {"PATH": path, "PROOFMARK_TEST_PYTHON": ""}):
+            self.assertTrue(any(note in n for n in t.project_config(f["path"])["notes"]))
+        with mock.patch.dict(os.environ, {"PATH": path, "PROOFMARK_TEST_PYTHON": sys.executable}):
+            self.assertFalse(any(note in n for n in t.project_config(f["path"])["notes"]))
+        npm = configured(self, "fix", '[tests]\nrun_one = "npm test -- {files}"\nrun_all = "npm test"\n')
+        with mock.patch.dict(os.environ, {"PATH": path, "PROOFMARK_TEST_PYTHON": ""}):
+            self.assertFalse(any(note in n for n in t.project_config(npm["path"])["notes"]))
 
     def test_an_untrusted_file_withholds_its_commands(self):
         toml = ('[tests]\nrun_one = "python {files}"\n[long_check]\ncommand = "long-check"\n'

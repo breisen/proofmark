@@ -8,6 +8,10 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 - `metrics_report` with `by="change"` no longer fails with "printed no JSON" on a real project: the tool kept only
   the last 4,000 characters of the script's output, and a project's per-change report runs to tens of kilobytes.
+- New `.proofmark.toml` key `git.pr_base`: the branch pull requests go into when it isn't the default branch. The push
+  gate's refusal names the branch point against it (or against `gh pr create --base`), and `github_issues` reads a
+  branch from it. Before, a branch made from `dev` was told to verify from where it leaves `main`, which pulled every
+  `dev`-only change into the range.
 
 ## 0.12.0 - 2026-12-08
 

@@ -718,5 +718,63 @@ class HookFailOpenAndWiring(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout), (0, ""), (root, r.stderr))
 
 
+class PushGateBranchPoint(unittest.TestCase):
+    """The base the gate tells you to verify from is where the branch leaves the branch its pull requests go into
+    (git.pr_base, or gh pr create's --base), not always the default branch: in a repo whose PRs go into dev, a base
+    on main pulls every dev-only change into the range."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="proofmark-branch-point-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        origin, self.repo = self.tmp / "origin.git", self.tmp / "app"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        subprocess.run(["git", "clone", "-q", str(origin), str(self.repo)], check=True, capture_output=True)
+        for k, v in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            git_in(self.repo, "config", k, v)
+        (self.repo / ".proofmark.toml").write_text("", encoding="utf-8")
+        git_in(self.repo, "add", ".")
+        git_in(self.repo, "commit", "-qm", "start")
+        git_in(self.repo, "push", "-q", "origin", "main")
+        git_in(self.repo, "checkout", "-qb", "dev")
+        for i in range(3):  # dev is ahead of main
+            (self.repo / f"dev{i}.txt").write_text(str(i), encoding="utf-8")
+            git_in(self.repo, "add", ".")
+            git_in(self.repo, "commit", "-qm", f"dev {i}")
+        git_in(self.repo, "push", "-q", "origin", "dev")
+        self.dev = git_in(self.repo, "rev-parse", "origin/dev")
+        self.main = git_in(self.repo, "rev-parse", "origin/main")
+        git_in(self.repo, "checkout", "-qb", "claude/feat", "origin/dev")
+        (self.repo / "feat.txt").write_text("x", encoding="utf-8")
+        git_in(self.repo, "add", ".")
+        git_in(self.repo, "commit", "-qm", "feat")
+        self.receipts = self.tmp / "receipts"
+
+    def hook(self, cmd):
+        return deny_reason(run_bash_hook(cmd, self.repo, self.receipts))
+
+    def set_pr_base(self, branch):
+        (self.repo / ".proofmark.toml").write_text(f'[git]\npr_base = "{branch}"\n', encoding="utf-8")
+        git_in(self.repo, "commit", "-qam", "pr_base")
+
+    def test_without_a_pr_base_it_is_where_the_branch_leaves_the_default_branch(self):
+        reason = self.hook("git push -u origin claude/feat")
+        self.assertIn(f"{self.main[:12]}, where it leaves origin/main", reason)
+
+    def test_with_git_pr_base_it_is_where_the_branch_leaves_that_branch(self):
+        self.set_pr_base("dev")
+        reason = self.hook("git push -u origin claude/feat")
+        self.assertIn(f"{self.dev[:12]}, where it leaves origin/dev", reason)
+        self.assertNotIn(self.main[:12], reason)
+
+    def test_gh_pr_create_base_wins(self):
+        for cmd in ("gh pr create --base dev --fill", "gh pr create -B dev --fill", "gh pr create --base=dev"):
+            reason = self.hook(cmd)
+            self.assertIn(f"{self.dev[:12]}, where it leaves origin/dev", reason, cmd)
+
+    def test_a_pr_base_the_remote_lacks_falls_back_to_the_default_branch(self):
+        self.set_pr_base("nope")
+        self.assertIn("where it leaves origin/main", self.hook("git push -u origin claude/feat"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -384,6 +384,12 @@ def run_script(name: Annotated[str, Field(description="review-package, check-wea
     """Run one of the plugin's scripts in the repository and return its exit code and output. metrics runs in `repo`,
     so it reads that project's .proofmark.toml and files records under its name; without a repository only
     `report --all-projects` runs, so nothing is filed or reported under the plugin folder's name."""
+    res = _run_script(name, args, repo, timeout)
+    return {**res, "stdout": _tail(res["stdout"]), "stderr": _tail(res["stderr"])}
+
+
+def _run_script(name: str, args: list[str] | None, repo: Repo, timeout: int) -> dict[str, Any]:
+    """run_script with its whole output, for a caller that parses it (a report's JSON is often longer than the cap)."""
     # The shell scripts run with `sh`; metrics runs with this server's Python.
     args = args or []
     if name not in ("review-package", "check-weakened", "metrics"):
@@ -406,7 +412,7 @@ def run_script(name: Annotated[str, Field(description="review-package, check-wea
                            env={**os.environ, "PROOFMARK_PYTHON": sys.executable})
     except subprocess.TimeoutExpired:
         raise ToolError(f"{name} didn't finish in {timeout}s")
-    return {"script": name, "args": args, "exit": r.returncode, "stdout": _tail(r.stdout), "stderr": _tail(r.stderr)}
+    return {"script": name, "args": args, "exit": r.returncode, "stdout": r.stdout, "stderr": r.stderr}
 
 
 # --------------------------------------------------------------------------------------------------------------- Config
@@ -1755,9 +1761,9 @@ def metrics_report(split: Annotated[str | None, Field(
     args = ["report", "--json"] + (["--split", split] if split else []) + (["--since", since] if since else []) + \
            (["--github"] if github else []) + (["--by", by] if by else []) + \
            (["--limit", str(limit)] if limit is not None else []) + (["--all-projects"] if all_projects else [])
-    res = run_script("metrics", args, str(r) if r else None, timeout=600)
+    res = _run_script("metrics", args, str(r) if r else None, timeout=600)  # the whole JSON, never its tail
     if res["exit"]:
-        raise ToolError((res["stderr"] or res["stdout"]).strip())
+        raise ToolError(_tail((res["stderr"] or res["stdout"]).strip()))
     try:
         out = json.loads(res["stdout"])
     except json.JSONDecodeError:

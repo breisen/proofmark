@@ -379,6 +379,27 @@ class ByChange(unittest.TestCase):
         self.assertEqual(r["by"], "change")
         self.assertEqual(r["project"], "app")
 
+    def test_the_mcp_tool_returns_a_report_longer_than_its_output_cap(self):
+        # A real project's by-change report runs to tens of kilobytes; the tool once kept only its tail and failed.
+        proj = self.tmp / "projects" / "-work-app--claude-worktrees-bridge-1"
+        write(proj / "many.jsonl", [line for i in range(80) for line in (
+            call(f"big{i}", f"2026-12-03T{i // 60:02}:{i % 60:02}:00Z", f"claude/change-{i}", 200_000),
+            {"type": "pr-link", "timestamp": f"2026-12-03T{i // 60:02}:{i % 60:02}:30Z", "prNumber": 1000 + i,
+             "prRepository": "owner/app"})])
+        direct = self.report()
+        sys.path.insert(0, str(ROOT))
+        from proofmark_mcp import tools as t
+        self.assertGreater(len(json.dumps(direct)), t.MAX_OUTPUT)
+        old = {k: os.environ.get(k) for k in ("PROOFMARK_TRANSCRIPTS", "PROOFMARK_METRICS_LOG", "PROOFMARK_DELEGATE_DIR",
+                                              "PROOFMARK_REPO")}
+        os.environ.update({k: self.env[k] for k in old if k != "PROOFMARK_REPO"}, PROOFMARK_REPO=str(self.repo))
+        try:
+            r = t.metrics_report(by="change")
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.assertEqual(len(r["changes"]), len(direct["changes"]))
+
     # ------------------------------------------------------------------------------------- the project's settings
 
     def test_a_report_reads_only_its_projects_records(self):

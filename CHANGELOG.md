@@ -6,6 +6,9 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+- `metrics_report` with `by="change"` no longer fails with "printed no JSON" on a real project: the tool kept only
+  the last 4,000 characters of the script's output, and a project's per-change report runs to tens of kilobytes.
+
 ## 0.12.0 - 2026-12-08
 
 Antigravity as a worker for Superpowers' implementer tasks, and manifests for Gemini CLI and Antigravity.

@@ -246,7 +246,9 @@ fi
 # A removed run line (one matching ci.command_pattern) is reported unless an added run line in the same file keeps
 # every word of it and adds only words that aren't flags (a file appended to a py_compile list, say). A comment, or an
 # added flag such as --ignore, -k or --collect-only, doesn't excuse it, and each added line excuses one removed line
-# at most.
+# at most. A removed line can't carry a comment, so a deliberate replacement says so on the run line that replaces it,
+# in the same file: `weakened: replaces "<10 or more characters of the removed line>": <reason>`. The hit is then
+# printed with that line, whose reason excuses it. A reason that doesn't quote the removed line excuses nothing.
 if [ -n "$ci_paths" ] && [ -n "$ci_re" ]; then
   ci=$(git diff -U0 "$base" "$head" -- $ci_paths | cre="$ci_re" awk '
     /^\+\+\+ / { f = substr($0, 7); next }
@@ -272,7 +274,24 @@ if [ -n "$ci_paths" ] && [ -n "$ci_re" ]; then
           for (k = 1; k <= n && ok; k++) if (tok[k] != "" && !(tok[k] in have)) ok = 0
           if (ok) { kept = 1; used[j] = 1 }
         }
-        if (!kept) print "-" rl[i]
+        if (!kept) gone[i] = 1
+      }
+      for (i = 1; i <= nr; i++) {
+        if (!gone[i]) continue
+        why = ""
+        for (j = 1; j <= na && why == ""; j++) {
+          if (used[j] || af[j] != rf[i] || al[j] !~ ENVIRON["cre"]) continue
+          if (!match(al[j], /weakened:[ \t]*replaces[ \t]+"[^"]+"[ \t]*:[ \t]*[^ \t]/)) continue
+          q = substr(al[j], RSTART, RLENGTH)
+          sub(/^[^"]*"/, "", q)
+          sub(/"[^"]*$/, "", q)
+          if (length(q) >= 10 && index(rl[i], q) > 0) {
+            used[j] = 1
+            why = al[j]
+            sub(/^[ \t]+/, "", why)
+          }
+        }
+        print "-" rl[i] (why == "" ? "" : "   (replaced by: " why ")")
       }
     }')
   [ -z "$ci" ] || say "CI lines removed (check each still runs somewhere):

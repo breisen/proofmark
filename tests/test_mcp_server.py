@@ -1627,6 +1627,37 @@ class CheckWeakenedCI(unittest.TestCase):
                     "      - run: python -m unittest discover tests extra\n      - run: echo skipped\n")
         self.assertIn("unittest discover tests", out)
 
+    def test_a_replaced_ci_line_is_excused_when_its_replacement_names_it(self):
+        # Sanguity claude/ci-flakes: a removed line has no place for a comment, so a deliberate replacement could
+        # never pass, and the push gate blocked the branch for good. The replacing run line now names what it
+        # replaces; a reason that names nothing (tests/test_weakened_ast.py, an unrelated reason) still excuses nothing.
+        tmp = Path(tempfile.mkdtemp(prefix="cw-ci-why-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        run = git_repo(tmp)
+        wf = tmp / ".github" / "workflows" / "ci.yml"
+        wf.parent.mkdir(parents=True)
+        old = "      - run: python -m playwright install --with-deps chromium\n"
+        def check(after):
+            wf.write_text("jobs:\n  a:\n" + old + "  b:\n    x: 1\n" + old, encoding="utf-8", newline="\n")
+            run("add", "-A")
+            run("commit", "-q", "--allow-empty", "-m", "base")
+            base = run("rev-parse", "HEAD")
+            wf.write_text(after, encoding="utf-8", newline="\n")
+            run("commit", "-q", "--allow-empty", "-am", "head")
+            r = t.check_weakened(base, "HEAD", repo=str(tmp))
+            return [len([h for h in r[k] if "playwright install" in h]) for k in ("unexcused", "excused")]
+        new = ('      - run: python tests/install_browser.py  # weakened: replaces "playwright install --with-deps '
+               'chromium": the script retries the install, which flakes\n')
+        self.assertEqual(check("jobs:\n  a:\n" + new + "  b:\n    x: 1\n" + new), [0, 2])
+        # One replacement excuses one removed line.
+        self.assertEqual(check("jobs:\n  a:\n" + new + "  b:\n    x: 1\n"), [1, 1])
+        # It must quote the removed line, a real part of it, and give a reason.
+        for why in ('weakened: the script retries the install', 'weakened: replaces "pytest tests": flaky',
+                    'weakened: replaces "run": flaky', 'weakened: replaces "playwright install --with-deps chromium"'):
+            with self.subTest(why=why):
+                line = f"      - run: python tests/install_browser.py  # {why}\n"
+                self.assertEqual(check("jobs:\n  a:\n" + line + "  b:\n    x: 1\n" + old), [1, 0])
+
 
 class VersionAgainstOrigin(unittest.TestCase):
     def test_a_version_origin_main_already_has_is_a_problem(self):

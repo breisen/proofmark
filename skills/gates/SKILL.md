@@ -48,7 +48,8 @@ by one only to look closer at a step.
    `revert_proof` the fix's `fix_commits`, or prove a batch's fixes with one `revert_proofs` call, which runs them in
    parallel.
 3. `check_weakened` from the branch point. An unexcused hit blocks: fix it, or give its reason on the line as
-   `weakened: <reason>` and in the report.
+   `weakened: <reason>` and in the report (for a removed CI line, on the run line replacing it:
+   `weakened: replaces "<part of the removed line>": <reason>`).
 4. Where the project sets `coverage.command`: `check_coverage`.
 5. `self_check`: answer each class it returns, CLEAR with a file:line or N/A with the reason.
 

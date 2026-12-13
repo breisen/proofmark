@@ -82,12 +82,12 @@ welcome.
 ## Before a pull request
 
 1. Run the tests above.
-2. Run the `plugin_check` tool on `/mcp/dev`. It checks that the three versions agree, that skill and agent files
-   have their frontmatter, that links to files and headings resolve in the skills, agents, README and AGENTS.md,
-   that the shell scripts parse and the Python compiles, that every file is LF, and that `.mcp.json` parses. Then it
-   runs `claude plugin validate` with `PROOFMARK_CLAUDE_CLI`, else the `claude` on PATH, else the newest copy the
-   Claude desktop app bundles. If it finds no CLI it says so; run `claude plugin validate .` by hand. Findings that
-   only matter for the public plugin directory are listed, not counted.
+2. Run the `plugin_check` tool on `/mcp/dev`. It checks that the three versions agree, that skill and agent files have
+   their frontmatter (in a form strict YAML parsers such as Codex's accept), that links to files and headings resolve
+   in the skills, agents, README and AGENTS.md, that the shell scripts parse and the Python compiles, that every file
+   is LF, and that `.mcp.json` parses. Then it runs `claude plugin validate` with `PROOFMARK_CLAUDE_CLI`, else the
+   `claude` on PATH, else the newest copy the Claude desktop app bundles. If it finds no CLI it says so; run `claude
+   plugin validate .` by hand. Findings that only matter for the public plugin directory are listed, not counted.
 3. Leave the version alone. `plugin_check` says under `release` when the version isn't past origin/main's; in a pull
    request that is expected, since the version is bumped at release. At release, `plugin_check` with `release=True`
    makes it a problem.

@@ -347,6 +347,28 @@ class ToolTests(Fixtures):
             self.assertIn(note, r["problems"])
             self.assertFalse(r["ok"])
 
+    def test_frontmatter_that_strict_yaml_rejects_is_found(self):
+        # Claude Code read the gates skill's unquoted description with ": " in it; Codex, OpenCode, pi and OpenClaw
+        # drop such a skill (NVIDIA SkillEvaluator harness-check, 2026-12-13).
+        bad = {"description: Use when: a thing happens": "': '",
+               "description: run it # then stop": "' #'",
+               "description: `code` first": "start with",
+               "description: \"unclosed": "quote",
+               "description: 'it's here'": "quote"}
+        for line, why in bad.items():
+            with self.subTest(line=line):
+                found = t.frontmatter_problems("name: x\n" + line)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(why, found[0])
+        for fm in ("name: x\ndescription: plain words, commas and C# are fine",
+                   'name: x\ndescription: "a: b, and an escaped \\" quote"',
+                   "name: x\ndescription: 'it''s: fine'",
+                   "name: x\ndescription: >-\n  folded: text # kept\n  more",
+                   "name: x\ntools: Bash, Read, Edit\nmodel: sonnet",
+                   "name: x\nurl: https://example.com/a#b"):
+            with self.subTest(fm=fm):
+                self.assertEqual(t.frontmatter_problems(fm), [])
+
     def test_plugin_check_passes_here(self):
         r = t.plugin_check()
         self.assertEqual(r["problems"], [])

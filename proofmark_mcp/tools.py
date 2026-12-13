@@ -2001,6 +2001,33 @@ def version_against_origin(root: Path, mine: str | None) -> str | None:
             f"plugin.json says {mine}: git fetch, rebase onto origin/main, and bump past its version")
 
 
+def frontmatter_problems(fm: str) -> list[str]:
+    """What a strict YAML parser rejects in frontmatter's top-level `key: value` lines, without a YAML library. Claude
+    Code reads such a line anyway, but Codex, OpenCode, pi and OpenClaw drop the skill: a plain (unquoted) value may not
+    hold ': ' or ' #' or start with ` or @, and a quoted one must close once. Block values (| or >) aren't checked."""
+    out = []
+    for line in fm.splitlines():
+        m = re.match(r"^([A-Za-z_][\w-]*):[ \t]+(\S.*)$", line)
+        if not m:
+            continue
+        key, v = m.group(1), m.group(2).rstrip()
+        if v[0] in "|>":
+            continue
+        if v[0] == '"':
+            if not re.fullmatch(r'"(?:[^"\\]|\\.)*"', v):
+                out.append(f"{key}: a double-quoted value must close once, with \\\" inside")
+        elif v[0] == "'":
+            if not re.fullmatch(r"'(?:[^']|'')*'", v):
+                out.append(f"{key}: a single-quoted value must close once, with '' inside")
+        elif v[0] in "`@":
+            out.append(f"{key}: a plain value can't start with {v[0]}; quote it")
+        elif ": " in v or v.endswith(":"):
+            out.append(f"{key}: a plain value can't hold ': '; quote it")
+        elif " #" in v:
+            out.append(f"{key}: ' #' starts a comment in a plain value; quote it")
+    return out
+
+
 def plugin_check(validate: Annotated[bool, Field(description="run `claude plugin validate` too")] = True,
                  require_validate: Annotated[bool, Field(description="no CLI found is a problem")] = False,
                  release: Annotated[bool, Field(description="a version not past origin/main's is a problem")] = False
@@ -2048,6 +2075,7 @@ def plugin_check(validate: Annotated[bool, Field(description="run `claude plugin
         for key in ("name", "description"):
             if not re.search(rf"^{key}:\s*\S", fm.group(1), re.M):
                 problems.append(f"{rel} frontmatter lacks {key}")
+        problems += [f"{rel} frontmatter: {x}" for x in frontmatter_problems(fm.group(1))]
         name = re.search(r"^name:\s*(\S+)", fm.group(1), re.M)
         if md in agents and name and name.group(1) != md.stem:
             problems.append(f"{rel}: name {name.group(1)!r} doesn't match the file name")

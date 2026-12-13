@@ -1,6 +1,6 @@
 ---
 name: mcp-test
-description: Maintainer-only, for proofmark's own MCP server. Tests it with three testers in order, each handing its report to the next: mcp-blackbox-tester (the server as a client sees it), mcp-whitebox-tester (the source, and each black-box finding settled), mcp-ux-tester (noise, ease of use and viability for the agent that will use it, and the final verdict). Use only when working in the proofmark repository itself, when a tool or endpoint is new or changed, before it is pushed. Not for a project that uses proofmark, and not for MCP servers you only use.
+description: 'Maintainer-only, for proofmark''s own MCP server. Tests it with three testers in order, each handing its report to the next: mcp-blackbox-tester (the server as a client sees it), mcp-whitebox-tester (the source, and each black-box finding settled), mcp-ux-tester (noise, ease of use and viability for the agent that will use it, and the final verdict). Use only when working in the proofmark repository itself, when a tool or endpoint is new or changed, before it is pushed. Not for a project that uses proofmark, and not for MCP servers you only use.'
 ---
 
 # Testing an MCP server

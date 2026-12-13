@@ -6,6 +6,11 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+- The `gates` and `app-test` skills and the `app-user-tester` agent had frontmatter that strict YAML rejects (an unquoted
+  description holding `: `). Claude Code read it, but Codex, OpenCode, pi and OpenClaw drop such a skill, so in a
+  checkout set up for Codex the gates skill never loaded. The descriptions are quoted now, and `plugin_check` reports
+  frontmatter a strict parser would reject. Found with NVIDIA SkillEvaluator's harness check.
+
 ## 0.13.0 - 2026-12-12
 
 Fixes for what got in the way in Sanguity's first week on the thin workflow: pull requests into a branch other than

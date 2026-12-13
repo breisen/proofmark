@@ -1,6 +1,6 @@
 ---
 name: app-test
-description: Test the project's running app with one agent, app-user-tester, that uses it as each of the project's personas (app_test.personas in .proofmark.toml) with no source: real goals walked from the screens' words, awkward and hostile input and each actor's limits along the way, errors quoted, load and noise measured, each feature's worth weighed, and a verdict. Only for a project that sets app_test.start. Use before a release, or at a closing check whose milestone changed pages people use, beside the area reviewers. Not for every pull request, and not for MCP servers (that is mcp-test). On trial: its rounds are logged apart and it is kept only if it finds what the reviewers miss.
+description: 'Test the project''s running app with one agent, app-user-tester, that uses it as each of the project''s personas (app_test.personas in .proofmark.toml) with no source: real goals walked from the screens'' words, awkward and hostile input and each actor''s limits along the way, errors quoted, load and noise measured, each feature''s worth weighed, and a verdict. Only for a project that sets app_test.start. Use before a release, or at a closing check whose milestone changed pages people use, beside the area reviewers. Not for every pull request, and not for MCP servers (that is mcp-test). On trial: its rounds are logged apart and it is kept only if it finds what the reviewers miss.'
 ---
 
 # Testing the app as its users

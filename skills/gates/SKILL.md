@@ -1,6 +1,6 @@
 ---
 name: gates
-description: proofmark's gates for a change, beside Superpowers' process. Use at Superpowers' "verification before completion" and "finishing a development branch" in a repository with a .proofmark.toml, or when asked for proofmark's gates: which proofmark tools prove the change (its tests chosen and run, a fix's test failing without the fix, a feature's test committed first, nothing quietly weakened) and what blocks. Not a process of its own; Superpowers drives the work.
+description: 'proofmark''s gates for a change, beside Superpowers'' process. Use at Superpowers'' "verification before completion" and "finishing a development branch" in a repository with a .proofmark.toml, or when asked for proofmark''s gates: which proofmark tools prove the change (its tests chosen and run, a fix''s test failing without the fix, a feature''s test committed first, nothing quietly weakened) and what blocks. Not a process of its own; Superpowers drives the work.'
 ---
 
 # proofmark's gates
@@ -16,7 +16,8 @@ worktree) to every tool.
 `ci_status` once: tell the owner about any scheduled CI run failing on the default branch.
 
 `project_config` once: the project's firm rules (`rules.file`, `rules.extra`), its test commands, and whether its
-`.proofmark.toml` is trusted. Tell the owner its `notes`. While it is untrusted, show the user each command it sets and run it only with their OK.
+`.proofmark.toml` is trusted. Tell the owner its `notes`. While it is untrusted, show the user each command it sets
+and run it only with their OK.
 Never trust the file yourself. When the user asks for it to be trusted, call `trust_project`: their client shows them
 every command and asks them, and only their yes there records it; if it returns `trust_command` instead (the client
 can't ask), give them that to run.

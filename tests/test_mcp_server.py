@@ -183,6 +183,15 @@ class ToolTests(Fixtures):
         self.assertFalse(r["proved"])
         self.assertTrue(any("doesn't bite" in p for p in r["problems"]), r["problems"])
 
+    def test_revert_proof_finds_a_missing_module_before_the_shown_tail(self):
+        # The output shown is its last 1500 characters; the missing module is searched for in all of it.
+        noisy = ("echo \"ModuleNotFoundError: No module named 'nopemod'\"; i=0; "
+                 "while [ $i -lt 400 ]; do echo ..........; i=$((i+1)); done; exit 1")
+        r = t.revert_proof(test_command=noisy, **self.args("fix"))
+        self.assertNotIn("nopemod", r["restored"]["output"])
+        self.assertNotIn("whole", r["restored"])
+        self.assertTrue(any("No module named nopemod" in p for p in r["problems"]), r["problems"])
+
     def test_revert_proof_needs_a_code_change(self):
         f = self.fx["fix"]
         with self.assertRaises(t.ToolError):

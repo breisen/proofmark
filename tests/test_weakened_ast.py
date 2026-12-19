@@ -424,6 +424,59 @@ class PythonAstChecks(TempRepo):
             self.assertIn(name, r["output"])
 
 
+class LargeOutput(TempRepo):
+    """A range whose check-weakened output is far past the tool's display cap: every hit is still read."""
+    EXCUSED = 32
+
+    def mocks(self, first_excused):
+        base = self.commit("base", {
+            "src/__init__.py": "",
+            "src/billing.py": "def charge(n):\n    return n\n",
+            "tests/test_billing.py": "from src import billing\ndef test_charge():\n    assert billing.charge(5) == 5\n",
+        })
+        reason = "the charge rule itself is tested in test_rules, so this only checks the wrapper around it " * 3
+        body = ["from unittest import mock", "from src import billing", ""]
+        for i in range(self.EXCUSED + 1):
+            why = f"  # weakened: {i} {reason.strip()}" if i or first_excused else ""
+            body += [f"def test_charge_{i}():",
+                     f"    with mock.patch.object(billing, 'charge', return_value={i}):{why}",
+                     f"        assert billing.charge(5) == {i}", ""]
+        self.commit("mocks", {"src/billing.py": "def charge(n):\n    return n * 2\n",
+                              "tests/test_billing.py": "\n".join(body)})
+        raw = t._run_script("check-weakened", [base, "HEAD"], str(self.repo), 300)["stdout"]
+        self.assertGreater(len(raw), 3 * t.MAX_OUTPUT, "the fixture must overflow the display cap")
+        return self.check(base)
+
+    def test_an_unexcused_hit_before_the_cut_is_still_found(self):
+        r = self.mocks(first_excused=False)
+        self.assertFalse(r["clean"], r)
+        self.assertEqual(len(r["unexcused"]), 1, r["unexcused"])
+        self.assertIn("test_billing.py", r["unexcused"][0])
+        self.assertIn("return_value=0", r["unexcused"][0])
+        self.assertNotIn("weakened:", r["unexcused"][0])
+        self.assertEqual(len(r["excused"]), self.EXCUSED, r["excused"])
+        self.assertEqual(r["verdict"], "1 hit(s) need a reason")
+
+    def test_every_hit_excused_is_all_hits_excused(self):
+        r = self.mocks(first_excused=True)
+        self.assertEqual(r["unexcused"], [], r["unexcused"])
+        self.assertEqual(len(r["excused"]), self.EXCUSED + 1, r["excused"])
+        self.assertEqual(r["verdict"], "all hits excused")
+        self.assertLessEqual(len(r["output"]), t.MAX_OUTPUT + 1)  # what it shows stays cut
+        self.assertEqual(r["excused_count"], self.EXCUSED + 1)
+        self.assertNotIn("excused_not_listed", r)
+
+    def test_excused_hits_past_the_list_cap_are_counted_and_no_unexcused_hit_is_dropped(self):
+        from unittest import mock
+        with mock.patch.object(t, "EXCUSED_LISTED", 10):
+            r = self.mocks(first_excused=False)
+        self.assertEqual(len(r["unexcused"]), 1, r["unexcused"])
+        self.assertEqual(len(r["excused"]), 10)
+        self.assertEqual(r["excused_count"], self.EXCUSED)
+        self.assertEqual(r["excused_not_listed"], self.EXCUSED - 10)
+        self.assertIn("Every unexcused hit is listed", r["excused_note"])
+
+
 class CiLineScans(TempRepo):
     """0.10.1's line scans over CI files: continue-on-error and if: false anywhere, `|| true` and removed command
     lines over ci.paths. Each repro below got past 0.11.0's structural workflow diff."""

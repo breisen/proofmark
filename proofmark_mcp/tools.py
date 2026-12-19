@@ -83,7 +83,8 @@ HEADERS = re.compile(r"^(Skips or suppressions added|CI commands whose failure i
                      r"CI lines removed|Coverage ratchet loosened|Python AST checks|"
                      r"Python files the AST checks could not scan|"
                      r"check-weakened: nothing found)")
-MAX_OUTPUT = 4000
+MAX_OUTPUT = 4000  # what a tool shows of a script's output; what it parses is always the whole text
+EXCUSED_LISTED = 50  # check_weakened lists this many excused hits and counts the rest; it lists every unexcused one
 
 
 def _tail(s: str, n: int = MAX_OUTPUT) -> str:
@@ -630,9 +631,9 @@ def review_package(base: Base, head: Head, out: Annotated[str | None, Field(
     fd, part = tempfile.mkstemp(dir=final.parent, prefix=f"review-{final.stem}-", suffix=".partial.md")
     os.close(fd)
     try:
-        res = run_script("review-package", [base, head, Path(part).as_posix()], str(r))
+        res = _run_script("review-package", [base, head, Path(part).as_posix()], str(r), 300)  # parsed: never its tail
         if res["exit"]:
-            raise ToolError((res["stderr"] or res["stdout"]).strip() or f"review-package exited {res['exit']}")
+            raise ToolError(_tail((res["stderr"] or res["stdout"]).strip()) or f"review-package exited {res['exit']}")
         m = re.match(r"(.*) \((\d+) lines\)\s*$", res["stdout"].strip(), re.S)
         lines = int(m.group(2)) if m else None
         files = _changed(r, b, h, "ACMRD")
@@ -701,9 +702,11 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
     # checkout whose .proofmark.toml differs from head's is a hit too: the checks read their patterns from it.
     r = resolve_repo(repo)
     _built_on(r, _commit(r, base), _commit(r, head), base, head)
-    res = run_script("check-weakened", [base, head], str(r))
+    # Every line is read, however long the range: a cut output would drop the hits before the cut (an unexcused one
+    # among them) and read the first line kept, a fragment with no reason, as a hit. Only what it shows is cut.
+    res = _run_script("check-weakened", [base, head], str(r), 300)
     if res["exit"] not in (0, 1):
-        raise ToolError((res["stderr"] or res["stdout"]).strip() or f"check-weakened exited {res['exit']}")
+        raise ToolError(_tail((res["stderr"] or res["stdout"]).strip()) or f"check-weakened exited {res['exit']}")
     hits, excused, notices, section = [], [], [], ""
     for ln in res["stdout"].splitlines():
         if HEADERS.match(ln):
@@ -716,7 +719,7 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
             if re.search(r"weakened:\s*\S", ln) and not section.startswith("Coverage ratchet loosened"):
                 excused.append(ln)
     unexcused = [h for h in hits if h not in excused]
-    output = res["stdout"].rstrip()
+    output = _tail(res["stdout"].rstrip())
     # The settings file sets the commands and the checks' own patterns, so a change to it is the owner's to review
     # and merge; no line comment can excuse it. Every kind of change counts (renames as a delete and an add, a type
     # change such as a symlink swap, a name differing only in case, which a case-insensitive checkout would use).
@@ -743,9 +746,15 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
         output = (output + "\n\n" if output else "") + "Settings file changed (the owner merges it):\n" + \
             "\n".join(settings_hits)
     clean = res["exit"] == 0 and not unexcused
+    # Every unexcused hit is listed; the excused ones past EXCUSED_LISTED are only counted.
+    more = {"excused_not_listed": len(excused) - EXCUSED_LISTED,
+            "excused_note": f"{len(excused)} hits are excused; the first {EXCUSED_LISTED} are listed. Every unexcused "
+                            "hit is listed, and output shows the end of the script's report"} \
+        if len(excused) > EXCUSED_LISTED else {}
     return _noted({
         "exit": res["exit"] if res["exit"] else (0 if clean else 1), "clean": clean, "unexcused": unexcused,
-        "excused": excused, "output": output, **({"notices": notices} if notices else {}),
+        "excused": excused[:EXCUSED_LISTED], "excused_count": len(excused), **more, "output": output,
+        **({"notices": notices} if notices else {}),
         "verdict": "clean" if clean else ("all hits excused" if not unexcused else f"{len(unexcused)} hit(s) need a reason"),
     }, _cfg(r))
 
@@ -978,9 +987,13 @@ def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo =
     tmp = Path(tempfile.mkdtemp(prefix="revert-proof-"))
     wt = tmp / "wt"
 
+    whole: list[str] = []  # each run's whole output, searched for a missing module; the result shows the tail
+
     def run() -> dict[str, Any]:
         # In its own process group (_run_in), so a timeout stops the test's children too, not only sh.
-        return _run_in(wt, test_command, timeout)
+        res = _run_in(wt, test_command, timeout, whole=True)
+        whole.append(res.pop("whole"))
+        return res
 
     in_base: set[str] = set()
     try:
@@ -1048,7 +1061,7 @@ def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo =
         problems.append("a run timed out; nothing is proved")
     if restored["exit"] not in (0, None):
         problems.append(f"the test fails on head too (exit {restored['exit']}): fix the test or the code first")
-        missing = [re.search(r"No module named '?([\w.]+)", x["output"] or "") for x in (reverted, restored)]
+        missing = [re.search(r"No module named '?([\w.]+)", x) for x in whole[-2:]]
         if all(missing) and missing[0].group(1) == missing[1].group(1):
             suggestion = cfg.get("tests.run_one").replace("{files}", " ".join(shlex.quote(p) for p in tests)) \
                 if tests and cfg.trusted else None
@@ -1153,8 +1166,9 @@ def _unlink_inside(wt: Path, rel: str) -> None:
         target.unlink()
 
 
-def _run_in(cwd: Path, command: str, timeout: int, keep: int = 1500) -> dict[str, Any]:
-    """Run a shell command in cwd: its exit code (None when it timed out) and the tail of its output."""
+def _run_in(cwd: Path, command: str, timeout: int, keep: int = 1500, whole: bool = False) -> dict[str, Any]:
+    """Run a shell command in cwd: its exit code (None when it timed out) and the tail of its output, plus with
+    `whole` the whole output under "whole", for a caller that searches it (and drops it before showing the rest)."""
     # Its own process group (on POSIX), so a timeout, or the command's end, stops its children too, not just sh.
     posix = os.name == "posix"
     p = subprocess.Popen([_sh(), "-c", with_test_python(command)], cwd=cwd, stdout=subprocess.PIPE,
@@ -1179,10 +1193,11 @@ def _run_in(cwd: Path, command: str, timeout: int, keep: int = 1500) -> dict[str
             p.communicate(timeout=10)
         except subprocess.TimeoutExpired:
             pass
-        return {"exit": None, "output": f"didn't finish in {timeout}s"}
+        return {"exit": None, "output": f"didn't finish in {timeout}s", **({"whole": ""} if whole else {})}
     if posix:
         kill_group()  # children left in the background (`sleep 60 &`) end with the run, as on a timeout
-    return {"exit": p.returncode, "output": _tail((out or "").strip(), keep)}
+    text = (out or "").strip()
+    return {"exit": p.returncode, "output": _tail(text, keep), **({"whole": text} if whole else {})}
 
 
 def test_first(base: Annotated[str, Field(
@@ -1424,7 +1439,7 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
     # Nothing weakened
     cw = check_weakened(b, h, repo=str(r))
     steps["weakened"] = {"status": "pass" if not cw["unexcused"] else "fail", "hits": cw["unexcused"],
-                         "excused": len(cw["excused"]), **({"notices": cw["notices"]} if cw.get("notices") else {})}
+                         "excused": cw["excused_count"], **({"notices": cw["notices"]} if cw.get("notices") else {})}
     failed = [k for k, s in steps.items() if s["status"] == "fail"]
     not_run = [k for k, s in steps.items() if s["status"] in ("not run", "incomplete")]
     verdict = "fail" if failed else ("incomplete" if not_run else "pass")

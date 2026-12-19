@@ -6,6 +6,17 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+## 0.13.2 - 2026-12-19
+
+- `check_weakened` read only the last 4,000 characters of the script's report, so on a large range (a release's
+  whole range in Sanguity: 219 commits, 42 hit lines of about 300 characters) it missed every hit before the cut, an
+  unexcused one among them, and read the first line it kept, a fragment such as "…aited here", as an unexcused hit,
+  failing `verify` and the push gate. It reads the whole report now and cuts only what it shows in `output`. Every
+  unexcused hit is listed; past 50 excused hits the rest are counted (`excused_count`, `excused_not_listed`).
+  `verify`'s `excused` count comes from `excused_count`.
+- `revert_proof` looks for a missing module (`No module named ...`) in each run's whole output, not only in the
+  1,500 characters it shows, and `review_package` reads the script's line count from its whole output.
+
 ## 0.13.1 - 2026-12-13
 
 - The `gates` and `app-test` skills and the `app-user-tester` agent had frontmatter that strict YAML rejects (an unquoted

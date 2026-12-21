@@ -3,6 +3,7 @@ both of Superpowers' checkpoints, and keeps the firm rules. And that no plugin a
 Run: `python -m unittest tests/test_skill.py` with the project's dependencies installed."""
 import asyncio
 import inspect
+import json
 import re
 import sys
 import unittest
@@ -93,6 +94,16 @@ class Agents(unittest.TestCase):
             fm = re.match(r"---\n(.*?)\n---\n", read(p), re.S)
             self.assertIsNotNone(fm, p.name)
             self.assertNotRegex(fm.group(1), r"(?m)^model:\s*inherit\s*$", p.name)
+
+    def test_the_reviewer_and_tester_set_the_tables_effort(self):
+        # Without `effort` an agent runs at the session's, which Claude Code starts at medium on Opus 5.6.
+        roles = {r["role"]: r for r in json.loads(read(ROOT / "skills" / "gates" / "models.json"))["roles"]}
+        for agent, role in (("sp-reviewer", "pr-review"), ("app-user-tester", "app-test")):
+            fm = re.match(r"---\n(.*?)\n---\n", read(ROOT / "agents" / f"{agent}.md"), re.S).group(1)
+            model = re.search(r"(?m)^model:\s*(\S+)$", fm).group(1)
+            effort = re.search(r"(?m)^effort:\s*(\S+)$", fm)
+            self.assertIsNotNone(effort, f"{agent} sets no effort")
+            self.assertIn([model, effort.group(1)], roles[role]["claude"], agent)
 
 
 class MaintainerTooling(unittest.TestCase):

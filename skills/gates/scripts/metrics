@@ -96,15 +96,18 @@ MIN_ANY_CHANGE = 10_000
 
 # Weighted cost, in Opus input-token equivalents: each kind of token at its price over the model's plain input
 # price, times the model's input price over Opus's (INPUT_PRICE), so a change whose agents ran on a cheaper model
-# shows the saving. Cache reads 0.1; cache writes 1.25 for the five-minute cache and 2 for the one-hour cache
+# shows the saving. Cache reads from CACHE_READ_RATIO by the model id's family, else DEFAULT_CACHE_READ_RATIO; cache
+# writes 1.25 for the five-minute cache and 2 for the one-hour cache
 # (usage.cache_creation splits them; without the split all are taken as five-minute); output at the model's output
-# price over its input price, from OUTPUT_RATIO by the model id's family, else DEFAULT_OUTPUT_RATIO. Both tables are
-# Anthropic's list prices for each family's current model (2026-11: Opus $4, Sonnet $2, Haiku $0.10, Fable $8 per
-# million input tokens; output 5x input for all four); an unknown family is priced as Opus. Thinking tokens are
+# price over its input price, from OUTPUT_RATIO by the model id's family, else DEFAULT_OUTPUT_RATIO. The tables are
+# Anthropic's list prices for each family's current model (2026-12: Opus $4, Sonnet $2, Haiku $0.10, Fable $8 per
+# million input tokens; output 5x input for all four; cache reads 5%, 5%, 10% and 2.5% of input); an unknown family is priced as Opus. Thinking tokens are
 # billed as output and are already in output_tokens. It isn't dollars: multiply by Opus's input price for that.
-WEIGHTS = {"input": 1.0, "cache_read": 0.1, "cache_write_5m": 1.25, "cache_write_1h": 2.0}
+WEIGHTS = {"input": 1.0, "cache_write_5m": 1.25, "cache_write_1h": 2.0}
 OUTPUT_RATIO = {"opus": 5.0, "sonnet": 5.0, "haiku": 5.0, "fable": 5.0}
 DEFAULT_OUTPUT_RATIO = 5.0
+CACHE_READ_RATIO = {"opus": 0.05, "sonnet": 0.05, "haiku": 0.1, "fable": 0.025}
+DEFAULT_CACHE_READ_RATIO = 0.05
 INPUT_PRICE = {"opus": 1.0, "sonnet": 0.5, "haiku": 0.025, "fable": 2.0}
 DEFAULT_INPUT_PRICE = 1.0
 FAMILIES = ("opus", "sonnet", "haiku", "fable")
@@ -138,7 +141,8 @@ def weighted(model, u):
     hour = min(hour, write)
     ratio = OUTPUT_RATIO.get(family(model), DEFAULT_OUTPUT_RATIO)
     price = INPUT_PRICE.get(family(model), DEFAULT_INPUT_PRICE)
-    return price * (n("input_tokens") * WEIGHTS["input"] + n("cache_read_input_tokens") * WEIGHTS["cache_read"]
+    cached = CACHE_READ_RATIO.get(family(model), DEFAULT_CACHE_READ_RATIO)
+    return price * (n("input_tokens") * WEIGHTS["input"] + n("cache_read_input_tokens") * cached
                     + (write - hour) * WEIGHTS["cache_write_5m"] + hour * WEIGHTS["cache_write_1h"]
                     + n("output_tokens") * ratio)
 
@@ -1024,8 +1028,8 @@ def show_changes(res):
     print(f"{res['project']}: workflow cost per change ({head}{', since ' + res['since'] if res['since'] else ''})\n")
     print("A change is a branch, or the pull request its branches went into. fresh: new input and output tokens, lead\n"
           "and its Claude Code agents together. weighted: every token at its price, in Opus input-token equivalents\n"
-          "(cache reads 0.1, cache writes 1.25 or 2, output at the model's output/input price ratio, each model\n"
-          "at its input price over Opus's). agy: delegated\n"
+          "(cache reads 0.05, Haiku 0.1, Fable 0.025; cache writes 1.25 or 2; output at the model's output/input\n"
+          "price ratio; each model at its input price over Opus's). agy: delegated\n"
           "(Antigravity) jobs' own tokens, counted apart.")
     if not res["summary"]:
         print("  nothing yet\n")
@@ -1085,8 +1089,8 @@ def show(res):
         ("Agents (from transcripts). Tokens in thousands (_k) or millions (_m). peak: the context at its largest, as an\n"
          "agent's completion notice reports it. fresh: new input and output (no cache reads). processed: fresh plus\n"
          "the cached context re-read on every call. weighted: the cost, every token at its price, in Opus input-token\n"
-         "equivalents (cache reads 0.1, cache writes 1.25 or 2, output at the model's output/input price ratio,\n"
-         "each model at its input price over Opus's).",
+         "equivalents (cache reads 0.05, Haiku 0.1, Fable 0.025; cache writes 1.25 or 2; output at the model's\n"
+         "output/input price ratio; each model at its input price over Opus's).",
          "agents"),
         ("Lead sessions (from transcripts)", "leads"),
         ("Review rounds (from the log)", "rounds"),

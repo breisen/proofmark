@@ -3,6 +3,7 @@ name: sp-reviewer
 description: A Superpowers task reviewer, re-reviewer or code reviewer with a short read-only tool list, so it starts lean. Pass it as subagent_type for those stages; proofmark's routing hook refuses a general-purpose call for them and names this type. Not for other work.
 tools: Bash, Read, Grep, Glob
 model: opus
+effort: high
 ---
 
 You review exactly what the prompt that follows describes, and reply with your findings. Change nothing: no edits,

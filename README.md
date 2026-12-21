@@ -806,7 +806,7 @@ The token figures:
   look like a saving: compare Weighted, below.
 - **Processed** adds the cached context re-read on every call.
 - **Weighted** is in Opus input-token equivalents. Each kind of token is priced against its model's fresh input:
-  cache reads at 0.1, five-minute cache writes at 1.25, one-hour cache writes at 2, output at its model's output
+  cache reads at 0.05 (Haiku 0.1, Fable 0.025), five-minute cache writes at 1.25, one-hour cache writes at 2, output at its model's output
   price ratio; then the whole is scaled by the model's input price over Opus's (Sonnet 0.5, Haiku 0.025, Fable 2),
   so work moved to a cheaper model shows the saving. Cache reads are most of the tokens and little of the cost, so
   this is the figure to compare. Changes from before 0.7.0 are still compared by the experiment switches their

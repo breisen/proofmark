@@ -96,6 +96,11 @@ def claude_models() -> list[str]:
     return picked
 
 
+def version_of(model_id: str) -> tuple[int, ...]:
+    """The numbers in a model id, for sorting versions: claude-opus-5-10-high is (5, 10), after claude-opus-5-6-high."""
+    return tuple(int(n) for n in re.findall(r"\d+", model_id))
+
+
 def group_of(model_id: str) -> str:
     """The usage group `agy usage` counts a model against."""
     return CLAUDE_GROUP if model_id.startswith(("claude-", "gpt-")) else GEMINI_GROUP
@@ -258,7 +263,7 @@ def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, esca
     `models.ask_first`; its default when None). The role's own `ask_first` model, when the project doesn't hold it
     back, is the top step of its ladder. own: an Antigravity model the owner named for this role, tried first; it is
     picked even when `agy models` doesn't list it (agy takes ids it doesn't list), as long as its group has quota.
-    tier: "sonnet" or "opus" (or any name): Antigravity's pick is the first listed `claude-<tier>-...-high` model with
+    tier: "sonnet" or "opus" (or any name): Antigravity's pick is the newest `claude-<tier>-...-high` model with
     quota, and nothing else, for a role whose own list has a Claude model (others ignore it); null, with the reason in passed_over, when there is none."""
     held = set(rc.DEFAULTS["models"]["ask_first"] if ask_first is None else ask_first)
     passed: list[str] = []
@@ -301,6 +306,7 @@ def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, esca
     if tier and any(x.startswith("claude-") for x in entry.get("antigravity", [])):  # not a Gemini-only role
         found = [m["id"] for m in ag.get("models", [])
                  if m["id"].startswith(f"claude-{tier}-") and m["id"].endswith("-high")]
+        found.sort(key=version_of, reverse=True)  # agy's order isn't newest first
         if ag.get("available") and not found:
             passed.append(f"antigravity {tier}: `agy models` lists no claude-{tier}-...-high model")
         wanted = found[:1] if ag.get("available") else wanted

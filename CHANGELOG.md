@@ -6,6 +6,14 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+- Ready for Opus 5.6 and Sonnet 5.6. The models table lists their Antigravity ids first and keeps the 5.5 ids as the
+  fallback, and a `tier` pick takes the newest Claude model `agy models` lists, not the first.
+- `sp-reviewer` and `app-user-tester` set `effort: high`, the models table's effort for their roles. They ran at the
+  session's effort before, which Claude Code starts at medium on Opus 5.6.
+- Weighted cost prices cache reads by model family: 0.05 for Opus and Sonnet, 0.1 for Haiku, 0.025 for Fable. It used
+  0.1 for all, so cache-heavy work read up to twice (Fable four times) its cache cost. Reports recompute from
+  transcripts; don't compare their weighted figures with ones noted from an earlier version.
+
 ## 0.13.2 - 2026-12-19
 
 - `check_weakened` read only the last 4,000 characters of the script's report, so on a large range (a release's

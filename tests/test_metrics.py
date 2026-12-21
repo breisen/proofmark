@@ -799,8 +799,8 @@ class Efficiency(unittest.TestCase):
         u = {"input_tokens": 1000, "cache_read_input_tokens": 1_000_000, "cache_creation_input_tokens": 10_000,
              "cache_creation": {"ephemeral_5m_input_tokens": 6_000, "ephemeral_1h_input_tokens": 4_000},
              "output_tokens": 1000}
-        # 1000 + 1,000,000 x 0.1 + 6000 x 1.25 + 4000 x 2 + 1000 x 5
-        self.assertEqual(m.weighted("claude-opus-5-5", u), 121_500)
+        # 1000 + 1,000,000 x 0.05 + 6000 x 1.25 + 4000 x 2 + 1000 x 5
+        self.assertEqual(m.weighted("claude-opus-5-5", u), 71_500)
         # Without the split, every cache write is a five-minute one; an unknown model's output takes the default.
         self.assertEqual(m.weighted("some-model", {"cache_creation_input_tokens": 100, "output_tokens": 10}),
                          100 * 1.25 + 10 * m.DEFAULT_OUTPUT_RATIO)
@@ -820,7 +820,7 @@ class Efficiency(unittest.TestCase):
         p = self.metrics("report", "--json", "--by", "change")
         self.assertEqual(p.returncode, 0, p.stderr)
         row = {r["change"]: r for r in json.loads(p.stdout)["changes"]}["claude/w"]
-        self.assertEqual((row["lead_weighted_k"], row["agent_weighted_k"], row["weighted_k"]), (322, 60, 382))
+        self.assertEqual((row["lead_weighted_k"], row["agent_weighted_k"], row["weighted_k"]), (272, 55, 326))
         self.assertIn("weighted", self.metrics("report", "--by", "change").stdout)
         r = json.loads(self.metrics("report", "--json", "--split", "none").stdout)
         self.assertEqual(next(iter(r["agents"].values()))["total_weighted_m"], 0.1)
@@ -990,6 +990,19 @@ class Efficiency(unittest.TestCase):
         self.assertEqual(m.weighted("claude-sonnet-5-5", u), opus * 0.5)
         self.assertEqual(m.weighted("claude-haiku-5-5", u), opus * 0.025)
         self.assertEqual(m.weighted("claude-fable-5-2", u), opus * 2)
+
+    def test_cache_reads_are_priced_by_family(self):
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+        loader = SourceFileLoader("metrics_script3", str(METRICS))
+        m = importlib.util.module_from_spec(importlib.util.spec_from_loader("metrics_script3", loader))
+        loader.exec_module(m)
+        u = {"cache_read_input_tokens": 1_000_000}
+        # A cache read over the same model's input price: Opus and Sonnet 5%, Haiku 10%, Fable 2.5%; then the
+        # model's input price over Opus's. An unknown family is priced as Opus.
+        for model, want in (("claude-opus-5-6", 50_000), ("claude-opus-5-5", 50_000), ("claude-sonnet-5-6", 25_000),
+                            ("claude-haiku-5-5", 2_500), ("claude-fable-5-2", 50_000), ("some-model", 50_000)):
+            self.assertAlmostEqual(m.weighted(model, u), want, msg=model)
 
     def test_drift_tells_closing_checks_and_phases_before_a_first_word(self):
         # A closing check described as a review, on opus medium (pr-review's small list): drift for closing-check.

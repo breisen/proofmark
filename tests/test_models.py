@@ -381,6 +381,21 @@ class Tool(unittest.TestCase):
         self.assertTrue(any("haiku" in x for x in r["passed_over"]), r["passed_over"])
         self.assertEqual(m.models(role="implement")["roles"][0]["antigravity"]["model"], "claude-opus-5-5-high")
 
+    def test_the_newest_claude_model_is_picked_when_agy_lists_several(self):
+        # agy lists the older model first, and a two-digit version sorts after a one-digit one.
+        both = MODELS_OUT + "claude-opus-5-6-high\tClaude Opus 5.6 (High)\nclaude-sonnet-5-6-high\tClaude Sonnet 5.6 (High)\n"
+        listed = self.tmp / "models.txt"
+        listed.write_text(both, encoding="utf-8")
+        r = m.models(role="implement", refresh=True)["roles"][0]
+        self.assertEqual(r["antigravity"]["model"], "claude-opus-5-6-high")
+        self.assertEqual(m.models(role="fix")["roles"][0]["antigravity"]["model"], "claude-sonnet-5-6-high")
+        for tier in ("opus", "sonnet"):
+            r = m.models(role="implement", tier=tier)["roles"][0]
+            self.assertEqual(r["antigravity"]["model"], f"claude-{tier}-5-6-high")
+        listed.write_text(both + "claude-opus-5-10-high\tClaude Opus 5.10 (High)\n", encoding="utf-8")
+        r = m.models(role="implement", tier="opus", refresh=True)["roles"][0]
+        self.assertEqual(r["antigravity"]["model"], "claude-opus-5-10-high")
+
     def test_a_tier_leaves_a_gemini_only_role_alone(self):
         plain = {r["role"]: r["antigravity"] for r in m.models()["roles"]}
         tiered = {r["role"]: r["antigravity"] for r in m.models(tier="opus")["roles"]}

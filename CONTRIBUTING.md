@@ -57,7 +57,7 @@ Claude Code loads it as a plugin. In this folder, use the installed plugin or `c
 Run them with the `.venv` Python from the repository root:
 
 ```sh
-.venv/bin/python -m unittest tests/test_config.py tests/test_mcp_server.py tests/test_features.py tests/test_server_security.py tests/test_bootstrap.py tests/test_suggestion_box.py tests/test_models.py tests/test_github.py tests/test_metrics.py tests/test_delegate.py
+.venv/bin/python -m unittest discover -s tests
 # on Windows: .venv/Scripts/python
 ```
 
@@ -69,6 +69,11 @@ Run them with the `.venv` Python from the repository root:
 | `test_server_security.py` | The bearer token, the Host and Origin checks, and refusing a non-loopback bind without a token. |
 | `test_bootstrap.py` | The configs setup writes, `init`, `trust`, and the plugin's `.mcp.json`. Two stdio-launch tests skip without uv or a `.venv`. |
 | `test_suggestion_box.py`, `test_metrics.py` | The suggestion box, and cost per change from synthetic transcripts. |
+| `test_manifests.py` | The Gemini CLI and Antigravity manifests: the same server, the plugin's version. |
+| `test_skill.py` | The gates skill's size, rules and tool names, the plugin agents' settings and rules, and these test instructions. |
+| `test_routing.py`, `test_agy_ready.py` | The hook that picks a subagent's model and agent, and whether Antigravity can take a task now. |
+| `test_bash_guard.py` | The push and pull request gate with its verify receipts, and the implementers' git guard. |
+| `test_weakened_ast.py` | check-weakened's Python pass and its scans of CI files. |
 | `test_models.py`, `test_github.py` | The model picker and `github_issues` against a fake agy and gh. |
 | `test_delegate.py` | Delegated jobs against a fake agy. It starts real processes and takes about three minutes. |
 

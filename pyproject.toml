@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "proofmark-mcp"
-version = "0.13.2"
+version = "0.13.3"
 description = "Gates and measurement for coding agents beside Superpowers: tests that bite, nothing quietly weakened, a chosen model per subagent, and what changes cost."
 readme = "README.md"
 license = "MIT"

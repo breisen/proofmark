@@ -6,6 +6,8 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+## 0.13.3 - 2026-12-22
+
 - Ready for Opus 5.6 and Sonnet 5.6. The models table lists their Antigravity ids first and keeps the 5.5 ids as the
   fallback, and a `tier` pick takes the newest Claude model `agy models` lists, not the first.
 - `sp-reviewer` and `app-user-tester` set `effort: high`, the models table's effort for their roles. They ran at the

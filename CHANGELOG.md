@@ -6,6 +6,8 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+## 0.13.4 - 2026-12-22
+
 - `sp-implementer` and `agy-implementer` set `effort: medium`. An implementer on the session's own model used to copy
   the session's level: over ten days in one project, Opus implementers at high or xhigh were 38% of the cost. The
   models table's `implement` role is medium on both models, and the gates skill has the lead resend an implementer at

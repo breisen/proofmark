@@ -270,7 +270,8 @@ flowchart LR
   every tool's definition (about 58k tokens of context in a Sanguity session, against about 5k). It never rewrites a
   call: one that needs another type or model is refused with the fields to resend, since Claude Code's auto mode
   refuses a call a hook changed after review. The gates skill tells the lead to pass the lean agents from the start,
-  so a lead that does is never refused. Superpowers' prompt reaches them unchanged; a model it named is kept. Other
+  so a lead that does is never refused. Superpowers' prompt reaches them unchanged; a model it named is kept. They set
+  their own effort, whatever the session's: medium for the implementers, high for the reviewer. Other
   agents are left alone. It logs each Agent call it reads with its stage and the agent it chose to
   `~/.claude/proofmark-routing.jsonl`. If it fails or is missing, the call goes ahead unchanged.
   `PROOFMARK_OFF=routing` turns it off; `PROOFMARK_OFF=lean_agents` keeps general-purpose but still routes models.

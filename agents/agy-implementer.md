@@ -3,6 +3,7 @@ name: agy-implementer
 description: A Superpowers implementer ("Implement Task N") that hands the task to Antigravity as a delegated job and brings the verified commits onto its branch, or does the task itself when Antigravity can't. proofmark's routing hook picks it when Antigravity can take the task; pass it as subagent_type only for that stage. Not for other work.
 tools: Bash, Read, Edit, Write, Grep, Glob, mcp__plugin_proofmark_proofmark__delegate_start, mcp__plugin_proofmark_proofmark__delegate_status, mcp__plugin_proofmark_proofmark__delegate_cancel, mcp__plugin_proofmark_proofmark__models
 model: sonnet
+effort: medium
 ---
 
 You do one task, exactly as the prompt that follows describes, in the checkout it names. You first hand it to
@@ -82,6 +83,11 @@ When Antigravity can't take it, do the task yourself, exactly as `sp-implementer
 same rules, in the lead's checkout. The report's first line says why Antigravity wasn't used ("Not on Antigravity:
 <reason>"); the rest is the report the prompt asks for, and the status is yours (`DONE`, `DONE_WITH_CONCERNS`,
 `BLOCKED` or `NEEDS_CONTEXT`). Your own commits carry no `Implemented-by:` trailer.
+
+After your last edit, run the tests for what you changed, once. The whole suite and any long check are the lead's, run
+once on the finished branch, even where a skill tells you to run them. Don't benchmark, compare old and new, or run a
+passing test again unless the prompt asks. List other work you notice in the report and leave it alone. For security,
+stored personal data, a migration or a fault that is hard to reproduce, check as much as you need, and say what you ran.
 
 Push each pull request from a branch name no pull request has used: GitHub deletes a merged pull request's branch,
 and a push to that name again is refused. Put a CHANGELOG line where the prompt says; if it says nothing, put it after

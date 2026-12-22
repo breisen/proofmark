@@ -49,7 +49,6 @@ Claude Code loads it as a plugin. In this folder, use the installed plugin or `c
 | Setup | [bootstrap.py](bootstrap.py), standard library only. [AGENTS.md](AGENTS.md) is what an agent reads on opening this folder; [CLAUDE.md](CLAUDE.md) and [GEMINI.md](GEMINI.md) import it. |
 | Post-mortem | [skills/post-mortem/SKILL.md](skills/post-mortem/SKILL.md) and its `suggestion-box` script (Python, SQLite). |
 | App testing | [skills/app-test/SKILL.md](skills/app-test/SKILL.md) and [agents/app-user-tester.md](agents/app-user-tester.md). |
-| MCP testing (maintainers) | [skills/mcp-test/SKILL.md](skills/mcp-test/SKILL.md) and the three `mcp-*` agents in [agents/](agents/). |
 | Tests | [tests/](tests/), described below. |
 
 ## Tests
@@ -109,7 +108,7 @@ Every text file is LF ([.gitattributes](.gitattributes) enforces it), so the she
 
 ## Testing the MCP server
 
-The skill `proofmark:mcp-test` runs three agents, in order, over this server (or another one under development).
+This repository's own skill `mcp-test` runs three agents, in order, over this server (or another one under development).
 Each hands its report to the next, and nothing is fixed until the third report is in.
 
 | Agent | Sees | Asks |
@@ -118,7 +117,7 @@ Each hands its report to the next, and nothing is fixed until the third report i
 | `mcp-whitebox-tester` | The black-box report, the source and the tests. | What caused each black-box finding (file:line)? What can a client not see: injection through arguments, path handling, cleanup, swallowed errors, shared state, drift between descriptions and code, test gaps? |
 | `mcp-ux-tester` | Both reports, the endpoints, and the skill the server serves. | As the agent that will use it: how many tokens do the listing and each call cost? Can an agent choose and call the right tool from the descriptions alone? Does each tool pay for itself? Ends with ship, fix first or rethink. |
 
-Run it from a Claude Code session with the plugin installed and the HTTP server running: "use mcp-test on
+Run it from a Claude Code session in this repository, with the HTTP server running: "use mcp-test on
 http://127.0.0.1:8766/mcp and /mcp/dev". A repository `fixture_repo` makes is untrusted. To test the trusted path,
 start the server with `PROOFMARK_TRUST_FILE` pointing at a scratch store and trust the fixture there; never use your
 own store. Test the untrusted path too.

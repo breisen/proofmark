@@ -217,7 +217,7 @@ class Picking(unittest.TestCase):
         p = m.pick(self.entry("pr-review"), ["opus", "sonnet"], self.AG, size="small")
         self.assertEqual(p["claude"], {"model": "opus", "effort": "medium"})
         p = m.pick(self.entry("implement"), ["opus", "sonnet"], self.AG, size="small")
-        self.assertEqual(p["claude"], {"model": "sonnet", "effort": "high"})
+        self.assertEqual(p["claude"], {"model": "sonnet", "effort": "medium"})
         p = m.pick(self.entry("closing-check"), ["opus"], self.AG, size="small")  # no small list: unchanged
         self.assertEqual(p["claude"], {"model": "opus", "effort": "high"})
         self.assertNotIn("notes", p)

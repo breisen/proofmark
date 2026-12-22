@@ -105,6 +105,37 @@ class Agents(unittest.TestCase):
             self.assertIsNotNone(effort, f"{agent} sets no effort")
             self.assertIn([model, effort.group(1)], roles[role]["claude"], agent)
 
+    def test_the_implementers_run_at_the_tables_effort_on_either_model(self):
+        # Without `effort`, an implementer on the lead's model copies the lead's level: in ten days of transcripts
+        # (2026-12-22), 38% of one project's cost was Opus implementers at high or xhigh. An agent sets one effort
+        # and the call names the model, so the table must give that effort for every model it offers.
+        role = next(r for r in json.loads(read(ROOT / "skills" / "gates" / "models.json"))["roles"]
+                    if r["role"] == "implement")
+        for agent in ("sp-implementer", "agy-implementer"):
+            fm = re.match(r"---\n(.*?)\n---\n", read(ROOT / "agents" / f"{agent}.md"), re.S).group(1)
+            self.assertRegex(fm, r"(?m)^effort: medium$", agent)
+        self.assertEqual({e for _, e in role["claude"] + role["small"]}, {"medium"})
+
+    def test_the_implementers_test_their_change_once_and_leave_the_suite_to_the_lead(self):
+        # Opus 5.6 checks its own work more by default, on top of the lead's `verify`, the reviewers and CI.
+        for agent in ("sp-implementer", "agy-implementer"):
+            text = flat(read(ROOT / "agents" / f"{agent}.md"))
+            self.assertIn("After your last edit, run the tests for what you changed, once.", text, agent)
+            self.assertIn("The whole suite and any long check are the lead's", text, agent)
+            self.assertIn("even where a skill tells you to run them", text, agent)
+            self.assertIn("List other work you notice in the report and leave it alone", text, agent)
+
+    def test_the_reviewer_runs_a_check_only_to_settle_a_doubt(self):
+        text = flat(read(ROOT / "agents" / "sp-reviewer.md"))
+        self.assertIn("Run a command to settle a finding or a doubt you can name, not to repeat test runs already "
+                      "reported", text)
+
+    def test_risky_work_is_exempt_from_the_testing_limit(self):
+        for agent in ("sp-implementer", "agy-implementer", "sp-reviewer"):
+            text = flat(read(ROOT / "agents" / f"{agent}.md"))
+            self.assertIn("For security, stored personal data, a migration or a fault that is hard to reproduce, check "
+                          "as much as you need", text, agent)
+
 
 class MaintainerTooling(unittest.TestCase):
     def test_the_mcp_test_skill_names_agents_that_exist(self):
@@ -123,6 +154,11 @@ class LeanAgentsAndBatches(unittest.TestCase):
         text = flat(read(SKILL))
         self.assertIn("proofmark:sp-implementer", text)
         self.assertIn("proofmark:sp-reviewer", text)
+
+    def test_an_implementer_that_fails_twice_is_sent_again_at_high_effort(self):
+        # The agents set their own effort, so the lead has to name a higher one on the call.
+        text = flat(read(SKILL))
+        self.assertIn('After two failed rounds on a task, resend its implementer with `effort: "high"`', text)
 
     def test_the_skill_says_the_hook_picks_the_implementer(self):
         # The routing hook sends an implementer to Antigravity when it can take it; the lead passes either agent.

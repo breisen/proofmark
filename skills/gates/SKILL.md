@@ -1,12 +1,12 @@
 ---
 name: gates
-description: 'proofmark''s gates for a change, beside Superpowers'' process. Use at Superpowers'' "verification before completion" and "finishing a development branch" in a repository with a .proofmark.toml, or when asked for proofmark''s gates: which proofmark tools prove the change (its tests chosen and run, a fix''s test failing without the fix, a feature''s test committed first, nothing quietly weakened) and what blocks. Not a process of its own; Superpowers drives the work.'
+description: 'proofmark''s gates for a change, beside Superpowers'' process. Use at Superpowers'' "verification before completion" and "finishing a development branch" in a repository with a .proofmark.toml, or when asked for proofmark''s gates: which proofmark tools prove the change (its tests chosen and run, a fix''s test failing without the fix, a feature''s test committed first, nothing quietly weakened) and what blocks.'
 ---
 
 # proofmark's gates
 
 Superpowers drives the work: plans, test first, a subagent per task with its reviews, verification before
-completion, finishing a branch. proofmark adds the checks a prompt can't enforce: proofs against git and the
+completion, finishing a branch. proofmark adds proofs against git and the
 project's own settings. Run them at the two points below and report each result. Without Superpowers (another agent, a delegated job),
 the same points are: before you say a change is done, and before it is merged. Pass `repo` (your checkout or
 worktree) to every tool.
@@ -26,7 +26,8 @@ Dispatch Superpowers' implementer as `subagent_type` `proofmark:sp-implementer` 
 `proofmark:sp-reviewer`. proofmark's routing hook refuses a general-purpose call for those stages, naming the type
 and model to resend. The hook picks the implementer: `proofmark:agy-implementer` when Antigravity can take the task,
 else `proofmark:sp-implementer`; send the one it names. Where the project sets `delegate.enabled`, call `models` at
-the start of the session, and again before dispatching an implementer when your last call was over an hour ago: the hook picks Antigravity only while the models cache that call writes is under an hour old.
+the start of the session, and again before dispatching an implementer when your last call was over an hour ago: the hook needs that call's cache.
+These agents set their own effort. After two failed rounds on a task, resend its implementer with `effort: "high"`.
 
 While a subagent works, check its branch's commits about every 30 minutes; if it has stopped or stalled, tell the
 owner at once: Claude Code can stop an agent without telling you. An agy-implementer shows no commits on the lead's

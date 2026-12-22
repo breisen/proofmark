@@ -6,6 +6,14 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+- `sp-implementer` and `agy-implementer` set `effort: medium`. An implementer on the session's own model used to copy
+  the session's level: over ten days in one project, Opus implementers at high or xhigh were 38% of the cost. The
+  models table's `implement` role is medium on both models, and the gates skill has the lead resend an implementer at
+  high after two failed rounds.
+- Implementers run the tests for what they changed once, after the last edit, and leave the whole suite and long checks
+  to the lead; `sp-reviewer` runs a command to settle a doubt, not to repeat reported runs. Opus 5.6 checks its own work
+  more by default. Security, stored personal data, migrations and hard-to-reproduce faults are exempt.
+
 ## 0.13.3 - 2026-12-22
 
 - Ready for Opus 5.6 and Sonnet 5.6. The models table lists their Antigravity ids first and keeps the 5.5 ids as the

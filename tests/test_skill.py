@@ -158,6 +158,13 @@ class MaintainerTooling(unittest.TestCase):
         told = {name for row in rows for name in re.findall(r"`(test_\w+\.py)`", row)}
         self.assertEqual(told, {p.name for p in (ROOT / "tests").glob("test_*.py")})
 
+    def test_contributing_links_resolve(self):
+        # Suggestion box #173: plugin_check reads links in the skills, agents, README and AGENTS.md, not here.
+        text = read(ROOT / "CONTRIBUTING.md")
+        dead = [x for x in LINK.findall(text) if "://" not in x and not (ROOT / x).exists()]
+        self.assertEqual(dead, [])
+        self.assertNotIn("proofmark:mcp-test", text)  # this repository's own skill, not the plugin's
+
 
 class LeanAgentsAndBatches(unittest.TestCase):
     def test_the_lead_dispatches_the_lean_agents_from_the_start(self):

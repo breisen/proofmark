@@ -146,6 +146,18 @@ class MaintainerTooling(unittest.TestCase):
         have = {p.stem for p in (ROOT / ".claude" / "agents").glob("*.md")}
         self.assertEqual(named - have, set())
 
+    def test_the_suite_command_finds_the_test_files_itself(self):
+        # Suggestion box #172: CI, AGENTS.md and CONTRIBUTING.md each named the files, and each list had missed some.
+        for doc in (".github/workflows/tests.yml", "AGENTS.md", "CONTRIBUTING.md"):
+            text = read(ROOT / doc)
+            self.assertIn("-m unittest discover -s tests", text, doc)
+            self.assertNotRegex(text, r"-m unittest\s+tests/test_", doc)
+
+    def test_contributing_says_what_each_test_file_covers(self):
+        rows = [ln.split("|")[1] for ln in read(ROOT / "CONTRIBUTING.md").splitlines() if ln.startswith("| `test_")]
+        told = {name for row in rows for name in re.findall(r"`(test_\w+\.py)`", row)}
+        self.assertEqual(told, {p.name for p in (ROOT / "tests").glob("test_*.py")})
+
 
 class LeanAgentsAndBatches(unittest.TestCase):
     def test_the_lead_dispatches_the_lean_agents_from_the_start(self):

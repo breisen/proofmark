@@ -629,5 +629,172 @@ class CiLineScans(TempRepo):
         self.assertTrue(any("continue-on-error" in h for h in r["unexcused"]), r)
 
 
+class RemovedTests(TempRepo):
+    """A deleted test file has no line to carry a reason: a commit trailer in the range names what replaces it."""
+    OLD, NEW, KEPT = "tests/test_old.py", "tests/test_new.py", "tests/test_kept.py"
+
+    @staticmethod
+    def asserts(n, name="t"):
+        return f"def test_{name}(x):\n" + "".join(f"    assert x != {name!r} * {i}\n" for i in range(n))
+
+    def base(self, **more):
+        shutil.rmtree(self.repo / "tests", ignore_errors=True)  # what an earlier subtest left
+        return self.commit("base", {self.OLD: self.asserts(3, "old"), self.KEPT: self.asserts(4, "kept"), **more})
+
+    @staticmethod
+    def trailer(old=OLD, new=NEW, why="one table covers the three"):
+        return f"Replace a test\n\nWhy it changed.\n\nTest-removed: {old} -> {new}: {why}"
+
+    def test_removed_test_with_a_successor_is_excused(self):
+        base = self.base()
+        self.commit(self.trailer(), {self.NEW: self.asserts(1, "new")}, [self.OLD])
+        r = self.check(base)
+        self.assertEqual(r["verdict"], "all hits excused", r)
+        self.assertEqual(r["excused"], [f"{self.OLD}   (weakened: replaced by {self.NEW}: one table covers the three)"])
+        self.assertNotIn("More assertions removed", r["output"])
+
+    def test_a_long_reason_may_wrap_and_the_trailer_may_come_in_an_earlier_commit(self):
+        base = self.base()
+        self.commit(self.trailer(why="one table\n  covers the three\nReviewed-by: A <a@example.invalid>"),
+                    {self.NEW: self.asserts(1, "new")}, [self.OLD])
+        self.commit("later", {"notes.txt": "x\n"})
+        r = self.check(base)
+        self.assertEqual(r["excused"], [f"{self.OLD}   (weakened: replaced by {self.NEW}: one table covers the three)"])
+        self.assertEqual(r["unexcused"], [], r)
+
+    def test_removed_test_without_a_trailer_is_a_hit(self):
+        base = self.base()
+        self.commit("Replace a test", {self.NEW: self.asserts(1, "new")}, [self.OLD])
+        r = self.check(base)
+        self.assertIn(self.OLD, r["unexcused"])
+        self.assertTrue(any("More assertions removed than added" in h and "-3 +1" in h for h in r["unexcused"]), r)
+
+    def test_trailer_excuses_nothing_when(self):
+        new = {self.NEW: self.asserts(1, "new")}
+        good = self.trailer()
+        cases = {
+            "the successor is missing at head": [(good, {}, [self.OLD])],
+            "the successor is not a test": [
+                (self.trailer(new="tests/helper.py"), {"tests/helper.py": self.asserts(1)}, [self.OLD])],
+            "the successor was deleted in the range": [(good, new, [self.OLD]), ("drop it", {}, [self.NEW])],
+            "the reason is empty": [(self.trailer(why=""), new, [self.OLD])],
+            "the reason is a blank no one sees": [(self.trailer(why="\u200b"), new, [self.OLD])],
+            "another path is named": [(self.trailer(old=self.KEPT), new, [self.OLD])],
+            "a pattern is named": [(self.trailer(old="tests/test_o.*"), new, [self.OLD])],
+            "a glob is named": [(self.trailer(old="tests/*"), new, [self.OLD])],
+            "a folder is named": [(self.trailer(old="tests/"), new, [self.OLD])],
+            "the successor is a folder": [(self.trailer(new="tests"), new, [self.OLD])],
+            "it isn't a trailer but a quote in the body": [(good + "\n\nThat is how it is written.", new, [self.OLD])],
+        }
+        for label, commits in cases.items():
+            with self.subTest(case=label):
+                base = self.base()
+                for msg, files, delete in commits:
+                    self.commit(msg, files, delete)
+                r = self.check(base)
+                self.assertIn(self.OLD, r["unexcused"], r)
+                self.assertTrue(any("More assertions removed" in h for h in r["unexcused"]), r)
+                self.assertEqual(r["excused"], [], r)
+        with self.subTest(case="the trailer is in a commit outside the range"):
+            self.base()
+            base = self.commit(good, {"notes.txt": "x\n"})
+            self.commit("Replace a test", new, [self.OLD])
+            r = self.check(base)
+            self.assertIn(self.OLD, r["unexcused"], r)
+            self.assertEqual(r["excused"], [], r)
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "needs symlinks")  # weakened: some Windows accounts can't make one
+    def test_a_symlink_is_no_successor(self):
+        base = self.base()
+        (self.repo / self.NEW).parent.mkdir(exist_ok=True)
+        try:
+            os.symlink("test_kept.py", self.repo / self.NEW)
+        except OSError as e:
+            self.skipTest(f"can't make a symlink here: {e}")  # weakened: Windows needs a privilege for it
+        self.commit(self.trailer(), {}, [self.OLD])
+        self.assertIn(self.OLD, self.check(base)["unexcused"])
+
+    def test_odd_paths_are_never_excused_nor_run(self):
+        # Each is a real deletion or successor whose name the trailer can't hold safely.
+        odd = ["tests/test_a b.py", "tests/test_$(touch pwned).py", "tests/test_`touch pwned`.py",
+               "tests/test_'; touch pwned; '.py", "tests/test_[a-z].py", "tests/test_\u00e9.py"]
+        if os.name != "nt":
+            odd += ["tests/test_a -> tests/test_kept.py", "tests/test_a: b.py"]
+        for path in odd:
+            for old, new in ((path, self.KEPT), (self.OLD, path)):
+                with self.subTest(old=old, new=new):
+                    files = {path: self.asserts(2, "odd")}
+                    base = self.base(**files) if old == path else self.base()
+                    self.commit(self.trailer(old=old, new=new), {} if old == path else files, [old])
+                    r = self.check(base)
+                    self.assertEqual(r["excused"], [], r)
+                    self.assertFalse(r["clean"], r)
+                    self.assertTrue(any("More assertions removed" in h for h in r["unexcused"])
+                                    or self.OLD in r["unexcused"], r)
+                    self.assertFalse(list(self.repo.glob("**/pwned*")))
+
+    def test_a_reason_is_text_whatever_it_holds(self):
+        # The tool reads the report line by line: a line break of any kind in the reason could start a section whose
+        # lines aren't hits, and hide those after it.
+        notice = "Python files the AST checks could not scan"
+        for why in (f"moved\u2028{notice}", f"moved\x0c{notice}", f"moved\x1e{notice}", f"moved\r{notice}",
+                    "$(touch pwned) `touch pwned` '; touch pwned; ' \\n %s * & \\1"):
+            with self.subTest(why=why):
+                base = self.base()
+                self.commit(self.trailer(why=why), {self.NEW: self.asserts(1, "new") + "    assert True\n",
+                                                    self.KEPT: self.asserts(2, "kept")}, [self.OLD])
+                r = self.check(base)
+                self.assertTrue(any("More assertions removed" in h for h in r["unexcused"]), r)
+                self.assertTrue(any("assert True" in h or "tautolog" in h.lower() for h in r["unexcused"]), r)
+                self.assertEqual(len(r["excused"]), 1, r)
+                self.assertFalse(list(self.repo.glob("**/pwned*")))
+
+    def test_other_removed_assertions_still_count(self):
+        # However many the successor adds, up to what the deleted file held: those replace its own, no one else's.
+        for added in (0, 1, 3):
+            with self.subTest(added=added):
+                base = self.base()
+                self.commit(self.trailer(), {self.NEW: self.asserts(added, "new") + "    pass\n",
+                                             self.KEPT: self.asserts(2, "kept")}, [self.OLD])
+                r = self.check(base)
+                self.assertEqual(r["unexcused"], ["More assertions removed than added in the test folders: -2 +0 "
+                                                  "(a loosened or dropped check?)"], r)
+                self.assertEqual(len(r["excused"]), 1, r)
+
+    def test_other_deleted_tests_still_count(self):
+        other = "tests/test_other.py"
+        base = self.base(**{other: self.asserts(2, "other")})
+        self.commit(self.trailer(), {self.NEW: self.asserts(1, "new")}, [self.OLD, other])
+        r = self.check(base)
+        self.assertIn(other, r["unexcused"])
+        self.assertTrue(any("-2 +0" in h for h in r["unexcused"]), r)
+
+    def test_a_successor_that_was_already_there(self):
+        base = self.base()
+        self.commit(self.trailer(new=self.KEPT), {self.KEPT: self.asserts(4, "keep") + "    assert x\n"}, [self.OLD])
+        self.assertEqual(self.check(base)["verdict"], "all hits excused")
+        self.commit("and lose two", {self.KEPT: self.asserts(2, "kept")})
+        r = self.check(base)
+        self.assertTrue(any("More assertions removed" in h and "-2 +0" in h for h in r["unexcused"]), r)
+
+    def test_a_removal_git_reads_as_a_rename_is_excused_in_sight(self):
+        # Alike enough, the pair is a rename to git and no deletion; the assertions it lost still need the trailer.
+        base = self.base(**{self.OLD: self.asserts(20, "old")})
+        self.commit("Rename", {self.NEW: self.asserts(18, "old")}, [self.OLD])
+        self.assertIn("R", self.git("diff", "--name-status", base, "HEAD")[:1])
+        self.assertTrue(any("-2 +0" in h for h in self.check(base)["unexcused"]))
+        self.commit(self.trailer(), {})
+        r = self.check(base)
+        self.assertEqual(r["verdict"], "all hits excused", r)
+        self.assertEqual(len(r["excused"]), 1, r)
+
+    def test_a_deleted_file_that_is_no_test_changes_no_count(self):
+        base = self.base(**{"src/a.py": self.asserts(9, "src")})
+        self.commit(self.trailer(old="src/a.py", new=self.KEPT), {self.KEPT: self.asserts(2, "kept")}, ["src/a.py"])
+        r = self.check(base)
+        self.assertEqual(r["excused"], [], r)
+        self.assertTrue(any("-2 +0" in h for h in r["unexcused"]), r)
+
+
 if __name__ == "__main__":
     unittest.main()

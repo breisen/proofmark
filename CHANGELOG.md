@@ -26,8 +26,8 @@ version is 0.x, a minor version may break them, and the entry says how.
 - `verify` is `incomplete` while `.proofmark.toml`, its `[code]` or `[tests]` table, `code.paths` or
   `tests.build_failure_pattern` can't be read, or either table has an unknown key; `revert_proof`, `revert_proofs` and
   `test_first` prove nothing while the file or `[tests]` is like that. They used to go on with the defaults.
-- `code.paths = ["."]` is the whole repository. It matched nothing before. Tests and docs under `code.paths` are not
-  untested code.
+- `code.paths = ["."]` is the whole repository, tests and docs aside. It matched nothing before. Tests and docs under
+  `code.paths` are not untested code.
 - `revert_proof` and `test_first` read file names git quotes (a double quote, a backslash, a control character).
   `revert_proof` deleted such a file for the red run instead of putting it back, and could prove a test that doesn't
   bite.

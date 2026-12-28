@@ -10,6 +10,9 @@ version is 0.x, a minor version may break them, and the entry says how.
   that should show a failing test, `revert_proof`, `revert_proofs`, `test_first` and `verify` say the code didn't build
   and no test ran, instead of counting it as red. Colour codes in the output are ignored, and while the pattern isn't
   a valid regex nothing is proved. Off (`""`) by default.
+- `verify` is `incomplete`, with no receipt for the push gate, when changed code has no test: no test file maps to it
+  and `long_check.paths` doesn't cover it. It used to pass with "nothing tested". `steps.tests.untested` lists the
+  paths; map a test to them, or pass `test_command`. Only for a project that sets `code.paths` itself.
 
 ## 0.13.4 - 2026-12-22
 

@@ -43,12 +43,12 @@ feature or other, base the branch point) and returns a one-line verdict with eac
 by one only to look closer at a step.
 
 1. `select_tests` from the branch point to HEAD, then run each of its `commands`. Capture the exit code; never judge a
-   run piped into `tail` or `grep`. Unmapped paths are reported as not run, with the reason.
+   run piped into `tail` or `grep`. Report unmapped paths as not run; those in
+   `code.paths` leave `verify` incomplete.
 2. A bug fix: `revert_proof` (the test, not the build, fails with the fix reverted, passes restored). A feature:
    `test_first` with the branch point as `base` (the test was committed alone first and failed there). Copy the tool's
    proof line into your report. When tasks' tests and fixes interleave, `verify`'s proof is incomplete: pass `verify` or
-   `revert_proof` the fix's `fix_commits`, or prove a batch's fixes with one `revert_proofs` call, which runs them in
-   parallel.
+   `revert_proof` the fix's `fix_commits`, or prove a batch's fixes with one parallel `revert_proofs` call.
 3. `check_weakened` from the branch point. An unexcused hit blocks: fix it, or give its reason on the line as
    `weakened: <reason>` (or the comment just above a Python hit) and in the report (for a removed CI line, on the run line replacing it:
    `weakened: replaces "<part of the removed line>": <reason>`).

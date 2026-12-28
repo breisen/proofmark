@@ -1397,9 +1397,10 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
     """The gates at Superpowers' "verification before completion" in one call, in temporary worktrees (the working
     tree is never touched): select_tests and a run of each of its `commands`, the proof for `kind`, and
     check_weakened. Returns `verdict` (pass, fail, or incomplete when a step could not run), a one-line `summary`, and
-    `steps` with each step's status and failures. A kind "fix" range where a tests-only commit follows a code commit
-    leaves the proof incomplete unless fix_commits names one fix's commits; a pass then says which other fixes need
-    their own proof. self_check and the long-check parts are still yours. Refuses a head not built on the base."""
+    `steps` with each step's status and failures. Where the project sets code.paths, changed code no test maps to is
+    incomplete too (steps.tests.untested) unless test_command is given. A kind "fix" range where a tests-only commit
+    follows a code commit leaves the proof incomplete unless fix_commits names one fix's commits; a pass then says
+    which other fixes need their own proof. self_check and the long-check parts are still yours. Refuses a head not built on the base."""
     # Reverting every fix of an interleaved range at once proves no single one, hence "incomplete". A step's status is
     # pass, fail, incomplete, not run or none; a failure or the proof line comes with it.
     if kind not in ("fix", "feature", "other"):
@@ -1437,6 +1438,19 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
             steps["tests"]["failures"] = failed
             steps["tests"]["problems"] = [f"`{f['command']}` " + ("timed out" if f["exit"] is None else
                                                                   f"exit {f['exit']}") for f in failed]
+    # Code no test covers: only where the project says what its code is (code.paths is empty by default), and only
+    # without a test_command, which stands for the whole change.
+    untested = [p for p in sel["unmapped"] if _is_code(cfg, p)] if cfg.get("code.paths") and not given else []
+    if untested:
+        shown = [p if p.isprintable() else json.dumps(p) for p in untested]  # the summary is one line
+        gap = (f"no test covers {_fit(shown, 240, 'steps.tests.untested', ', ')}: map one in tests.map, or pass "
+               "test_command")
+        steps["tests"]["untested"] = untested
+        if steps["tests"]["status"] in ("none", "pass"):
+            steps["tests"].update(status="incomplete", reason=gap)
+            briefs["tests"] = gap
+        elif "tests" in briefs:  # untrusted settings
+            briefs["tests"] += f"; {gap}"
     # Proof
     subject = lambda c: git(r, "log", "-1", "--format=%h %s", c).strip()  # noqa: E731
     mixed = _interleaved(r, cfg, b, h) if kind == "fix" and command else None

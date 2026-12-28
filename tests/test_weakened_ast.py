@@ -680,6 +680,8 @@ class RemovedTests(TempRepo):
             "the reason is empty": [(self.trailer(why=""), new, [self.OLD])],
             "the reason is a blank no one sees": [(self.trailer(why="\u200b"), new, [self.OLD])],
             "another path is named": [(self.trailer(old=self.KEPT), new, [self.OLD])],
+            "the successor asserts nothing": [
+                (good, {self.NEW: "def test_new():\n    pass\n"}, [self.OLD])],
             "a pattern is named": [(self.trailer(old="tests/test_o.*"), new, [self.OLD])],
             "a glob is named": [(self.trailer(old="tests/*"), new, [self.OLD])],
             "a folder is named": [(self.trailer(old="tests/"), new, [self.OLD])],
@@ -751,7 +753,7 @@ class RemovedTests(TempRepo):
 
     def test_other_removed_assertions_still_count(self):
         # However many the successor adds, up to what the deleted file held: those replace its own, no one else's.
-        for added in (0, 1, 3):
+        for added in (1, 3):
             with self.subTest(added=added):
                 base = self.base()
                 self.commit(self.trailer(), {self.NEW: self.asserts(added, "new") + "    pass\n",
@@ -760,6 +762,31 @@ class RemovedTests(TempRepo):
                 self.assertEqual(r["unexcused"], ["More assertions removed than added in the test folders: -2 +0 "
                                                   "(a loosened or dropped check?)"], r)
                 self.assertEqual(len(r["excused"]), 1, r)
+
+    def test_what_any_other_test_gains_goes_to_the_deleted_file_first(self):
+        # Naming an untouched test, or one half of a split, left the rest of the new assertions free to offset the kept
+        # file's three.
+        other, half = "tests/test_other.py", "tests/test_half.py"
+        cases = {
+            "an untouched successor": (other, {self.NEW: self.asserts(3, "new")}),
+            "a file split into two": (self.NEW, {self.NEW: self.asserts(1, "new"), half: self.asserts(2, "half")}),
+            "a line that looks like a file header": (other, {
+                self.NEW: '"""\n++ b/tests/test_kept.py\n-- a/x\n"""\n' + self.asserts(3, "new")}),
+        }
+        for label, (new, files) in cases.items():
+            with self.subTest(case=label):
+                base = self.base(**{other: self.asserts(1, "other")})
+                self.commit(self.trailer(new=new), {self.KEPT: self.asserts(1, "kept"), **files}, [self.OLD])
+                r = self.check(base)
+                self.assertEqual(r["unexcused"], ["More assertions removed than added in the test folders: -3 +0 "
+                                                  "(a loosened or dropped check?)"], r)
+                self.assertEqual(len(r["excused"]), 1, r)
+
+    def test_a_long_reason_is_cut_in_the_report(self):
+        base = self.base()
+        self.commit(self.trailer(why="y" * 400), {self.NEW: self.asserts(1, "new")}, [self.OLD])
+        self.assertEqual(self.check(base)["excused"],
+                         [f"{self.OLD}   (weakened: replaced by {self.NEW}: {'y' * 300})"])
 
     def test_other_deleted_tests_still_count(self):
         other = "tests/test_other.py"

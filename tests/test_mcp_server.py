@@ -1540,12 +1540,116 @@ class VerifyUntestedCode(unittest.TestCase):
         sel = t.select_tests(**a)
         self.assertEqual((sel["tests"], sel["unmapped"]), (["tests/test_app.py", "tests/test_see.py"], []))
 
+    def test_a_dot_in_code_paths_is_the_whole_repository(self):
+        for dot in (".", "./"):
+            with self.subTest(dot=dot):
+                a = self.change({"src/lib.rs": "pub fn f() {}\n", "main.rs": "fn main() {}\n"},
+                                toml=f'[code]\npaths = ["{dot}"]\n')
+                r = t.verify(**a, kind="other")
+                self.assertEqual((r["verdict"], r["steps"]["tests"].get("untested")),
+                                 ("incomplete", ["main.rs", "src/lib.rs"]), r)
+                self.assertFalse(self.receipt(a))
+
+    def test_tests_and_docs_inside_code_paths_are_not_untested_code(self):
+        a = self.change({"tests/helper.py": "H = 1\n", "docs/usage.md": "u\n"},
+                        toml='[code]\npaths = ["tests/", "docs/"]\n')
+        r = t.verify(**a, kind="other")
+        self.assertEqual((r["verdict"], r["unmapped"]), ("pass", ["docs/usage.md", "tests/helper.py"]), r)
+        self.assertNotIn("untested", r["steps"]["tests"])
+
+    def test_a_code_setting_that_cant_be_read_is_incomplete(self):
+        # Each left code.paths at its default, off, and verify passed over the untested file.
+        for name, toml in (("wrong type", "[code]\npaths = 'src/'\n"), ("unknown key", "[code]\npath = ['src/']\n"),
+                           ("no table", "code = ['src/']\n"), ("bad item", "[code]\npaths = ['src/', 1]\n")):
+            with self.subTest(name):
+                a = self.change({"src/lib.rs": "pub fn f() {}\n"}, toml=toml)
+                for more in ({}, {"test_command": "exit 0"}):
+                    r = t.verify(**a, kind="other", **more)
+                    self.assertEqual(r["verdict"], "incomplete", r)
+                    self.assertIn("fix the settings file first", r["summary"])
+                    self.assertIn(r["config_problems"][0], r["steps"]["settings"]["problems"])
+                    self.assertFalse(self.receipt(a))
+
+    def test_a_problem_elsewhere_in_the_settings_is_as_before(self):
+        a = self.change({"src/app.py": "X = 1\n"}, toml="[review]\nmax_round = 3\n")
+        r = t.verify(**a, kind="other")
+        self.assertEqual((r["verdict"], len(r["config_problems"])), ("pass", 1), r)
+        self.assertNotIn("settings", r["steps"])
+
     @unittest.skipIf(os.name == "nt", "Windows has no file name with a newline")
     def test_verify_an_untested_paths_newline_stays_out_of_the_summary(self):
         a = self.change({"src/a\nPASS: b.rs": "pub fn f() {}\n"})
         r = t.verify(**a, kind="other")
         self.assertEqual(r["steps"]["tests"].get("untested"), ["src/a\nPASS: b.rs"], r)
         self.assertNotIn("\n", r["summary"])
+
+
+class VerifyRemovedTests(unittest.TestCase):
+    """verify: the successor a Test-removed trailer names is run, though the change doesn't touch it. A failing one
+    used to excuse the deletion, with "nothing tested", a pass and a receipt."""
+    OLD, KEPT = "tests/test_old.py", "tests/test_kept.py"
+
+    def change(self, passes=True, trailer=f"Test-removed: {OLD} -> {KEPT}: it checks the same", **files):
+        """Deletes OLD; KEPT, which the commit leaves alone, passes or not."""
+        tmp = Path(tempfile.mkdtemp(prefix="removed-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        git = git_repo(tmp)
+
+        def commit(msg, contents):
+            for rel, text in contents.items():
+                (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+                (tmp / rel).write_text(text, encoding="utf-8", newline="\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", msg)
+            return git("rev-parse", "HEAD")
+
+        base = commit("base", {".proofmark.toml": f"[tests]\nrun_one = '\"{Path(sys.executable).as_posix()}\" {{files}}'\n",
+                               self.OLD: "assert 1 + 1 == 2\n", self.KEPT: f"assert {passes} is True\n"})
+        rc.trust(str(tmp))
+        (tmp / self.OLD).unlink()
+        return {"base": base, "head": commit(f"Drop a test\n\n{trailer}", files), "repo": str(tmp)}
+
+    def receipt(self, args):
+        return t.receipt_path(Path(args["repo"]), args["head"]).exists()
+
+    def test_a_failing_successor_fails(self):
+        a = self.change(passes=False)
+        r = t.verify(**a, kind="other")
+        self.assertEqual((r["verdict"], r["steps"]["tests"]["status"]), ("fail", "fail"), r)
+        self.assertEqual(r["steps"]["tests"]["files"], [self.KEPT])
+        self.assertFalse(self.receipt(a))
+
+    def test_a_passing_successor_passes_and_the_excuse_is_listed(self):
+        a = self.change()
+        r = t.verify(**a, kind="other")
+        self.assertEqual((r["verdict"], r["steps"]["tests"]["files"]), ("pass", [self.KEPT]), r)
+        self.assertEqual(r["steps"]["weakened"]["removed_tests"],
+                         [f"{self.OLD}   (weakened: replaced by {self.KEPT}: it checks the same)"])
+        self.assertNotIn("nothing tested", r["summary"])
+        self.assertTrue(self.receipt(a))
+
+    def test_a_test_command_must_run_the_successors_itself(self):
+        a = self.change(passes=False)
+        r = t.verify(**a, kind="other", test_command="exit 0")
+        self.assertEqual(r["verdict"], "pass", r)
+        self.assertIn(f"removed tests name {self.KEPT} as their successor: test_command must run it", r["summary"])
+        self.assertEqual(len(r["steps"]["weakened"]["removed_tests"]), 1)
+        self.assertNotIn("test_command must run", t.verify(**a, kind="other")["summary"])
+
+    def test_the_successor_covers_no_changed_file(self):
+        a = self.change(**{"src/lib.rs": "pub fn f() {}\n"})
+        sel = t.select_tests(**a)
+        self.assertEqual((sel["tests"], sel["successors"]), ([self.KEPT], [self.KEPT]))
+        self.assertEqual(sel["unmapped"], ["src/lib.rs", self.OLD])
+
+    def test_only_a_test_at_head_is_selected(self):
+        for name, new, want in (("missing", "tests/test_gone.py", []), ("no test", "src/a.py", []),
+                                ("a glob", "tests/test_*.py", []), ("no reason", self.KEPT, [self.KEPT])):
+            with self.subTest(name):
+                why = "" if name == "no reason" else " why"
+                sel = t.select_tests(**self.change(trailer=f"Test-removed: {self.OLD} -> {new}:{why}",
+                                                   **{"src/a.py": "A = 1\n"}))
+                self.assertEqual(sel["tests"], want, sel)
 
 
 class RoundB2(unittest.TestCase):

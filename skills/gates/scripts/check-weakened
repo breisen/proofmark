@@ -10,11 +10,13 @@
 # A deleted test file has no line for a reason, so a commit in BASE..HEAD names what replaces it, in a trailer (a line
 # of the last paragraph of its message; a long reason may go on in indented lines):
 #   Test-removed: <deleted path> -> <successor path>: <reason>
-# It counts when the first path was deleted in the range, the second is a file at HEAD that tests.files matches, and
-# there is a reason. Both paths are compared literally and hold only ASCII letters, digits and . _ / + @ -: any other
-# path excuses nothing. The deletion is then printed as "<path>   (weakened: replaced by <successor>: <reason>)", and
-# the file's own assertions are left out of the count. Assertions the successor adds in their place don't make up for
-# ones removed from another file.
+# git reads the key, "Test-removed", without regard to case. The trailer counts when the first path was deleted in the
+# range, the second is a file at HEAD that tests.files matches, with at least one line tests.assert_pattern matches
+# (when that is set), and there is a reason, of which the report shows 300 characters. Both paths are compared
+# literally and hold only ASCII letters, digits and . _ / + @ -: any other path excuses nothing. The deletion is then
+# printed as "<path>   (weakened: replaced by <successor>: <reason>)", and
+# the file's own assertions are left out of the count. Assertions other test files gained count as their replacement
+# first, so only what is left over makes up for ones removed from a file that was kept.
 #
 # Run it in the repository. Its settings come from the project's .proofmark.toml, read with proofmark_config.py beside
 # this script (Python 3.11+: $PROOFMARK_PYTHON, else python3, else python): tests.dirs and tests.files (the changed files
@@ -74,15 +76,22 @@ if trailers and files_rx and tests:
     at_head = {x.split("\t", 1)[1] for x in gitz("ls-tree", "-r", "-z", "--full-tree", sys.argv[4])
                if x.startswith("100")}
     shape = re.compile(r"([A-Za-z0-9._/+@-]+) -> ([A-Za-z0-9._/+@-]+): (.+)", re.S)
+    def asserts(path):  # read with grep -E, as the count below reads the pattern
+        rx = c.get("tests.assert_pattern")
+        if not rx:
+            return True
+        g = subprocess.run(["git", "show", sys.argv[4] + ":" + path], capture_output=True)
+        return g.returncode == 0 and subprocess.run(["grep", "-cE", "-e", rx], input=g.stdout,
+                                                    capture_output=True).returncode == 0
     for x in trailers:
         m = shape.fullmatch(x)
         why = " ".join(m[3].split()) if m else ""
-        if why and why.isprintable() and m[1] in deleted and m[2] in at_head and files_rx.search(m[2]):
-            removed.setdefault(m[1], (m[2], why))
+        if (why and why.isprintable() and m[1] in deleted and m[2] in at_head and files_rx.search(m[2])
+                and asserts(m[2])):
+            removed.setdefault(m[1], (m[2], why[:300]))
 out("removed", [f"{p}   (weakened: replaced by {s}: {why})" for p, (s, why) in removed.items()])
 out("removed_not", [":(exclude,literal)" + p for p in removed])
 out("removed_only", [":(literal)" + p for p in removed])
-out("successors", [":(literal)" + s for s in dict.fromkeys(s for s, _ in removed.values())])
 code = c.get("code.paths") or (["."] + [":(exclude)" + p for p in c.get("tests.dirs") + c.get("docs.paths")]
                                + [":(exclude,literal)" + p for p in changed])
 out("tests_dirs", tests)
@@ -351,14 +360,30 @@ if [ -n "$tests_dirs" ] && [ -n "$assert_re" ]; then
   minus=$(asserts - $tests_dirs $removed_not)
   plus=$(asserts + $tests_dirs $removed_not)
   if [ -n "$removed" ]; then
-    # What the successors gained replaces the deleted files' assertions first; only the rest can offset other files.
+    # What the other test files gained, net per file, replaces the deleted files' assertions first, whichever file the
+    # trailer names; only the rest can offset a loss elsewhere. Each changed line comes as "<file number> <sign>
+    # <text>", its file told by the hunk sizes, so a line that looks like a header moves nothing.
     own=$(asserts - $removed_only)
-    gained=0
-    for s in $successors; do
-      p=$(asserts + "$s")
-      m=$(asserts - "$s")
-      [ "$p" -le "$m" ] || gained=$((gained + p - m))
-    done
+    lines=$(git diff -U0 --no-renames "$base" "$head" -- $tests_dirs $removed_not | awk '
+      left > 0 && /^[-+]/ {
+        left--
+        s = substr($0, 1, 1)
+        if (length($0) > 1 && substr($0, 2, 1) != s) print f, s, substr($0, 2)
+        next
+      }
+      left > 0 { next }
+      /^diff --git / { f++ }
+      /^@@ / {
+        a = split($2, o, ",")
+        b = split($3, n, ",")
+        left = (a > 1 ? o[2] : 1) + (b > 1 ? n[2] : 1)
+      }')
+    at=$(printf '%s\n' "$lines" | cut -d' ' -f3- | grep -anE "$assert_re") || [ $? -eq 1 ] || bad_re
+    gained=$(printf '%s\n' "$at" "" "$lines" | awk '
+      !rest && $0 == "" { rest = 1; next }
+      !rest { is[$0 + 0] = 1; next }
+      { i++; if (i in is) net[$1] += ($2 == "+" ? 1 : -1) }
+      END { for (f in net) if (net[f] > 0) g += net[f]; print g + 0 }')
     [ "$gained" -le "$own" ] || gained=$own
     plus=$((plus - gained))
   fi

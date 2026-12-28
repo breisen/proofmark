@@ -964,8 +964,9 @@ def _fix_commits(r: Path, cfg: rc.Config, b: str, h: str, fix_commits: list[str]
     return sorted(out, key=lambda x: in_range.index(x[0]))
 
 
-# Terminal escape sequences: CSI (colours), OSC (links, ended by BEL or ESC and a backslash), and the short ones.
-ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[0-~])")
+# Terminal escape sequences: CSI (colours), OSC (links, ended by BEL or ESC and a backslash, on one line: a cut-off one
+# must not take the lines after it along), and the short ones.
+ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)|[ -/]*[0-~])")
 BUILD_KEY = "tests.build_failure_pattern"
 
 

@@ -39,12 +39,12 @@ batch only when its tasks depend on each other.
 ## At "verification before completion"
 
 The command that proves "done" is these, not only the suite. `verify` runs steps 1 to 3 in one call (`kind` fix,
-feature or other, base the branch point) and returns a one-line verdict with each step's failures; call the tools one
-by one only to look closer at a step.
+feature or other, base the branch point) and returns a one-line verdict with each step's failures; call the tools
+alone only to look closer at a step.
 
 1. `select_tests` from the branch point to HEAD, then run each of its `commands`. Capture the exit code; never judge a
-   run piped into `tail` or `grep`. Report unmapped paths as not run; those in
-   `code.paths` leave `verify` incomplete.
+   run piped into `tail` or `grep`. Report unmapped paths as not run, with the
+   reason; those in `code.paths` leave `verify` incomplete.
 2. A bug fix: `revert_proof` (the test, not the build, fails with the fix reverted, passes restored). A feature:
    `test_first` with the branch point as `base` (the test was committed alone first and failed there). Copy the tool's
    proof line into your report. When tasks' tests and fixes interleave, `verify`'s proof is incomplete: pass `verify` or

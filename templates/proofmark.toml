@@ -54,7 +54,8 @@
 
 #[code]
 # Source paths for self-check scans and check-weakened's broad-except scan. Empty: every path not in tests or docs.
-# Once set, verify is incomplete, not a pass, for changed code here that no test covers (unless given a test_command).
+# Once set, verify is incomplete, not a pass, for changed code here that no test covers, unless long_check.paths covers
+# it or verify is given a test_command.
 #paths = []
 # What a broad catch looks like on an added source line (check-weakened). The default is Python's; "" turns the scan
 # off. For JavaScript or TypeScript, e.g. broad_catch_pattern = 'catch *\([^)]*\) *\{ *\}|catch *\{'
@@ -77,7 +78,8 @@
 # The same, when an added line in a matching path matches `lines`: {paths, lines, tests, why}.
 #line_rules = []
 # select_tests also lists every test file that names a changed file, by its path or its file name as a whole word
-# (a test that reads www/js/app.js's source). false turns it off.
+# (a test that reads www/js/app.js's source). A file name several files share (lib.rs, index.js) still picks the test,
+# but doesn't count as covering the file: name its path, or map it. false turns it off.
 #mentions = true
 # How check-weakened counts assertions.
 #assert_pattern = '(self\.assert|\bassert\b|expect\()'

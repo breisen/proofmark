@@ -13,6 +13,9 @@ version is 0.x, a minor version may break them, and the entry says how.
 - `verify` is `incomplete`, with no receipt for the push gate, when changed code has no test: no test file maps to it
   and `long_check.paths` doesn't cover it. It used to pass with "nothing tested". `steps.tests.untested` lists the
   paths; map a test to them, or pass `test_command`. Only for a project that sets `code.paths` itself.
+- `tests.mentions`: a test that names a changed file only by a file name several files share (`lib.rs`, `index.js`) is
+  still selected and run, but no longer counts as covering it: the file stays in `unmapped` unless a map, a rule or a
+  mention by path covers it.
 
 ## 0.13.4 - 2026-12-22
 

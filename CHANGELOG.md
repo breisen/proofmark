@@ -8,7 +8,8 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 - `tests.build_failure_pattern`: a regex for what a failed build prints, for compiled languages. When it matches a run
   that should show a failing test, `revert_proof`, `revert_proofs`, `test_first` and `verify` say the code didn't build
-  and no test ran, instead of counting it as red. Off (`""`) by default.
+  and no test ran, instead of counting it as red. Colour codes in the output are ignored, and while the pattern isn't
+  a valid regex nothing is proved. Off (`""`) by default.
 
 ## 0.13.4 - 2026-12-22
 

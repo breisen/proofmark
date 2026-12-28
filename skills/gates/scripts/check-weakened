@@ -44,7 +44,7 @@ done
 # The settings, as shell assignments: one Python start for all of them. Lists come one item per line.
 here=$(dirname "$(printf '%s' "$0" | tr '\\' '/')")
 cfg_prog='
-import json, math, re, shlex, subprocess, sys
+import json, math, os, re, shlex, subprocess, sys
 sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 sys.path.insert(0, sys.argv[1])
 import proofmark_config as rc
@@ -81,7 +81,9 @@ if trailers and files_rx and tests:
         if not rx:
             return True
         g = subprocess.run(["git", "show", sys.argv[4] + ":" + path], capture_output=True)
-        return g.returncode == 0 and subprocess.run(["grep", "-cE", "-e", rx], input=g.stdout,
+        # The pattern goes through the environment: as an argument from a Windows Python, Git Bash strips its backslashes.
+        return g.returncode == 0 and subprocess.run(["sh", "-c", "grep -cE -e \"$ASSERT_RE\""], input=g.stdout,
+                                                    env={**os.environ, "ASSERT_RE": rx},
                                                     capture_output=True).returncode == 0
     for x in trailers:
         m = shape.fullmatch(x)

@@ -6,6 +6,8 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+## 0.14.0 - 2026-12-28
+
 - `tests.build_failure_pattern`: a regex for what a failed build prints, for compiled languages. When it matches a run
   that should show a failing test, `revert_proof`, `revert_proofs`, `test_first` and `verify` say the code didn't build
   and no test ran, instead of counting it as red. Colour codes in the output are ignored, and while the pattern isn't

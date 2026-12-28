@@ -760,6 +760,19 @@ parallel = 2
                                                                          repo=prop["path"])["flags"]))
         self.assertEqual(t.self_check(**{k: f[k] for k in ("base", "head")}, repo=f["path"])["flags"], [])
 
+    def test_proptest_counts_as_a_property_test(self):
+        for line in ("proptest! {", "prop_assert_eq!(a, b);", "#[quickcheck]"):
+            with self.subTest(line=line):
+                f = configured(self, "fix", "[tests]\ndirs = ['tests/']\nfiles = '^tests/.*\\.(py|rs)$'\n"
+                                            "property_paths = '^src/app'\n")
+                git = lambda *a: subprocess.run(["git", *a], cwd=f["path"], check=True, capture_output=True)
+                flags = lambda: t.self_check(f["base"], "HEAD", repo=f["path"])["flags"]
+                self.assertTrue(any("property-style" in x for x in flags()))
+                (Path(f["path"]) / "tests" / "props.rs").write_text(line + "\n", encoding="utf-8", newline="\n")
+                git("add", "tests/props.rs")
+                git("commit", "-q", "-m", "a property test")
+                self.assertEqual(flags(), [])
+
     def test_selfcheck_notes_reach_self_check_for_classes_that_apply(self):
         toml = '[selfcheck.notes]\nFAIL = "Refuse on a bad parse."\nA11Y = "Works at 375 px."\n'
         f = configured(self, "fix", toml)

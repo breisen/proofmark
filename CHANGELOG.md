@@ -16,6 +16,10 @@ version is 0.x, a minor version may break them, and the entry says how.
 - `tests.mentions`: a test that names a changed file only by a file name several files share (`lib.rs`, `index.js`) is
   still selected and run, but no longer counts as covering it: the file stays in `unmapped` unless a map, a rule or a
   mention by path covers it.
+- `check_weakened`: a removed test file can name its successor, in a commit trailer in the range:
+  `Test-removed: <deleted path> -> <successor path>: <reason>`. Its deletion is then excused and its own assertions
+  aren't counted. Before, a deleted file had nowhere to put a reason, so replacing a test file never passed.
+- `self_check` knows Rust's property tests: `proptest`, `prop_assert` and `quickcheck`.
 
 ## 0.13.4 - 2026-12-22
 

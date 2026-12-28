@@ -7,6 +7,15 @@
 # it, or a line in the report), or it is a blocking finding. Exit 1 when there are hits, 0 when none. Local only: no
 # network, no hooks.
 #
+# A deleted test file has no line for a reason, so a commit in BASE..HEAD names what replaces it, in a trailer (a line
+# of the last paragraph of its message; a long reason may go on in indented lines):
+#   Test-removed: <deleted path> -> <successor path>: <reason>
+# It counts when the first path was deleted in the range, the second is a file at HEAD that tests.files matches, and
+# there is a reason. Both paths are compared literally and hold only ASCII letters, digits and . _ / + @ -: any other
+# path excuses nothing. The deletion is then printed as "<path>   (weakened: replaced by <successor>: <reason>)", and
+# the file's own assertions are left out of the count. Assertions the successor adds in their place don't make up for
+# ones removed from another file.
+#
 # Run it in the repository. Its settings come from the project's .proofmark.toml, read with proofmark_config.py beside
 # this script (Python 3.11+: $PROOFMARK_PYTHON, else python3, else python): tests.dirs and tests.files (the changed files
 # it names count as tests too), tests.assert_pattern, tests.skip_patterns, code.paths (empty: every path outside the
@@ -33,7 +42,7 @@ done
 # The settings, as shell assignments: one Python start for all of them. Lists come one item per line.
 here=$(dirname "$(printf '%s' "$0" | tr '\\' '/')")
 cfg_prog='
-import json, math, shlex, subprocess, sys
+import json, math, re, shlex, subprocess, sys
 sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 sys.path.insert(0, sys.argv[1])
 import proofmark_config as rc
@@ -48,6 +57,32 @@ if files_rx:
     changed = [p for p in d.stdout.split("\0") if p and "\n" not in p and files_rx.search(p)]
 own = ":(exclude,literal)" + rc.FILENAME
 tests = c.get("tests.dirs") + [":(literal)" + p for p in changed]
+def gitz(*args):
+    g = subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return g.stdout.split("\0") if g.returncode == 0 else []
+# The Test-removed trailers that count: deleted path -> (successor, reason). The agent being checked writes them, so
+# anything unclear is no match, and a reason is one printable line: a line break in it could forge the report.
+removed = {}
+trailers = gitz("log", "--no-show-signature", "--encoding=UTF-8",
+                "--format=%(trailers:key=Test-removed,valueonly,unfold,separator=%x00)%x00",
+                sys.argv[3] + ".." + sys.argv[4], "--")
+trailers = [x.strip() for x in trailers if x.strip()]
+if trailers and files_rx and tests:
+    deleted = set(gitz("diff", "--diff-filter=D", "--name-only", "--no-renames", "-z", sys.argv[3], sys.argv[4],
+                       "--", *tests))
+    # Regular files only: "<mode> blob <sha><TAB><path>", where a symlink has mode 120000.
+    at_head = {x.split("\t", 1)[1] for x in gitz("ls-tree", "-r", "-z", "--full-tree", sys.argv[4])
+               if x.startswith("100")}
+    shape = re.compile(r"([A-Za-z0-9._/+@-]+) -> ([A-Za-z0-9._/+@-]+): (.+)", re.S)
+    for x in trailers:
+        m = shape.fullmatch(x)
+        why = " ".join(m[3].split()) if m else ""
+        if why and why.isprintable() and m[1] in deleted and m[2] in at_head and files_rx.search(m[2]):
+            removed.setdefault(m[1], (m[2], why))
+out("removed", [f"{p}   (weakened: replaced by {s}: {why})" for p, (s, why) in removed.items()])
+out("removed_not", [":(exclude,literal)" + p for p in removed])
+out("removed_only", [":(literal)" + p for p in removed])
+out("successors", [":(literal)" + s for s in dict.fromkeys(s for s, _ in removed.values())])
 code = c.get("code.paths") or (["."] + [":(exclude)" + p for p in c.get("tests.dirs") + c.get("docs.paths")]
                                + [":(exclude,literal)" + p for p in changed])
 out("tests_dirs", tests)
@@ -238,6 +273,11 @@ fi
 
 if [ -n "$tests_dirs" ]; then
   gone=$(git diff --diff-filter=D --name-only "$base" "$head" -- $tests_dirs)
+  # The replaced ones with their reason, including any git paired with another file as a rename; then the rest.
+  [ -z "$removed" ] || gone=$(printf '%s\n' "$removed" "" "$gone" | awk '
+    !rest && $0 == "" { rest = 1; next }
+    !rest { print; split($0, w, " "); told[w[1]] = 1; next }
+    $0 != "" && !($0 in told)')
   [ -z "$gone" ] || say "Test files deleted:
 $gone
 "
@@ -302,10 +342,26 @@ fi
 if [ -n "$tests_dirs" ] && [ -n "$assert_re" ]; then
   # grep -c exits 1 when it counts nothing; 2 means it couldn't read the pattern, which must not pass as "0".
   bad_re() { echo "check-weakened: grep -E can't read tests.assert_pattern: $assert_re" >&2; exit 2; }
-  minus=$(git diff -U0 "$base" "$head" -- $tests_dirs | grep -E '^-[^-]' | cut -c2- | grep -cE "$assert_re") ||
-    [ $? -eq 1 ] || bad_re
-  plus=$(git diff -U0 "$base" "$head" -- $tests_dirs | grep -E '^\+[^+]' | cut -c2- | grep -cE "$assert_re") ||
-    [ $? -eq 1 ] || bad_re
+  asserts() {  # asserts SIGN PATHSPEC...: the assertion lines the diff adds (+) or removes (-) there
+    sign=$1
+    shift
+    git diff -U0 ${removed:+--no-renames} "$base" "$head" -- "$@" | grep -E "^[$sign][^$sign]" | cut -c2- |
+      grep -cE "$assert_re" || [ $? -eq 1 ] || bad_re
+  }
+  minus=$(asserts - $tests_dirs $removed_not)
+  plus=$(asserts + $tests_dirs $removed_not)
+  if [ -n "$removed" ]; then
+    # What the successors gained replaces the deleted files' assertions first; only the rest can offset other files.
+    own=$(asserts - $removed_only)
+    gained=0
+    for s in $successors; do
+      p=$(asserts + "$s")
+      m=$(asserts - "$s")
+      [ "$p" -le "$m" ] || gained=$((gained + p - m))
+    done
+    [ "$gained" -le "$own" ] || gained=$own
+    plus=$((plus - gained))
+  fi
   [ "$minus" -le "$plus" ] || say "More assertions removed than added in the test folders: -$minus +$plus (a loosened or dropped check?)"
 fi
 

@@ -250,13 +250,13 @@ def _is_doc(cfg: rc.Config, p: str) -> bool:
 
 def _is_code(cfg: rc.Config, p: str) -> bool:
     """Source code: code.paths when the project sets it, else every path that isn't a test (tests.dirs or tests.files)
-    or under docs.paths (the same rule check-weakened uses). "." in code.paths is the whole repository, as git reads
-    it. The project's .proofmark.toml is settings, never code."""
+    or under docs.paths (the same rule check-weakened uses). "." in code.paths is the whole repository, tests and docs
+    aside. The project's .proofmark.toml is settings, never code."""
     if p == rc.FILENAME:
         return False
     paths = cfg.get("code.paths")
-    if paths:
-        return "." in paths or "./" in paths or _in_paths(p, paths)
+    if paths and "." not in paths and "./" not in paths:
+        return _in_paths(p, paths)
     return not (_is_test(cfg, p) or _is_doc(cfg, p))
 
 

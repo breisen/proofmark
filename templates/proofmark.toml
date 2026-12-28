@@ -57,7 +57,8 @@
 # Once set, verify is incomplete, not a pass, for changed code here that no test covers, unless long_check.paths covers
 # it or verify is given a test_command. An entry is a folder ("src" or "src/"), a file ("build.rs"), "." for the whole
 # repository, or a glob that matches the files themselves: "crates/*/src/**" (* stays in one folder, ** spans folders),
-# or with no / a file name in any folder ("*.rs"). Tests and docs under it are never counted as untested code.
+# or with no / a file name in any folder ("*.rs"). Tests and docs under it are never counted as untested code:
+# tests.dirs wins, so with tests beside the code, leave the code's folder out of tests.dirs and let tests.files name them.
 #paths = []
 # What a broad catch looks like on an added source line (check-weakened). The default is Python's; "" turns the scan
 # off. For JavaScript or TypeScript, e.g. broad_catch_pattern = 'catch *\([^)]*\) *\{ *\}|catch *\{'

@@ -1550,6 +1550,11 @@ class VerifyUntestedCode(unittest.TestCase):
                                  ("incomplete", ["main.rs", "src/lib.rs"]), r)
                 self.assertFalse(self.receipt(a))
 
+    def test_a_dot_in_code_paths_leaves_tests_and_docs_what_they_are(self):
+        cfg = t.rc.load(Path(self.change({"src/lib.rs": "pub fn f() {}\n"}, toml='[code]\npaths = ["."]\n')["repo"]))
+        self.assertEqual({p: t._is_code(cfg, p) for p in ("src/lib.rs", "tests/test_app.py", "docs/usage.md")},
+                         {"src/lib.rs": True, "tests/test_app.py": False, "docs/usage.md": False})
+
     def test_tests_and_docs_inside_code_paths_are_not_untested_code(self):
         a = self.change({"tests/helper.py": "H = 1\n", "docs/usage.md": "u\n"},
                         toml='[code]\npaths = ["tests/", "docs/"]\n')

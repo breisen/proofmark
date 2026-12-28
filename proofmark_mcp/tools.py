@@ -27,6 +27,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated, Any
@@ -792,19 +793,21 @@ def _naming_tests(repo: Path, head: str, sources: list[str], test_files: list[st
 
 def select_tests(base: Base, head: Head, repo: Repo = None) -> dict[str, Any]:
     """The test files a diff touches, from the project's tests.files, tests.map, tests.rules and tests.line_rules, plus
-    (tests.mentions) each test file that names a changed file; only files that exist at head. `command` is one
-    tests.run_one call with every test in {files}; `commands` has one tests.run_one call per test file. A run_one that
-    takes one file (`python {files}`) runs only the first test in `command`, so run each of `commands` (verify does).
-    Paths long_check.paths covers get a `long_check` note. While the .proofmark.toml is untrusted the tests are listed
-    but `command` is None, `commands` empty, and `trust` says why. Refuses a head not built on the base."""
+    (tests.mentions) each test file that names a changed file (a file name several files share leaves it unmapped);
+    only files that exist at head. `command` is one tests.run_one call with every test in {files}; `commands` has one
+    tests.run_one call per test file. A run_one that takes one file (`python {files}`) runs only the first test in
+    `command`, so run each of `commands` (verify does). Paths long_check.paths covers get a `long_check` note. While
+    the .proofmark.toml is untrusted the tests are listed but `command` is None, `commands` empty, and `trust` says
+    why. Refuses a head not built on the base."""
     # How each setting picks: a changed file that tests.files calls a test runs itself; tests.map turns a source path
     # into test files (by default src/x.py or x.py gives tests/**/test_x*.py); tests.rules name tests for matching
     # paths, and tests.line_rules for matching paths with a matching added line; tests.mentions (on by default) lists
-    # a test file that names a changed file by its path or its file name as a whole word. CI judges the full suite.
+    # a test file that names a changed file by its path or its file name as a whole word; a file name that several files
+    # at head share picks the test but leaves the path unmapped. CI judges the full suite.
     r = resolve_repo(repo)
     _built_on(r, _commit(r, base), _commit(r, head), base, head)
     cfg = _cfg(r)
-    at_head = sorted(set(git(r, "ls-tree", "-r", "--name-only", head).splitlines()))
+    at_head = sorted({x for x in git(r, "ls-tree", "-r", "-z", "--name-only", head).split("\0") if x})
     changed = _changed(r, base, head)
     reasons: dict[str, list[str]] = {}
     unmapped: list[str] = []
@@ -824,8 +827,10 @@ def select_tests(base: Base, head: Head, repo: Repo = None) -> dict[str, Any]:
     sources = [p for p in changed if not (files_rx and files_rx.search(p)) and p != rc.FILENAME]
     test_files = [x for x in at_head if files_rx and files_rx.search(x)]
     named = _naming_tests(r, head, sources, test_files) if cfg.get("tests.mentions") else {}
+    names_at_head = Counter(x.rsplit("/", 1)[-1] for x in at_head)
     for p in changed:
         hit = False
+        file_name = p.rsplit("/", 1)[-1]
         is_test = bool(files_rx and files_rx.search(p))
         if is_test:
             hit = add(p, "changed test file")
@@ -845,7 +850,9 @@ def select_tests(base: Base, head: Head, repo: Repo = None) -> dict[str, Any]:
                     for t in rule["tests"]:
                         hit = add(t, rule["why"] or f"{p} adds a line that tests.line_rules names") or hit
         for test, name in named.get(p, []):
-            hit = add(test, f"names {p}" if name == p else f"names {name} ({p} changed)") or hit
+            found = add(test, f"names {p}" if name == p else f"names {name} ({p} changed)")
+            # A bare name several files share (lib.rs, index.js) may mean another one: its test runs, but covers nothing.
+            hit = (found and (name != file_name or names_at_head[file_name] == 1)) or hit
         if not hit and not (long_rx and long_rx.search(p)) and p != rc.FILENAME:  # settings, not code
             unmapped.append(p)
     tests = sorted(reasons)
@@ -879,8 +886,9 @@ def select_tests(base: Base, head: Head, repo: Repo = None) -> dict[str, Any]:
                                  "once per combined branch.")
         out["long_check_paths"] = long_hits
     if unmapped:
-        out["note"] = ("unmapped paths have no test file in tests.map, tests.rules or tests.line_rules, and no test names them; say so in the "
-                       "report (not run, with the reason)")
+        out["note"] = ("unmapped paths have no test file in tests.map, tests.rules or tests.line_rules, "
+                       "and no test names them by path or by a file name only they have; say so in the report (not "
+                       "run, with the reason)")
     return _noted(out, cfg)
 
 
@@ -1400,7 +1408,8 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
     `steps` with each step's status and failures. Where the project sets code.paths, changed code no test maps to is
     incomplete too (steps.tests.untested) unless test_command is given. A kind "fix" range where a tests-only commit
     follows a code commit leaves the proof incomplete unless fix_commits names one fix's commits; a pass then says
-    which other fixes need their own proof. self_check and the long-check parts are still yours. Refuses a head not built on the base."""
+    which other fixes need their own proof. self_check and the long-check parts are still yours. Refuses a head not
+    built on the base."""
     # Reverting every fix of an interleaved range at once proves no single one, hence "incomplete". A step's status is
     # pass, fail, incomplete, not run or none; a failure or the proof line comes with it.
     if kind not in ("fix", "feature", "other"):

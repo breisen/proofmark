@@ -605,6 +605,48 @@ class BuildFailure(Repo):
                     self.assertIn("tests.build_failure_pattern", r["config_problems"][0])
                 self.git("rm", "-q", "tests/check.sh")
 
+    def test_a_tests_setting_that_cant_be_read_proves_nothing(self):
+        # Each left build_failure_pattern off, or the settings that say which files are tests at their defaults.
+        run_one = '[tests]\nrun_one = "sh tests/run.sh {files}"\n'
+        for name, toml in (("unknown key", run_one + "build_failure_patern = 'x'\n"), ("no table", "tests = 1\n"),
+                           ("not TOML", run_one + "= broken\n")):
+            with self.subTest(name):
+                self.start(source="stub\n")
+                self.write(".proofmark.toml", toml)
+                self.base = self.commit("settings")
+                rc.clear_cache()
+                self.finish(source=f"feature {name}\n")
+                for r in (self.run_revert(), self.run_first()):
+                    self.assertFalse(r["proved"], r)
+                    self.assertEqual(len(r["problems"]), 1, r["problems"])
+                    self.assertIn("fix the settings file first", r["line"])
+                    self.assertIn(r["config_problems"][0], r["line"])
+                batch = t.revert_proofs([{"base": self.base, "head": "HEAD", "test_command": BUILD_CMD}],
+                                        repo=str(self.path))
+                self.assertFalse(batch["proved_all"], batch)
+                r = t.verify(self.base, "HEAD", kind="other", test_command=BUILD_CMD, repo=str(self.path))
+                self.assertEqual(r["verdict"], "incomplete", r)
+                self.assertIn("fix the settings file first", r["summary"])
+                self.git("rm", "-q", "tests/check.sh")
+
+    def test_an_unreadable_pattern_leaves_verify_incomplete(self):
+        self.start(source="stub\n", pattern="build_failure_pattern = '('\n")
+        self.finish()
+        r = t.verify(self.base, "HEAD", kind="other", test_command=BUILD_CMD, repo=str(self.path))
+        self.assertEqual(r["verdict"], "incomplete", r)
+
+    def test_a_problem_in_the_code_table_leaves_a_proof_alone(self):
+        self.start(source="stub\n", pattern=BUILD_PATTERN + "[code]\npath = ['src/']\n")
+        self.finish()
+        self.assertTrue(self.run_revert()["proved"])
+        self.assertTrue(self.run_first()["proved"])
+
+    def test_a_failed_build_says_to_verify_the_stub_too(self):
+        self.start()
+        self.finish()
+        for r in (self.run_revert(), self.run_first()):
+            self.assertIn("verify, kind other, from the branch point", r["line"])
+
     def test_verify_says_the_build_failed(self):
         self.start()
         self.finish()
@@ -616,6 +658,45 @@ class BuildFailure(Repo):
                                  ("fail", "pass", "fail"), r)
                 self.assertIn(want, r["summary"])
                 self.assertIn(STUB_ADVICE, r["summary"])
+
+
+@unittest.skipIf(os.name == "nt", "Windows has no file name with a double quote")  # weakened: no such file there
+class QuotedNames(Repo):
+    """git quotes a name with a double quote in its plain lists, so it matched no name read another way."""
+
+    def test_a_base_file_with_a_quote_is_put_back_not_deleted(self):
+        # Taken for a file the fix added, it was removed for the red run: the test then failed for want of the file.
+        name = 'src/a"b.py'
+        self.write("tests/check.sh", f"test -f '{name}'\n")
+        self.write(name, "old\n")
+        base = self.commit("base")
+        self.write(name, "new\n")
+        self.commit("fix")
+        r = t.revert_proof(base, "HEAD", "sh tests/check.sh", repo=str(self.path))
+        self.assertFalse(r["proved"], r)
+        self.assertEqual((r["reverted"]["exit"], r["caveats"]), (0, ["no test file changed in this diff; the proof "
+                                                                    "uses an existing test"]))
+        self.assertIn("doesn't bite", r["line"])
+
+    def test_test_first_reads_a_test_with_a_quote(self):
+        name = 'tests/check"a.sh'
+        self.write("app.src", "old\n")
+        base = self.commit("base")
+        self.write(name, "grep -q feature app.src\ntrue\n")
+        self.commit("test")
+        self.write("app.src", "feature\n")
+        self.commit("code")
+        run = lambda: t.test_first(base, "HEAD", "sh tests/check*.sh", repo=str(self.path))
+        r = run()
+        self.assertTrue(r["proved"], r)
+        self.assertEqual(r["test_files"], [name])
+        self.write(name, "true\n")
+        self.commit("cut it down")
+        self.assertIn(f"the test changed after the code: {name} lost lines", run()["line"])
+        (self.path / name).unlink()
+        self.write("tests/check.sh", "true\n")
+        self.commit("replace it")
+        self.assertIn(f"{name} (deleted) lost lines", run()["line"])
 
 
 class RevertProofSymlink(Repo):

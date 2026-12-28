@@ -77,7 +77,7 @@ NA_REASONS = {
     "TEST": "only docs or tests changed",
 }
 PROPERTY_TEST = re.compile(r"hypothesis|@given|for .* in .*(cases|samples|inputs)|random|roundtrip|round_trip|twice|never_raises|"
-                           r"malformed|fuzz", re.I)
+                           r"malformed|fuzz|proptest|prop_assert|quickcheck", re.I)
 
 # The lines check-weakened prints above each group of hits.
 HEADERS = re.compile(r"^(Skips or suppressions added|CI commands whose failure is ignored|Broad excepts added|Test files deleted|"
@@ -694,7 +694,8 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
     CI, broad catches in source code, deleted test files or more assertions removed than added, removed CI lines,
     Python AST shortcuts in changed .py files (and any it couldn't parse), a loosened coverage ratchet, and any change
     to .proofmark.toml (the owner merges those; no reason excuses one). A hit whose line carries `weakened: <reason>`
-    is excused; every other hit blocks until the report gives its reason."""
+    is excused (a deleted test: a commit trailer `Test-removed: <path> -> <successor test>: <reason>`); every other
+    hit blocks until the report gives its reason."""
     # The settings each scan uses: tests.skip_patterns, ci.paths, code.broad_catch_pattern in code.paths,
     # tests.assert_pattern in tests.dirs and tests.files. The coverage ratchet counts as loosened when the baseline
     # (coverage.baseline_file) is lowered, made unreadable or deleted while base had one, or base's coverage settings

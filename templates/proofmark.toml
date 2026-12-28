@@ -84,6 +84,10 @@
 #skip_patterns = ["@skip", "pytest.mark.skip", '\.skip\(', "xfail"]
 # Parser, importer, upload and normaliser paths whose diffs get one property-style test (the TEST class). Empty: none.
 #property_paths = '(pars(e|er|ing)|import(er|s)?[/._]|upload|normali[sz])'
+# For a compiled language: what a failed build prints (a regex; ^ and $ match at each line). revert_proof and test_first
+# search a failing run's whole output for it, and a match isn't a failing test: no test ran. Empty: any failure counts.
+# For Rust, e.g. build_failure_pattern = '^error: could not compile'
+#build_failure_pattern = ""
 # Which tests cover a source file: `source` is a regex with a (?P<name>...) group, `tests` a glob with {name}.
 # Add one [[tests.map]] block per rule. The default maps only Python files; other languages need their own, e.g.
 # source = '^src/(.*/)?(?P<name>\w+)\.[jt]s$' and tests = "test/**/{name}.test.[jt]s".

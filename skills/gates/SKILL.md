@@ -44,9 +44,9 @@ by one only to look closer at a step.
 
 1. `select_tests` from the branch point to HEAD, then run each of its `commands`. Capture the exit code; never judge a
    run piped into `tail` or `grep`. Unmapped paths are reported as not run, with the reason.
-2. A bug fix: `revert_proof` (the test fails with the fix reverted, passes restored). A feature: `test_first` with
-   the branch point as `base` (the test was committed alone first and failed there). Copy the tool's proof line into
-   your report. When tasks' tests and fixes interleave, `verify`'s proof is incomplete: pass `verify` or
+2. A bug fix: `revert_proof` (the test, not the build, fails with the fix reverted, passes restored). A feature:
+   `test_first` with the branch point as `base` (the test was committed alone first and failed there). Copy the tool's
+   proof line into your report. When tasks' tests and fixes interleave, `verify`'s proof is incomplete: pass `verify` or
    `revert_proof` the fix's `fix_commits`, or prove a batch's fixes with one `revert_proofs` call, which runs them in
    parallel.
 3. `check_weakened` from the branch point. An unexcused hit blocks: fix it, or give its reason on the line as

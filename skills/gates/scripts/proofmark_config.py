@@ -104,6 +104,7 @@ DEFAULTS: dict[str, Any] = {
         "assert_pattern": r"(self\.assert|\bassert\b|expect\()",
         "skip_patterns": ["@skip", "pytest.mark.skip", r"\.skip\(", "xfail"],
         "property_paths": INPUT_PATHS,
+        "build_failure_pattern": "",
     },
     "long_check": {
         "command": "",
@@ -253,6 +254,7 @@ SCHEMA: dict[str, str] = {
     "tests.assert_pattern": "ere",
     "tests.skip_patterns": "list[ere-awk]",
     "tests.property_paths": "regex",
+    "tests.build_failure_pattern": "regex",
     "long_check.command": "str",
     "long_check.list_parts": "str",
     "long_check.parallel": "int>=1",

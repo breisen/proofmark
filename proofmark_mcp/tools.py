@@ -955,6 +955,15 @@ def _fix_commits(r: Path, cfg: rc.Config, b: str, h: str, fix_commits: list[str]
     return sorted(out, key=lambda x: in_range.index(x[0]))
 
 
+def _didnt_build(cfg: rc.Config, run: dict[str, Any], whole: str) -> bool:
+    """Did this failed run's whole output say the code didn't build (tests.build_failure_pattern)? Then no test ran."""
+    pattern = cfg.get("tests.build_failure_pattern")
+    return bool(pattern) and run["exit"] not in (0, None) and re.search(pattern, whole, re.M) is not None
+
+
+BUILD_FIRST = "so no test ran: make the test compile without the fix (commit a stub first and use it as base)"
+
+
 def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo = None, timeout: Timeout = 600,
                  fix_commits: Annotated[list[str] | None, Field(description=(
                      "one fix's commits in base..head, when tasks' tests and fixes interleave: only their non-test "
@@ -962,9 +971,10 @@ def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo =
                      "lines (name it too) or a tests-only commit comes between them (prove each fix on its own)"))] = None
                  ) -> dict[str, Any]:
     """Prove a fix's test bites, in a temporary worktree (the working tree is never touched): with every non-test file
-    the diff changed put back to its base version, the test command must fail; at head it must pass. With
-    fix_commits, one fix's commits, only those are reverted. Tests are the files under tests.dirs or matching
-    tests.files. Returns the REVERT PROOF line for the report. Refuses a head not built on the base."""
+    the diff changed put back to its base version, the test command must fail (a failed build,
+    tests.build_failure_pattern, isn't that); at head it must pass. With fix_commits, one fix's commits, only those
+    are reverted. Tests are the files under tests.dirs or matching tests.files. Returns the REVERT PROOF line for the
+    report. Refuses a head not built on the base."""
     # Without fix_commits, files the diff added are removed for the red run. With fix_commits every test stays as it is
     # at head, so pick a head after any later correction to the test; the refusal for overlapping lines names the
     # later commits to those files.
@@ -987,7 +997,8 @@ def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo =
     tmp = Path(tempfile.mkdtemp(prefix="revert-proof-"))
     wt = tmp / "wt"
 
-    whole: list[str] = []  # each run's whole output, searched for a missing module; the result shows the tail
+    # Each run's whole output, searched for a failed build or a missing module; the result shows the tail.
+    whole: list[str] = []
 
     def run() -> dict[str, Any]:
         # In its own process group (_run_in), so a timeout stops the test's children too, not only sh.
@@ -1051,12 +1062,15 @@ def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo =
             subprocess.run(["git", "worktree", "prune"], cwd=r, capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)
 
-    red = reverted["exit"] not in (0, None)
+    unbuilt = _didnt_build(cfg, reverted, whole[0])
+    red = reverted["exit"] not in (0, None) and not unbuilt
     green = restored["exit"] == 0
     proved = red and green
     problems = []
     if reverted["exit"] == 0:
         problems.append("the test passes with the fix reverted: it doesn't bite (a finding)")
+    if unbuilt:
+        problems.append(f"the code didn't build with the fix reverted, {BUILD_FIRST}")
     if reverted["exit"] is None or restored["exit"] is None:
         problems.append("a run timed out; nothing is proved")
     if restored["exit"] not in (0, None):
@@ -1205,13 +1219,13 @@ def test_first(base: Annotated[str, Field(
                head: Annotated[str, Field(description="the feature's tip")],
                test_command: TestCommand, repo: Repo = None, timeout: Timeout = 600) -> dict[str, Any]:
     """Prove a feature's test came first and bites, in a temporary worktree (the working tree is never touched): in
-    base..head the commit before the first code change must change tests only, the test command must fail there and
-    pass at head, and those test files must reach head with no line removed. Returns the TEST FIRST line, or `proved`
-    false with `problems` naming what is missing."""
+    base..head the commit before the first code change must change tests only, the test command must fail there (a
+    failed build, tests.build_failure_pattern, isn't that) and pass at head, and those test files must reach head
+    with no line removed. Returns the TEST FIRST line, or `proved` false with `problems` naming what is missing."""
     # The range is read first-parent with merge commits skipped: a merge of main brings main's files, not the
     # feature's. A test file is under tests.dirs or matches tests.files. The test files may only be added to after the
     # code, so the test that went red is the one that goes green. The problems: no tests-only commit before the code,
-    # the test passed before the code, the test changed after the code, or it fails at head.
+    # the test passed or didn't build before the code, the test changed after the code, or it fails at head.
     r = resolve_repo(repo)
     b, h = _commit(r, base), _commit(r, head)
     if not test_command.strip():
@@ -1261,7 +1275,8 @@ def test_first(base: Annotated[str, Field(
     wt = tmp / "wt"
     try:
         git(r, "worktree", "add", "--detach", str(wt), tests_c)
-        red = _run_in(wt, test_command, timeout)
+        red = _run_in(wt, test_command, timeout, whole=True)
+        red_output = red.pop("whole")
         git(wt, "reset", "-q", "--hard", h)
         git(wt, "clean", "-fdq")
         green = _run_in(wt, test_command, timeout)
@@ -1286,6 +1301,8 @@ def test_first(base: Annotated[str, Field(
                                "final form in the tests-only commit")
     if red["exit"] == 0:
         out["problems"].append(f"the test passed before the code (at {short(tests_c)}): it doesn't test the feature")
+    if _didnt_build(cfg, red, red_output):
+        out["problems"].append(f"the code didn't build at {short(tests_c)}, {BUILD_FIRST}")
     if red["exit"] is None or green["exit"] is None:
         out["problems"].append("a run timed out; nothing is proved")
     if green["exit"] not in (0, None):

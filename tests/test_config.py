@@ -286,6 +286,8 @@ class Problems(Base):
         p = self.problems("[tests]\nfiles = '^tests/(['\n")
         self.assertEqual(len(p), 1)
         self.assertIn("tests.files is not a valid regex", p[0])
+        self.assertIn("tests.build_failure_pattern is not a valid regex",
+                      self.problems("[tests]\nbuild_failure_pattern = '('\n")[0])
         self.assertIn("review.risks[0].paths is not a valid regex",
                       self.problems("[[review.risks]]\nname = 'x'\npaths = '('\n")[0])
         self.assertIn("tests.skip_patterns[1]", self.problems("[tests]\nskip_patterns = ['ok', '*bad']\n")[0])

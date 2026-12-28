@@ -1640,7 +1640,7 @@ class VerifyRemovedTests(unittest.TestCase):
         a = self.change(**{"src/lib.rs": "pub fn f() {}\n"})
         sel = t.select_tests(**a)
         self.assertEqual((sel["tests"], sel["successors"]), ([self.KEPT], [self.KEPT]))
-        self.assertEqual(sel["unmapped"], ["src/lib.rs", self.OLD])
+        self.assertEqual(sel["unmapped"], ["src/lib.rs"])
 
     def test_only_a_test_at_head_is_selected(self):
         for name, new, want in (("missing", "tests/test_gone.py", []), ("no test", "src/a.py", []),

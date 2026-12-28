@@ -682,7 +682,7 @@ class QuotedNames(Repo):
         name = 'tests/check"a.sh'
         self.write("app.src", "old\n")
         base = self.commit("base")
-        self.write(name, "grep -q feature app.src\ntrue\n")
+        self.write(name, "true\ngrep -q feature app.src\n")
         self.commit("test")
         self.write("app.src", "feature\n")
         self.commit("code")

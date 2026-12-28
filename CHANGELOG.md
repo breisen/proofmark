@@ -21,7 +21,16 @@ version is 0.x, a minor version may break them, and the entry says how.
 - `check_weakened`: a removed test file can name its successor, in a commit trailer in the range:
   `Test-removed: <deleted path> -> <successor path>: <reason>`. Its deletion is then excused and its own assertions
   aren't counted, when the successor is a test that asserts something. Before, a deleted file had nowhere to put a
-  reason, so replacing a test file never passed.
+  reason, so replacing a test file never passed. `select_tests` picks the successor too, so `verify` runs it even when
+  the change leaves it alone; with a `test_command`, the summary says which successors that command must run.
+- `verify` is `incomplete` while `.proofmark.toml`, its `[code]` or `[tests]` table, `code.paths` or
+  `tests.build_failure_pattern` can't be read, or either table has an unknown key; `revert_proof`, `revert_proofs` and
+  `test_first` prove nothing while the file or `[tests]` is like that. They used to go on with the defaults.
+- `code.paths = ["."]` is the whole repository. It matched nothing before. Tests and docs under `code.paths` are not
+  untested code.
+- `revert_proof` and `test_first` read file names git quotes (a double quote, a backslash, a control character).
+  `revert_proof` deleted such a file for the red run instead of putting it back, and could prove a test that doesn't
+  bite.
 - `check_weakened`: with git's `diff.interHunkContext` set, a broad except below unchanged lines could go unreported.
 - `self_check` knows Rust's property tests: `proptest`, `prop_assert` and `quickcheck`.
 

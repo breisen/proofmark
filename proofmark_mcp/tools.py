@@ -250,12 +250,13 @@ def _is_doc(cfg: rc.Config, p: str) -> bool:
 
 def _is_code(cfg: rc.Config, p: str) -> bool:
     """Source code: code.paths when the project sets it, else every path that isn't a test (tests.dirs or tests.files)
-    or under docs.paths (the same rule check-weakened uses). The project's .proofmark.toml is settings, never code."""
+    or under docs.paths (the same rule check-weakened uses). "." in code.paths is the whole repository, as git reads
+    it. The project's .proofmark.toml is settings, never code."""
     if p == rc.FILENAME:
         return False
     paths = cfg.get("code.paths")
     if paths:
-        return _in_paths(p, paths)
+        return "." in paths or "./" in paths or _in_paths(p, paths)
     return not (_is_test(cfg, p) or _is_doc(cfg, p))
 
 
@@ -709,7 +710,7 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
     res = _run_script("check-weakened", [base, head], str(r), 300)
     if res["exit"] not in (0, 1):
         raise ToolError(_tail((res["stderr"] or res["stdout"]).strip()) or f"check-weakened exited {res['exit']}")
-    hits, excused, notices, section = [], [], [], ""
+    hits, excused, notices, removed_tests, section = [], [], [], [], ""
     for ln in res["stdout"].splitlines():
         if HEADERS.match(ln):
             section = ln
@@ -720,6 +721,8 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
             # A coverage hit quotes a setting or a number, never a comment: its reason goes in the report.
             if re.search(r"weakened:\s*\S", ln) and not section.startswith("Coverage ratchet loosened"):
                 excused.append(ln)
+                if section.startswith("Test files deleted"):
+                    removed_tests.append(ln)
     unexcused = [h for h in hits if h not in excused]
     output = _tail(res["stdout"].rstrip())
     # The settings file sets the commands and the checks' own patterns, so a change to it is the owner's to review
@@ -756,7 +759,7 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
     return _noted({
         "exit": res["exit"] if res["exit"] else (0 if clean else 1), "clean": clean, "unexcused": unexcused,
         "excused": excused[:EXCUSED_LISTED], "excused_count": len(excused), **more, "output": output,
-        **({"notices": notices} if notices else {}),
+        **({"removed_tests": removed_tests} if removed_tests else {}), **({"notices": notices} if notices else {}),
         "verdict": "clean" if clean else ("all hits excused" if not unexcused else f"{len(unexcused)} hit(s) need a reason"),
     }, _cfg(r))
 
@@ -792,14 +795,28 @@ def _naming_tests(repo: Path, head: str, sources: list[str], test_files: list[st
     return out
 
 
+def _claimed_successors(repo: Path, base: str, head: str, test_files: list[str]) -> list[str]:
+    """The test files at head that a `Test-removed: <deleted> -> <successor>: <reason>` trailer in base..head names.
+    check-weakened decides which trailers excuse something; every successor it takes is here, and perhaps one it
+    doesn't, which only runs one more test."""
+    known, out = set(test_files), []
+    for value in git(repo, "log", "--no-show-signature", "--encoding=UTF-8",
+                     "--format=%(trailers:key=Test-removed,valueonly,unfold,separator=%x00)%x00",
+                     f"{base}..{head}", "--").split("\0"):
+        new = value.partition(" -> ")[2]
+        ends = [i for i, c in enumerate(new) if c == ":"] + [len(new)]
+        out += [new[:i].strip() for i in ends if new[:i].strip() in known]
+    return list(dict.fromkeys(out))
+
+
 def select_tests(base: Base, head: Head, repo: Repo = None) -> dict[str, Any]:
     """The test files a diff touches, from the project's tests.files, tests.map, tests.rules and tests.line_rules, plus
-    (tests.mentions) each test file that names a changed file (a file name several files share leaves it unmapped);
-    only files that exist at head. `command` is one tests.run_one call with every test in {files}; `commands` has one
-    tests.run_one call per test file. A run_one that takes one file (`python {files}`) runs only the first test in
-    `command`, so run each of `commands` (verify does). Paths long_check.paths covers get a `long_check` note. While
-    the .proofmark.toml is untrusted the tests are listed but `command` is None, `commands` empty, and `trust` says
-    why. Refuses a head not built on the base."""
+    (tests.mentions) each test file that names a changed file (a file name several files share leaves it unmapped), and
+    the `successors` that Test-removed commit trailers name; only files that exist at head. `command` is one
+    tests.run_one call with every test in {files}; `commands` has one tests.run_one call per test file. A run_one that
+    takes one file (`python {files}`) runs only the first test in `command`, so run each of `commands` (verify does).
+    Paths long_check.paths covers get a `long_check` note. While the .proofmark.toml is untrusted the tests are listed
+    but `command` is None, `commands` empty, and `trust` says why. Refuses a head not built on the base."""
     # How each setting picks: a changed file that tests.files calls a test runs itself; tests.map turns a source path
     # into test files (by default src/x.py or x.py gives tests/**/test_x*.py); tests.rules name tests for matching
     # paths, and tests.line_rules for matching paths with a matching added line; tests.mentions (on by default) lists
@@ -856,6 +873,9 @@ def select_tests(base: Base, head: Head, repo: Repo = None) -> dict[str, Any]:
             hit = (found and (name != file_name or names_at_head[file_name] == 1)) or hit
         if not hit and not (long_rx and long_rx.search(p)) and p != rc.FILENAME:  # settings, not code
             unmapped.append(p)
+    successors = _claimed_successors(r, _commit(r, base), _commit(r, head), test_files)
+    for test in successors:  # it stands for the removed test, so it runs, but it covers no changed file
+        reasons.setdefault(test, []).append("a Test-removed trailer names it as a removed test's successor")
     tests = sorted(reasons)
     run_one = cfg.get("tests.run_one")
     trusted = cfg.trusted
@@ -865,6 +885,8 @@ def select_tests(base: Base, head: Head, repo: Repo = None) -> dict[str, Any]:
         if tests and trusted else None,
         "commands": [with_test_python(run_one.replace("{files}", shlex.quote(t))) for t in tests] if trusted else [],
     }
+    if successors:
+        out["successors"] = successors
     if not trusted:
         out["trust"] = (f"no command: this {rc.FILENAME} is not trusted (new, or changed since it was trusted), so its "
                         "test command isn't given. Show the user tests.run_one (project_config's untrusted_commands) "
@@ -970,12 +992,30 @@ ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\
 BUILD_KEY = "tests.build_failure_pattern"
 
 
-def _build_pattern_problems(cfg: rc.Config) -> list[str]:
-    """A bad build_failure_pattern falls back to its default, off: then a failed build would pass for a red test."""
-    if any(p.startswith(f"{BUILD_KEY} ") for p in cfg.problems):
+def _gate_problems(cfg: rc.Config, tables: tuple[str, ...] = ("code", "tests")) -> list[str]:
+    """The settings problems that turn a gate off without a word, since a setting with one falls back to its default:
+    the whole file unreadable, and in each of `tables` the table itself, an unknown key (a misspelled one), and
+    code.paths or tests.build_failure_pattern."""
+    starts = [f"{rc.FILENAME} is not valid TOML", f"cannot read {rc.FILENAME}"]
+    for table in tables:
+        key = {"code": "code.paths", "tests": BUILD_KEY}[table]
+        starts += [f"{table} should be a table", f"unknown key {table}.", f"{key} ", f"{key}["]
+    return [p for p in cfg.problems if p.startswith(tuple(starts))]
+
+
+def _fix_settings(problems: list[str]) -> str:
+    shown = _fit([" ".join(p.split()) for p in problems], 240, "config_problems")  # the summary is one line
+    return f"fix the settings file first ({rc.FILENAME}): {shown}"
+
+
+def _proof_settings_problems(cfg: rc.Config) -> list[str]:
+    """Why nothing can be proved with these settings: which files are tests, or what a failed build prints, may be
+    unread. A bad build_failure_pattern is off, and a failed build would pass for a red test."""
+    found = _gate_problems(cfg, ("tests",))
+    if any(p.startswith(f"{BUILD_KEY} ") for p in found):
         return [f"{BUILD_KEY} can't be read (see config_problems), so a failed build can't be told from a failing "
                 "test: fix it first"]
-    return []
+    return [_fix_settings(found)] if found else []
 
 
 def _didnt_build(cfg: rc.Config, run: dict[str, Any], whole: str) -> bool:
@@ -985,7 +1025,10 @@ def _didnt_build(cfg: rc.Config, run: dict[str, Any], whole: str) -> bool:
         re.search(pattern, ESCAPES.sub("", whole), re.M) is not None
 
 
-BUILD_FIRST = "so no test ran: make the test compile without the fix (commit a stub first and use it as base)"
+# verify's summary shows a problem of up to 240 characters whole, so this stays short. A proof from the stub on leaves
+# the stub commit itself unchecked, hence the second verify.
+BUILD_FIRST = ("so no test ran (after the new proof run verify, kind other, from the branch point, to check the stub "
+               "too): make the test compile without the fix (commit a stub first and use it as base)")
 
 
 def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo = None, timeout: Timeout = 600,
@@ -1069,7 +1112,7 @@ def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo =
                                     f"{done.stderr.decode('utf-8', 'replace')[:300]}")
             in_base = {p for p in code if (wt / p).exists() or (wt / p).is_symlink()}
         else:
-            in_base = set(git(r, "ls-tree", "-r", "--name-only", b).splitlines())
+            in_base = set(git(r, "ls-tree", "-r", "-z", "--name-only", b).split("\0"))
             # Files the fix added go first, while head's tree is still in place: once a base path is checked out, a
             # symlink it restores could lead an unlink out of the worktree. Each removal is checked to stay inside it.
             for p in [p for p in code if p not in in_base]:
@@ -1089,7 +1132,7 @@ def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo =
     unbuilt = _didnt_build(cfg, reverted, whole[0])
     red = reverted["exit"] not in (0, None) and not unbuilt
     green = restored["exit"] == 0
-    problems = _build_pattern_problems(cfg)
+    problems = _proof_settings_problems(cfg)
     proved = red and green and not problems
     if reverted["exit"] == 0:
         problems.append("the test passes with the fix reverted: it doesn't bite (a finding)")
@@ -1268,7 +1311,7 @@ def test_first(base: Annotated[str, Field(
         raise ToolError(f"{base}..{head} holds only merge commits, so there is no code for a test to come before")
 
     def files(c: str) -> list[str]:
-        return [p for p in git(r, "diff", "--name-only", "--no-renames", f"{c}^1", c).splitlines() if p]
+        return [p for p in git(r, "diff", "--name-only", "--no-renames", "-z", f"{c}^1", c).split("\0") if p]
 
     code_at = next((i for i, c in enumerate(commits) if any(not _is_test(cfg, p) for p in files(c))), None)
     if code_at is None:
@@ -1312,20 +1355,21 @@ def test_first(base: Annotated[str, Field(
     # The test that went red must be the one that goes green: a tests-only file later cut down, replaced or deleted
     # would let head pass a weaker test.
     changed_after = []
-    for line in git(r, "diff", "--numstat", "--no-renames", tests_c, h, "--", *tests_files).splitlines():
+    for line in git(r, "--literal-pathspecs", "diff", "--numstat", "--no-renames", "-z", tests_c, h, "--",
+                    *tests_files).split("\0"):
         parts = line.split("\t", 2)
         if len(parts) == 3 and parts[1] != "0":
             changed_after.append(parts[2])
     if changed_after:
-        gone = set(git(r, "diff", "--name-only", "--no-renames", "--diff-filter=D", tests_c, h, "--",
-                       *tests_files).splitlines())
+        gone = set(git(r, "--literal-pathspecs", "diff", "--name-only", "--no-renames", "--diff-filter=D", "-z",
+                       tests_c, h, "--", *tests_files).split("\0"))
         shown = ", ".join(f"{p} (deleted)" if p in gone else p for p in changed_after)
         out["problems"].append(f"the test changed after the code: {shown} lost lines between {short(tests_c)} and "
                                f"head, so head runs a different test from the one that went red. Put the test's "
                                "final form in the tests-only commit")
     if red["exit"] == 0:
         out["problems"].append(f"the test passed before the code (at {short(tests_c)}): it doesn't test the feature")
-    out["problems"] += _build_pattern_problems(cfg)
+    out["problems"] += _proof_settings_problems(cfg)
     if _didnt_build(cfg, red, red_output):
         out["problems"].append(f"the code didn't build at {short(tests_c)}, {BUILD_FIRST}")
     if red["exit"] is None or green["exit"] is None:
@@ -1404,14 +1448,14 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
            repo: Repo = None, timeout: Timeout = 600, fix_commits: Annotated[list[str] | None, Field(
                description="one fix's commits, for revert_proof; name each fix in its own call, or use revert_proofs. "
                            "A tests-only commit between them leaves the proof incomplete")] = None) -> dict[str, Any]:
-    """The gates at Superpowers' "verification before completion" in one call, in temporary worktrees (the working
-    tree is never touched): select_tests and a run of each of its `commands`, the proof for `kind`, and
-    check_weakened. Returns `verdict` (pass, fail, or incomplete when a step could not run), a one-line `summary`, and
-    `steps` with each step's status and failures. Where the project sets code.paths, changed code no test maps to is
-    incomplete too (steps.tests.untested) unless test_command is given. A kind "fix" range where a tests-only commit
-    follows a code commit leaves the proof incomplete unless fix_commits names one fix's commits; a pass then says
-    which other fixes need their own proof. self_check and the long-check parts are still yours. Refuses a head not
-    built on the base."""
+    """The gates at Superpowers' "verification before completion" in one call, in temporary worktrees (the working tree
+    is never touched): select_tests and a run of each of its `commands`, the proof for `kind`, and check_weakened.
+    Returns `verdict` (pass, fail, or incomplete when a step could not run), a one-line `summary`, and `steps` with each
+    step's status and failures. Settings that can't be read are incomplete. Where the project sets code.paths, changed
+    code no test maps to is incomplete too (steps.tests.untested) unless test_command is given. A kind "fix" range where
+    a tests-only commit follows a code commit leaves the proof incomplete unless fix_commits names one fix's commits; a
+    pass then says which other fixes need their own proof. self_check and the long-check parts are still yours. Refuses
+    a head not built on the base."""
     # Reverting every fix of an interleaved range at once proves no single one, hence "incomplete". A step's status is
     # pass, fail, incomplete, not run or none; a failure or the proof line comes with it.
     if kind not in ("fix", "feature", "other"):
@@ -1430,6 +1474,11 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
     command = given or (commands[0] if len(commands) == 1 else " && ".join(f"( {c} )" for c in commands))
     steps: dict[str, dict[str, Any]] = {}
     briefs: dict[str, str] = {}
+    # A gate these settings turn off without a word must not read as a pass.
+    unread = _gate_problems(cfg)
+    if unread:
+        steps["settings"] = {"status": "incomplete", "reason": _fix_settings(unread), "problems": unread}
+        briefs["settings"] = steps["settings"]["reason"]
     # Tests
     if not sel["tests"] and not given:
         steps["tests"] = {"status": "none", "reason": "no test file maps to the change" +
@@ -1451,7 +1500,8 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
                                                                   f"exit {f['exit']}") for f in failed]
     # Code no test covers: only where the project says what its code is (code.paths is empty by default), and only
     # without a test_command, which stands for the whole change.
-    untested = [p for p in sel["unmapped"] if _is_code(cfg, p)] if cfg.get("code.paths") and not given else []
+    untested = [p for p in sel["unmapped"] if _is_code(cfg, p) and not _is_test(cfg, p) and not _is_doc(cfg, p)] \
+        if cfg.get("code.paths") and not given else []
     if untested:
         shown = [p if p.isprintable() else json.dumps(p) for p in untested]  # the summary is one line
         gap = (f"no test covers {_fit(shown, 240, 'steps.tests.untested', ', ')}: map one in tests.map, or pass "
@@ -1496,7 +1546,13 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
     # Nothing weakened
     cw = check_weakened(b, h, repo=str(r))
     steps["weakened"] = {"status": "pass" if not cw["unexcused"] else "fail", "hits": cw["unexcused"],
-                         "excused": cw["excused_count"], **({"notices": cw["notices"]} if cw.get("notices") else {})}
+                         "excused": cw["excused_count"],
+                         **{k: cw[k] for k in ("removed_tests", "notices") if cw.get(k)}}
+    claimed = [p if p.isprintable() else json.dumps(p) for p in sel.get("successors", [])]
+    if given and claimed:
+        one = len(claimed) == 1
+        briefs["weakened"] = (f"removed tests name {_fit(claimed, 240, 'the Test-removed trailers', ', ')} as their "
+                              f"successor{'' if one else 's'}: test_command must run {'it' if one else 'them'}")
     failed = [k for k, s in steps.items() if s["status"] == "fail"]
     not_run = [k for k, s in steps.items() if s["status"] in ("not run", "incomplete")]
     verdict = "fail" if failed else ("incomplete" if not_run else "pass")

@@ -629,6 +629,19 @@ class CiLineScans(TempRepo):
         self.assertTrue(any("continue-on-error" in h for h in r["unexcused"]), r)
 
 
+class JoinedHunks(TempRepo):
+    def test_a_broad_except_after_unchanged_lines_in_a_hunk_is_found(self):
+        # With diff.interHunkContext set, the hit's line number skipped the unchanged lines, so another line was read
+        # in its place, one with no except on it, and the hit was dropped as a comment's.
+        self.git("config", "diff.interHunkContext", "50")
+        body = "def load(f):\n    a = 1\n    b = 2\n    c = 3\n"
+        base = self.commit("base", {"src/app.py": "LIMIT = 1\n" + body + "    return f(a, b, c)\n"})
+        self.commit("swallow", {"src/app.py": "LIMIT = 2\n" + body + "    try:\n        return f(a, b, c)\n"
+                                              "    except Exception:\n        return None\n"})
+        self.assertRegex(self.git("diff", "-U0", base, "HEAD"), r"(?m)^ ")  # the setting applies
+        self.assertIn("src/app.py:     except Exception:", self.check(base)["output"].split("\n"))
+
+
 class RemovedTests(TempRepo):
     """A deleted test file has no line to carry a reason: a commit trailer in the range names what replaces it."""
     OLD, NEW, KEPT = "tests/test_old.py", "tests/test_new.py", "tests/test_kept.py"
@@ -781,6 +794,20 @@ class RemovedTests(TempRepo):
                 self.assertEqual(r["unexcused"], ["More assertions removed than added in the test folders: -3 +0 "
                                                   "(a loosened or dropped check?)"], r)
                 self.assertEqual(len(r["excused"]), 1, r)
+
+    def test_a_setting_that_joins_hunks_hides_no_other_files_loss(self):
+        # diff.interHunkContext puts unchanged lines into a -U0 hunk. Counted wrongly, the next file's new assertions
+        # were taken for the kept file's own, and made up for the three it lost.
+        self.git("config", "diff.interHunkContext", "50")
+        kept = self.asserts(7, "kept").splitlines(True)
+        base = self.base(**{self.KEPT: "".join(kept)})
+        self.commit(self.trailer(), {self.NEW: self.asserts(3, "new"),
+                                     self.KEPT: "".join(kept[i] for i in (0, 2, 4, 6, 7))}, [self.OLD])
+        self.assertRegex(self.git("diff", "-U0", base, "HEAD", "--", self.KEPT), r"(?m)^ ")  # the setting applies
+        r = self.check(base)
+        self.assertEqual(r["unexcused"], ["More assertions removed than added in the test folders: -3 +0 "
+                                          "(a loosened or dropped check?)"], r)
+        self.assertEqual(len(r["excused"]), 1, r)
 
     def test_a_long_reason_is_cut_in_the_report(self):
         base = self.base()

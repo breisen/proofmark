@@ -580,7 +580,9 @@ class BuildFailure(Repo):
                 ("colour", r"\033[1m\033[91merror\033[0m: could not compile\n"),
                 ("link, BEL", r"\033]8;;https://example.test/e\007error\033]8;;\007: could not compile\n"),
                 ("link, ST", r"\033]8;;https://example.test/e\033\\error\033]8;;\033\\: could not compile\n"),
-                ("charset", r"\033(B\033[merror: could not compile\n")):
+                ("charset", r"\033(B\033[merror: could not compile\n"),
+                # A link cut off before its end must not take the lines up to a later BEL with it.
+                ("unterminated link", r"\033]8;;https://example.test/e\nerror: could not compile\nfailed\007\n")):
             with self.subTest(name):
                 self.start(pattern="build_failure_pattern = '^error: could not compile'\n",
                            runner=BUILD_RUN.replace("echo 'error: could not compile'", f"printf '{printed}'"))

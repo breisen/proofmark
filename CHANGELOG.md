@@ -18,7 +18,7 @@ version is 0.x, a minor version may break them, and the entry says how.
   mention by path covers it.
 - `check_weakened`: a removed test file can name its successor, in a commit trailer in the range:
   `Test-removed: <deleted path> -> <successor path>: <reason>`. Its deletion is then excused and its own assertions
-  aren't counted. Before, a deleted file had nowhere to put a reason, so replacing a test file never passed.
+  aren't counted, when the successor is a test that asserts something. Before, a deleted file had nowhere to put a reason, so replacing a test file never passed.
 - `self_check` knows Rust's property tests: `proptest`, `prop_assert` and `quickcheck`.
 
 ## 0.13.4 - 2026-12-22

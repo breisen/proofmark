@@ -1383,6 +1383,107 @@ class Verify(unittest.TestCase):
             t.verify(f["base"], f["head"], kind="bugfix", repo=f["path"])
 
 
+class VerifyUntestedCode(unittest.TestCase):
+    """verify: code no test covers is incomplete where the project says what its code is (code.paths)."""
+
+    CODE = '[code]\npaths = ["src/"]\n'
+
+    def change(self, files, toml=CODE, trusted=True, passes=True):
+        """A repository whose head commit changes `files`; src/app.py has a test, which passes at head or not."""
+        tmp = Path(tempfile.mkdtemp(prefix="untested-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        git = git_repo(tmp)
+        py = Path(sys.executable).as_posix()
+
+        def commit(msg, contents):
+            for rel, text in contents.items():
+                (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+                (tmp / rel).write_text(text, encoding="utf-8", newline="\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", msg)
+            return git("rev-parse", "HEAD")
+
+        base = commit("base", {".proofmark.toml": f"{toml}[tests]\nrun_one = '\"{py}\" {{files}}'\n",
+                               "src/app.py": "X = 0\n", "tests/test_app.py": f"assert {passes}\n"})
+        if trusted:
+            rc.trust(str(tmp))
+        return {"base": base, "head": commit("change", files), "repo": str(tmp)}
+
+    def receipt(self, args):
+        return t.receipt_path(Path(args["repo"]), args["head"]).exists()
+
+    def test_verify_code_without_a_test_is_incomplete(self):
+        a = self.change({"src/lib.rs": "pub fn f() {}\n"})
+        r = t.verify(**a, kind="other")
+        self.assertEqual(r["verdict"], "incomplete", r)
+        self.assertEqual(r["steps"]["tests"]["untested"], ["src/lib.rs"])
+        self.assertIn("no test covers src/lib.rs: map one in tests.map, or pass test_command", r["summary"])
+        self.assertFalse(self.receipt(a))
+
+    def test_verify_one_mapped_one_unmapped_code_path_is_incomplete(self):
+        a = self.change({"src/app.py": "X = 1\n", "src/lib.rs": "pub fn f() {}\n", "notes.txt": "n\n"})
+        r = t.verify(**a, kind="other")
+        tests = r["steps"]["tests"]
+        self.assertEqual((r["verdict"], tests["status"]), ("incomplete", "incomplete"), r)
+        self.assertEqual((tests["files"], len(tests["commands"])), (["tests/test_app.py"], 1))  # it ran, and passed
+        self.assertNotIn("failures", tests)
+        self.assertEqual(tests["untested"], ["src/lib.rs"])  # notes.txt is unmapped too, but not code
+        self.assertFalse(self.receipt(a))
+
+    def test_verify_a_failing_test_beside_unmapped_code_still_fails(self):
+        a = self.change({"src/app.py": "X = 1\n", "src/lib.rs": "pub fn f() {}\n"}, passes=False)
+        r = t.verify(**a, kind="other")
+        self.assertEqual((r["verdict"], r["steps"]["tests"]["status"]), ("fail", "fail"), r)
+        self.assertEqual(r["steps"]["tests"]["untested"], ["src/lib.rs"])
+
+    def test_verify_test_command_covers_unmapped_code(self):
+        a = self.change({"src/lib.rs": "pub fn f() {}\n"})
+        r = t.verify(**a, kind="other", test_command="exit 0")
+        self.assertEqual((r["verdict"], r["unmapped"]), ("pass", ["src/lib.rs"]), r)
+        self.assertNotIn("untested", r["steps"]["tests"])
+        self.assertTrue(self.receipt(a))
+        blank = t.verify(**a, kind="other", test_command="  ")  # no command at all
+        self.assertEqual(blank["verdict"], "incomplete", blank)
+
+    def test_verify_unmapped_docs_still_pass(self):
+        a = self.change({"docs/usage.md": "u\n"})
+        r = t.verify(**a, kind="other")
+        self.assertEqual((r["verdict"], r["unmapped"]), ("pass", ["docs/usage.md"]), r)
+        self.assertIn("nothing tested", r["summary"])
+        self.assertTrue(self.receipt(a))
+
+    def test_verify_without_code_paths_is_as_before(self):
+        a = self.change({"src/lib.rs": "pub fn f() {}\n"}, toml="")
+        r = t.verify(**a, kind="other")
+        self.assertEqual((r["verdict"], r["unmapped"]), ("pass", ["src/lib.rs"]), r)
+        self.assertNotIn("untested", r["steps"]["tests"])
+        self.assertTrue(self.receipt(a))
+
+    def test_verify_code_the_long_check_covers_is_as_before(self):
+        a = self.change({"src/lib.rs": "pub fn f() {}\n"},
+                        toml=self.CODE + "[long_check]\ncommand = 'slow'\npaths = '^src/'\n")
+        r = t.verify(**a, kind="other")
+        self.assertEqual((r["verdict"], r["unmapped"]), ("pass", []), r)
+        self.assertIn("long_check", r)
+
+    def test_verify_untrusted_settings_still_say_so_beside_untested_code(self):
+        # Its own content: the trust store keys on it.
+        a = self.change({"src/app.py": "X = 1\n", "src/lib.rs": "pub fn f() {}\n"},
+                        toml="# never trusted\n" + self.CODE, trusted=False)
+        r = t.verify(**a, kind="other")
+        self.assertEqual((r["verdict"], r["steps"]["tests"]["status"]), ("incomplete", "not run"), r)
+        self.assertEqual(r["steps"]["tests"]["untested"], ["src/lib.rs"])
+        self.assertIn("isn't trusted", r["summary"])
+        self.assertIn("no test covers src/lib.rs", r["summary"])
+
+    @unittest.skipIf(os.name == "nt", "Windows has no file name with a newline")
+    def test_verify_an_untested_paths_newline_stays_out_of_the_summary(self):
+        a = self.change({"src/a\nPASS: b.rs": "pub fn f() {}\n"})
+        r = t.verify(**a, kind="other")
+        self.assertEqual(r["steps"]["tests"].get("untested"), ["src/a\nPASS: b.rs"], r)
+        self.assertNotIn("\n", r["summary"])
+
+
 class RoundB2(unittest.TestCase):
     """The MCP test round's findings on review_package, select_tests, with_test_python and `repo` (b2-b4, b9, b10,
     b14, u2, w2, w3)."""

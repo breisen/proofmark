@@ -481,6 +481,111 @@ class TestFirst(Repo):
         self.assertFalse((self.path / "x").exists())
 
 
+# A compiled language's runner: BROKEN in the source stands for code that doesn't compile, so no test runs.
+BUILD_RUN = """if grep -q BROKEN app.src; then
+  echo 'error: could not compile'
+  exit 101
+fi
+sh "$1"
+"""
+BUILD_PATTERN = "build_failure_pattern = 'error: could not compile'\n"
+BUILD_CMD = "sh tests/run.sh tests/check.sh"
+STUB_ADVICE = "make the test compile without the fix (commit a stub first and use it as base)"
+
+
+class BuildFailure(Repo):
+    """tests.build_failure_pattern: a red run that didn't build ran no test, so it proves nothing."""
+
+    def start(self, source="BROKEN\n", pattern=BUILD_PATTERN, runner=BUILD_RUN):
+        self.write(".proofmark.toml", '[tests]\nrun_one = "sh tests/run.sh {files}"\n' + pattern)
+        self.base = self.commit("start", app_dot_src=source, tests__run_dot_sh=runner)
+        rc.clear_cache()
+
+    def finish(self, source="feature\n"):
+        """The test alone, then the code."""
+        self.tests_c = self.commit("test", tests__check_dot_sh="grep -q feature app.src\n")
+        self.commit("code", app_dot_src=source)
+
+    def run_revert(self):
+        return t.revert_proof(self.base, "HEAD", BUILD_CMD, repo=str(self.path))
+
+    def run_first(self):
+        return t.test_first(self.base, "HEAD", BUILD_CMD, repo=str(self.path))
+
+    def test_revert_proof_build_failure_is_not_red(self):
+        self.start()
+        self.finish()
+        r = self.run_revert()
+        self.assertFalse(r["proved"], r)
+        self.assertEqual((r["reverted"]["exit"], r["restored"]["exit"]), (101, 0))
+        self.assertEqual(len(r["problems"]), 1, r["problems"])
+        self.assertIn("didn't build with the fix reverted, so no test ran", r["problems"][0])
+        self.assertTrue(r["problems"][0].endswith(STUB_ADVICE), r["problems"])
+        self.assertIn("not shown", r["line"])
+        self.assertNotIn("whole", r["reverted"])
+
+    def test_test_first_build_failure_is_not_red(self):
+        self.start()
+        self.finish()
+        r = self.run_first()
+        self.assertFalse(r["proved"], r)
+        self.assertEqual(len(r["problems"]), 1, r["problems"])
+        self.assertIn(f"didn't build at {self.tests_c[:9]}", r["problems"][0])
+        self.assertTrue(r["problems"][0].endswith(STUB_ADVICE), r["problems"])
+        self.assertIn("not shown", r["line"])
+        self.assertNotIn("whole", r["red"])
+        self.assertNotIn("whole", r["green"])
+
+    def test_a_test_that_fails_after_a_build_is_still_red(self):
+        self.start(source="stub\n")
+        self.finish()
+        for r in (self.run_revert(), self.run_first()):
+            self.assertTrue(r["proved"], r)
+
+    def test_build_failure_at_head_is_a_failure_at_head(self):
+        self.start(source="stub\n")
+        self.finish(source="feature BROKEN\n")
+        for r, want in ((self.run_revert(), "fails on head"), (self.run_first(), "fails at head")):
+            self.assertFalse(r["proved"], r)
+            self.assertIn(want, r["line"])
+            self.assertNotIn("didn't build", r["line"])
+
+    def test_build_failure_pattern_off_by_default(self):
+        self.start(pattern="")
+        self.finish()
+        for r in (self.run_revert(), self.run_first()):
+            self.assertTrue(r["proved"], r)
+
+    def test_build_failure_is_found_past_the_shown_tail(self):
+        noise = "." * 5000
+        self.start(runner=BUILD_RUN.replace("  exit 101\n", f"  echo {noise}\n  exit 101\n"))
+        self.finish()
+        r = self.run_revert()
+        self.assertNotIn("could not compile", r["reverted"]["output"])
+        self.assertIn("didn't build with the fix reverted", r["line"])
+        r = self.run_first()
+        self.assertNotIn("could not compile", r["red"]["output"])
+        self.assertIn("didn't build at", r["line"])
+
+    def test_an_anchored_pattern_matches_at_any_line(self):
+        runner = BUILD_RUN.replace("  echo", "  echo building\n  echo").replace("  exit", "  echo end\n  exit")
+        self.start(pattern="build_failure_pattern = '^error: could not compile$'\n", runner=runner)
+        self.finish()
+        self.assertIn("didn't build with the fix reverted", self.run_revert()["line"])
+
+    def test_verify_says_the_build_failed(self):
+        self.start()
+        self.finish()
+        for kind, want in (("fix", "didn't build with the fix reverted, so no test ran"),
+                           ("feature", f"didn't build at {self.tests_c[:9]}, so no test ran")):
+            with self.subTest(kind=kind):
+                r = t.verify(self.base, "HEAD", kind=kind, test_command=BUILD_CMD, repo=str(self.path))
+                self.assertEqual((r["verdict"], r["steps"]["tests"]["status"], r["steps"]["proof"]["status"]),
+                                 ("fail", "pass", "fail"), r)
+                self.assertIn(want, r["summary"])
+                self.assertIn(STUB_ADVICE, r["summary"])
+
+
 class RevertProofSymlink(Repo):
     @unittest.skipUnless(hasattr(os, "symlink") and os.name != "nt", "needs symlinks (POSIX)")
     def test_a_symlink_restored_from_base_never_leads_a_removal_outside(self):

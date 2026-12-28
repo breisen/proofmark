@@ -86,7 +86,9 @@
 #property_paths = '(pars(e|er|ing)|import(er|s)?[/._]|upload|normali[sz])'
 # For a compiled language: what a failed build prints (a regex; ^ and $ match at each line). revert_proof and test_first
 # search a failing run's whole output for it, and a match isn't a failing test: no test ran. Empty: any failure counts.
-# For Rust, e.g. build_failure_pattern = '^error: could not compile'
+# Colour codes are ignored. For Rust (cargo's own errors too, but not its "test failed" lines), e.g.
+# build_failure_pattern = '^error(\[E\d+\])?: (?!(doc)?test failed|\d+ targets? failed)'
+# or have the project's own test command print a line of its own when the build fails, and match that.
 #build_failure_pattern = ""
 # Which tests cover a source file: `source` is a regex with a (?P<name>...) group, `tests` a glob with {name}.
 # Add one [[tests.map]] block per rule. The default maps only Python files; other languages need their own, e.g.

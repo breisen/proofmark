@@ -955,10 +955,24 @@ def _fix_commits(r: Path, cfg: rc.Config, b: str, h: str, fix_commits: list[str]
     return sorted(out, key=lambda x: in_range.index(x[0]))
 
 
+# Terminal escape sequences: CSI (colours), OSC (links, ended by BEL or ESC and a backslash), and the short ones.
+ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[0-~])")
+BUILD_KEY = "tests.build_failure_pattern"
+
+
+def _build_pattern_problems(cfg: rc.Config) -> list[str]:
+    """A bad build_failure_pattern falls back to its default, off: then a failed build would pass for a red test."""
+    if any(p.startswith(f"{BUILD_KEY} ") for p in cfg.problems):
+        return [f"{BUILD_KEY} can't be read (see config_problems), so a failed build can't be told from a failing "
+                "test: fix it first"]
+    return []
+
+
 def _didnt_build(cfg: rc.Config, run: dict[str, Any], whole: str) -> bool:
-    """Did this failed run's whole output say the code didn't build (tests.build_failure_pattern)? Then no test ran."""
-    pattern = cfg.get("tests.build_failure_pattern")
-    return bool(pattern) and run["exit"] not in (0, None) and re.search(pattern, whole, re.M) is not None
+    """Did this failed run's whole output, terminal codes aside, say the code didn't build? Then no test ran."""
+    pattern = cfg.get(BUILD_KEY)
+    return bool(pattern) and run["exit"] not in (0, None) and \
+        re.search(pattern, ESCAPES.sub("", whole), re.M) is not None
 
 
 BUILD_FIRST = "so no test ran: make the test compile without the fix (commit a stub first and use it as base)"
@@ -1065,8 +1079,8 @@ def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo =
     unbuilt = _didnt_build(cfg, reverted, whole[0])
     red = reverted["exit"] not in (0, None) and not unbuilt
     green = restored["exit"] == 0
-    proved = red and green
-    problems = []
+    problems = _build_pattern_problems(cfg)
+    proved = red and green and not problems
     if reverted["exit"] == 0:
         problems.append("the test passes with the fix reverted: it doesn't bite (a finding)")
     if unbuilt:
@@ -1301,6 +1315,7 @@ def test_first(base: Annotated[str, Field(
                                "final form in the tests-only commit")
     if red["exit"] == 0:
         out["problems"].append(f"the test passed before the code (at {short(tests_c)}): it doesn't test the feature")
+    out["problems"] += _build_pattern_problems(cfg)
     if _didnt_build(cfg, red, red_output):
         out["problems"].append(f"the code didn't build at {short(tests_c)}, {BUILD_FIRST}")
     if red["exit"] is None or green["exit"] is None:

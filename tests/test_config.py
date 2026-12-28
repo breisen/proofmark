@@ -765,6 +765,20 @@ class Template(Base):
         self.assertEqual(cfg.problems, [])
         self.assertEqual(cfg.get("project.name"), "widget")
 
+    def test_the_rust_build_failure_example_tells_a_failed_build_from_a_failing_test(self):
+        # Lines cargo 1.100.1 prints.
+        example = re.search(r"e\.g\.\s+(?:# )?build_failure_pattern = '(.+)'", TEMPLATE.read_text(encoding="utf-8"))
+        rx = re.compile(example.group(1), re.M)
+        for line in ("error[E0425]: cannot find function `g` in crate `widget`",
+                     "error: could not compile `widget` (test \"a\") due to 1 previous error",
+                     "error: failed to load manifest for workspace member `/work/widget`",
+                     "error: cannot create the lock file /work/Cargo.lock because --locked was passed to prevent this",
+                     "error: no test target named `a` in default-run packages"):
+            self.assertRegex(f"   Compiling widget\n{line}\n", rx)
+        for line in ("error: test failed, to rerun pass `--test a`", "error: doctest failed, to rerun pass `--doc`",
+                     "error: 1 target failed:", "error: 2 targets failed:", "test a ... FAILED"):
+            self.assertNotRegex(f"running 1 test\n{line}\n", rx)
+
     def test_template_as_is_parses_to_nothing(self):
         self.assertEqual(tomllib.loads(TEMPLATE.read_text(encoding="utf-8")), {})
 

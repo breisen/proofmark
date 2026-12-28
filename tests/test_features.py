@@ -573,6 +573,36 @@ class BuildFailure(Repo):
         self.finish()
         self.assertIn("didn't build with the fix reverted", self.run_revert()["line"])
 
+    def test_build_failure_is_found_under_terminal_codes(self):
+        # Shell printf forms: cargo with CARGO_TERM_COLOR=always, a hyperlink (ended by BEL or by ESC \\), and a
+        # charset reset as `tput sgr0` prints it.
+        for name, printed in (
+                ("colour", r"\033[1m\033[91merror\033[0m: could not compile\n"),
+                ("link, BEL", r"\033]8;;https://example.test/e\007error\033]8;;\007: could not compile\n"),
+                ("link, ST", r"\033]8;;https://example.test/e\033\\error\033]8;;\033\\: could not compile\n"),
+                ("charset", r"\033(B\033[merror: could not compile\n")):
+            with self.subTest(name):
+                self.start(pattern="build_failure_pattern = '^error: could not compile'\n",
+                           runner=BUILD_RUN.replace("echo 'error: could not compile'", f"printf '{printed}'"))
+                self.finish(source=f"feature {name}\n")
+                for r, want in ((self.run_revert(), "didn't build with the fix reverted"),
+                                (self.run_first(), f"didn't build at {self.tests_c[:9]}")):
+                    self.assertFalse(r["proved"], r)
+                    self.assertIn(want, r["line"])
+                self.git("rm", "-q", "tests/check.sh")
+
+    def test_an_unreadable_pattern_proves_nothing(self):
+        for name, value in (("bad regex", "'('"), ("wrong type", "['error']")):
+            with self.subTest(name):
+                self.start(source="stub\n", pattern=f"build_failure_pattern = {value}\n")
+                self.finish(source=f"feature {name}\n")
+                for r in (self.run_revert(), self.run_first()):
+                    self.assertFalse(r["proved"], r)
+                    self.assertEqual(len(r["problems"]), 1, r["problems"])
+                    self.assertIn("tests.build_failure_pattern can't be read", r["line"])
+                    self.assertIn("tests.build_failure_pattern", r["config_problems"][0])
+                self.git("rm", "-q", "tests/check.sh")
+
     def test_verify_says_the_build_failed(self):
         self.start()
         self.finish()

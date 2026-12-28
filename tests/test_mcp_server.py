@@ -1388,8 +1388,9 @@ class VerifyUntestedCode(unittest.TestCase):
 
     CODE = '[code]\npaths = ["src/"]\n'
 
-    def change(self, files, toml=CODE, trusted=True, passes=True):
-        """A repository whose head commit changes `files`; src/app.py has a test, which passes at head or not."""
+    def change(self, files, toml=CODE, trusted=True, passes=True, before=None, tests=None):
+        """A repository whose head commit changes `files`; src/app.py has a test, which passes at head or not. `before`
+        is in the base commit too, and `tests` gets a commit of its own between the two."""
         tmp = Path(tempfile.mkdtemp(prefix="untested-"))
         self.addCleanup(shutil.rmtree, tmp, True)
         git = git_repo(tmp)
@@ -1404,9 +1405,11 @@ class VerifyUntestedCode(unittest.TestCase):
             return git("rev-parse", "HEAD")
 
         base = commit("base", {".proofmark.toml": f"{toml}[tests]\nrun_one = '\"{py}\" {{files}}'\n",
-                               "src/app.py": "X = 0\n", "tests/test_app.py": f"assert {passes}\n"})
+                               "src/app.py": "X = 0\n", "tests/test_app.py": f"assert {passes}\n", **(before or {})})
         if trusted:
             rc.trust(str(tmp))
+        if tests:
+            commit("tests", tests)
         return {"base": base, "head": commit("change", files), "repo": str(tmp)}
 
     def receipt(self, args):
@@ -1475,6 +1478,54 @@ class VerifyUntestedCode(unittest.TestCase):
         self.assertEqual(r["steps"]["tests"]["untested"], ["src/lib.rs"])
         self.assertIn("isn't trusted", r["summary"])
         self.assertIn("no test covers src/lib.rs", r["summary"])
+
+    def test_verify_untested_code_is_incomplete_for_a_proved_fix_or_feature_too(self):
+        a = self.change({"src/app.py": "X = 1\n", "src/lib.rs": "pub fn f() {}\n"},
+                        tests={"tests/test_app.py": "assert open('src/app.py').read() == 'X = 1\\n'\n"})
+        for kind in ("fix", "feature"):
+            with self.subTest(kind=kind):
+                r = t.verify(**a, kind=kind)
+                self.assertEqual(r["steps"]["proof"]["status"], "pass", r)
+                self.assertEqual((r["verdict"], r["steps"]["tests"]["untested"]), ("incomplete", ["src/lib.rs"]), r)
+                self.assertFalse(self.receipt(a))
+
+    CRATES = '[code]\npaths = ["crates/", "main.rs"]\n'
+    LIB_A, LIB_B = "crates/a/src/lib.rs", "crates/b/src/lib.rs"
+
+    def test_a_name_several_files_share_runs_the_test_but_covers_nothing(self):
+        # Two crates' lib.rs and an unrelated test with "see lib.rs" in a comment gave a pass and a receipt.
+        a = self.change({self.LIB_A: "pub fn f() {}\n"}, toml=self.CRATES,
+                        before={self.LIB_B: "pub fn g() {}\n", "tests/test_see.py": "# see lib.rs\n"})
+        sel = t.select_tests(**a)
+        self.assertEqual((sel["tests"], sel["unmapped"]), (["tests/test_see.py"], [self.LIB_A]))
+        r = t.verify(**a, kind="other")
+        self.assertEqual((r["verdict"], r["steps"]["tests"].get("untested")), ("incomplete", [self.LIB_A]), r)
+        self.assertEqual(r["steps"]["tests"]["files"], ["tests/test_see.py"])
+        self.assertFalse(self.receipt(a))
+
+    def test_a_shared_name_at_the_root_is_still_only_a_name(self):
+        a = self.change({"main.rs": "fn main() {}\n"}, toml=self.CRATES,
+                        before={"crates/a/main.rs": "fn main() {}\n", "tests/test_see.py": "# see main.rs\n"})
+        sel = t.select_tests(**a)
+        self.assertEqual((sel["tests"], sel["unmapped"]), (["tests/test_see.py"], ["main.rs"]))
+
+    def test_a_name_only_one_file_has_covers_it(self):
+        a = self.change({self.LIB_A: "pub fn f() {}\n"}, toml=self.CRATES,
+                        before={"tests/test_see.py": "# see lib.rs\n"})
+        r = t.verify(**a, kind="other")
+        self.assertEqual((r["verdict"], r["unmapped"]), ("pass", []), r)
+        self.assertTrue(self.receipt(a))
+
+    def test_a_path_covers_a_file_whose_name_is_shared(self):
+        a = self.change({self.LIB_A: "pub fn f() {}\n"}, toml=self.CRATES,
+                        before={self.LIB_B: "pub fn g() {}\n", "tests/test_see.py": f"# see {self.LIB_A}\n"})
+        r = t.verify(**a, kind="other")
+        self.assertEqual((r["verdict"], r["unmapped"]), ("pass", []), r)
+
+    def test_a_map_covers_a_file_whose_name_is_shared(self):
+        a = self.change({"src/x/app.py": "X = 1\n"}, before={"tests/test_see.py": "# see app.py\n"})
+        sel = t.select_tests(**a)
+        self.assertEqual((sel["tests"], sel["unmapped"]), (["tests/test_app.py", "tests/test_see.py"], []))
 
     @unittest.skipIf(os.name == "nt", "Windows has no file name with a newline")
     def test_verify_an_untested_paths_newline_stays_out_of_the_summary(self):

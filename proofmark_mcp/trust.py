@@ -22,7 +22,7 @@ from . import tools as t
 
 
 class TrustAnswer(BaseModel):
-    trust: bool = Field(title="Trust this file",
+    trust: bool = Field(strict=True, title="Trust this file",
                         description="Yes: proofmark's tools and agents run the commands listed above without asking, "
                                     "until the file changes.")
 

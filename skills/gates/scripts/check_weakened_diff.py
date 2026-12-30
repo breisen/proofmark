@@ -20,11 +20,12 @@ import subprocess
 import sys
 from typing import Iterator, NamedTuple
 
-for _name in ("GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF"):  # they win over the options below
+for _name in ("GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
+              "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):  # they win over the options and pathspecs here
     os.environ.pop(_name, None)
 
 AS_IT_IS = ("--text", "--no-textconv", "--no-ext-diff", "--no-color", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/",
-            "--inter-hunk-context=0", "--ignore-submodules=none")
+            "--inter-hunk-context=0", "--ignore-submodules=none", "--submodule=short")
 LONGEST = 24_000  # characters of pathspecs in one command: Windows takes 32,767 for the whole of it
 _C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
 _HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -156,8 +157,9 @@ def lines(base: str, head: str, specs: list[str]) -> Iterator[tuple[str, int, by
 
 def one_line(path: str) -> str:
     """A path as the report shows it: a line break or a tab in one can't pass for the report's own, nor "weakened:"
-    for the reason that excuses a hit. A byte that isn't UTF-8 is shown by its number."""
-    path = re.sub(r"[\x00-\x1f\x7f]|(?<=weakened):", lambda m: f"\\x{ord(m[0]):02x}", path)
+    for the reason that excuses a hit, with the colon the report puts after the path either. A byte that isn't UTF-8 is
+    shown by its number."""
+    path = re.sub(r"[\x00-\x1f\x7f]|(?<=weakened):|(?<=weakene)d$", lambda m: f"\\x{ord(m[0]):02x}", path)
     return re.sub(r"[\udc80-\udcff]", lambda m: f"\\x{ord(m[0]) - 0xdc00:02x}", path)
 
 

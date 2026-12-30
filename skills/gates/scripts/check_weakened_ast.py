@@ -32,7 +32,7 @@ def _git_show(rev: str, path: str) -> str | None:
     r = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True)
     if r.returncode != 0:
         return None
-    return r.stdout.decode("utf-8", "replace")
+    return r.stdout.decode("utf-8-sig", "replace")  # Python takes a byte order mark too
 
 
 def _added_line_numbers(base: str, head: str) -> dict[str, list[int]]:

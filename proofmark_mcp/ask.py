@@ -1,8 +1,9 @@
 """A question put to the person in their client's own dialog (an MCP elicitation), however long what they must read is.
 
 What is asked about is shown whole: a line too long for a dialog comes in numbered parts, and a listing too long for one
-dialog in numbered pages, each a question of its own. Only a yes to every page counts, and a page that changes while
-the person reads starts the reading again. The agent that calls the tool can't answer: the answers come from the
+dialog in numbered pages, each a question of its own. Only a yes to every page counts. When what is asked about
+changes while the person reads, earlier answers don't count: a newer client is asked again from the first page, an
+older one's call ends with nothing recorded. The agent that calls the tool can't answer: the answers come from the
 client, never from the tool's arguments.
 """
 from __future__ import annotations
@@ -43,7 +44,7 @@ def _lines(line: str) -> list[str]:
     if len(line) <= MAX_LINE:
         return [line]
     parts = [""]
-    for token in re.findall(r"\\\\u[0-9a-fA-F]{4}|\\\\.|.", line):
+    for token in re.findall(r"\\u[0-9a-fA-F]{4}|\\.|.", line):
         if len(parts[-1]) + len(token) > PART:
             parts.append("")
         parts[-1] += token

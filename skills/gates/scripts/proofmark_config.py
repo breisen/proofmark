@@ -1143,19 +1143,43 @@ def _key_text(key: tuple[str, ...]) -> str:
     return ".".join(k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k) for k in key)
 
 
+def _value_text(v: Any) -> str:
+    """A TOML value as one line of ASCII. A date doesn't look like the string of its digits, nor 1 like 1.0 or
+    true."""
+    def shown(x: Any) -> Any:
+        if isinstance(x, dict):
+            return {k: shown(y) for k, y in x.items()}
+        if isinstance(x, list):
+            return [shown(y) for y in x]
+        if isinstance(x, int) and x.bit_length() > 1000:  # Python refuses to write out a very long one in decimal
+            return {"number": hex(x)}
+        return x
+    return json.dumps(shown(v), default=lambda x: {"date or time": str(x)})
+
+
 def changed_values(old: dict, new: dict) -> list[tuple[tuple[str, ...], str]]:
-    """What differs between two parsed .proofmark.toml files, key by key as they are written, unknown keys too: (the
-    key, "key: old -> new" with each value as JSON), in the keys' order."""
-    a, b = _leaves(old), _leaves(new)
-    # By repr: 1, 1.0 and true are equal in Python and different settings.
-    show = lambda d, k: json.dumps(d[k], default=str) if k in d else "(not set)"  # noqa: E731
-    return [(k, f"{_key_text(k)}: {show(a, k)} -> {show(b, k)}") for k in sorted({*a, *b})
-            if k not in a or k not in b or repr(a[k]) != repr(b[k])]
+    """What differs between two parsed .proofmark.toml files: (the key, "key: old -> new"), in the keys' order. First key
+    by key as the files are written, unknown keys too; then each setting that is now another in effect though its own
+    line doesn't say so, because a value was invalid, needed another key, or was set twice (a quoted "tests.run_all"
+    is that setting too, and the later one wins)."""
+    def differ(a: dict, b: dict) -> list[tuple[tuple[str, ...], str, str]]:
+        show = lambda d, k: _value_text(d[k]) if k in d else "(not set)"  # noqa: E731
+        both = [(k, show(a, k), show(b, k)) for k in sorted({*a, *b})]
+        return [x for x in both if x[1] != x[2]]
+    out = [(k, f"{_key_text(k)}: {x} -> {y}") for k, x, y in differ(_leaves(old), _leaves(new))]
+    told = {text for _, text in out}
+    used = [{tuple(k.split(".")): _get(values, k) for k in SCHEMA} for values in (validate(old)[0], validate(new)[0])]
+    for k, x, y in differ(*used):
+        # A key set for the first time, or taken out, goes from or to its default: its own line above says enough.
+        own = {f"{_key_text(k)}: {p} -> {q}" for p in (x, "(not set)") for q in (y, "(not set)")}
+        if not own & told:
+            out.append((k, f"{_key_text(k)}, as used: {x} -> {y}"))
+    return out
 
 
-def _git_bytes(root: Path, *args: str) -> bytes | None:
+def _git_bytes(root: Path, *args: str, stdin: bytes = b"") -> bytes | None:
     try:
-        p = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
+        p = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=30, input=stdin,
                            **({"creationflags": 0x08000000} if _WINDOWS else {}))
     except (OSError, subprocess.SubprocessError):
         return None
@@ -1169,18 +1193,36 @@ def _parsed(raw: bytes) -> dict | None:
         return None
 
 
-TRUSTED_LOOK_BACK = 200  # how many commits that changed the file are searched for the version last trusted
+TRUSTED_LOOK_BACK = 200  # how many commits that changed the file are searched for a version trusted before
+LARGEST_LOOKED_AT = 256 * 1024  # bytes: a larger old version isn't read
+
+
+def _old_versions(root: Path) -> list[bytes]:
+    """The file's contents in git's history, each once."""
+    log = _git_bytes(root, "log", "--all", f"-n{TRUSTED_LOOK_BACK}", "--no-show-signature", "--no-renames", "--raw",
+                     "--no-abbrev", "--format=", "--", FILENAME) or b""
+    shas = dict.fromkeys(m[1] for m in re.finditer(rb"^:\d+ \d+ [0-9a-f]+ ([0-9a-f]{40,64}) ", log, re.M))
+    ask = b"".join(x + b"\n" for x in shas if x.strip(b"0"))
+    sizes = [x.split() for x in (_git_bytes(root, "cat-file", "--batch-check", stdin=ask) or b"").splitlines()]
+    ask = b"".join(x[0] + b"\n" for x in sizes if len(x) == 3 and x[1] == b"blob" and int(x[2]) <= LARGEST_LOOKED_AT)
+    got = (_git_bytes(root, "cat-file", "--batch", stdin=ask) if ask else None) or b""
+    out, at = [], 0
+    while at < len(got):  # "<sha> blob <size>\n<content>\n" each
+        end = got.index(b"\n", at)
+        size = int(got[at:end].split()[2])
+        out.append(got[end + 1:end + 1 + size])
+        at = end + size + 2
+    return out
 
 
 def since_trusted(cfg: Config) -> list[str]:
-    """What changed since the version of this file that was trusted last, for the top of the listing; empty when git's
-    history holds none. The trust store has only hashes, so an old version is found by hashing those in history."""
+    """What changed since the version of this file in git's history that was trusted last, for the top of the listing;
+    empty when there is none. The trust store has only hashes, so an old version is found by hashing those in history:
+    one that was trusted but never committed isn't."""
     trusted = _read_store()["trusted"]
-    revs = _run_git(cfg.root, "log", "--all", f"-n{TRUSTED_LOOK_BACK}", "--format=%H", "--", FILENAME) if trusted else ""
     best: tuple[str, str, dict] | None = None
-    for rev in (revs or "").split():
-        raw = _git_bytes(cfg.root, "show", f"{rev}:{FILENAME}")
-        entry = trusted.get(_content_hash(raw)) if raw is not None else None
+    for raw in _old_versions(cfg.root) if trusted else []:
+        entry = trusted.get(_content_hash(raw))
         when = str(entry.get("approved") or "") if isinstance(entry, dict) else ""
         data = _parsed(raw) if when and (best is None or when > best[0]) else None
         if data is not None:
@@ -1193,17 +1235,21 @@ def since_trusted(cfg: Config) -> list[str]:
     if best is None or now is None:
         return []
     changes = changed_values(best[2], now)
-    return [f"Changed since the version you trusted on {json.dumps(best[0][:10])[1:-1]} (sha256 {best[1]}):",
+    return [f"Changed since the last version in git's history that you trusted (on {json.dumps(best[0][:10])[1:-1]}, "
+            f"sha256 {best[1]}):",
             *([f"  {text}" for _, text in changes] or ["  no value, only comments or layout"]),
             "Every value not named above is as it was. What a yes approves, changed or not, is listed whole below."]
 
 
-def trust_listing(cfg: Config) -> list[str]:
+def trust_listing(cfg: Config, changes: bool = True) -> list[str]:
     """What a person approves by trusting the file: its path and hash, every command it sets and the settings trust
     approves besides, each value as JSON (so a newline in one can't pass for a line of this listing), and its
-    problems. `trust` prints it; the trust_project tool shows it in the client's dialog."""
+    problems. `trust` prints it; the trust_project tool shows it in the client's dialog. When a version
+    was trusted before, what changed since comes first, unless `changes` is False: then a line says it is left out."""
     out = [json.dumps(str(cfg.source))[1:-1], f"sha256 {cfg.file_hash}"]  # the path escaped like the values
-    out += [] if cfg.trusted else since_trusted(cfg)
+    if not cfg.trusted:
+        out += since_trusted(cfg) if changes else ["What changed since a version you trusted before is too long to "
+                                                   "show here. This is the whole listing:"]
     cmds = cfg.commands
     if cmds:
         out.append("It sets these commands, which proofmark's tools and agents will run without asking once it is "

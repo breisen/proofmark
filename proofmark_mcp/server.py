@@ -27,7 +27,9 @@ import hmac
 import inspect
 import ipaddress
 import os
+import signal
 import sys
+import threading
 import time
 import typing
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -127,6 +129,28 @@ def add(server: MCPServer, fn: Callable[..., Any], annotations: ToolAnnotations)
 PROGRESS_SECONDS = 15.0  # how often a call that runs commands says it is alive; Claude Code gives up after 1800 silent
 
 
+CALLS: set[t.Call] = set()  # those running now
+
+
+def stop_on_sigterm() -> None:
+    """End on SIGTERM as before, but stop the running calls' commands first: they are in process groups of their own,
+    so they would run on. The calls get a few seconds to remove their worktrees."""
+    def end() -> None:
+        for call in list(CALLS):
+            call.stop()
+        limit = time.monotonic() + 3
+        while CALLS and time.monotonic() < limit:
+            time.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    def told(*_: Any) -> None:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)  # a second one ends the server at once
+        threading.Thread(target=end, daemon=True).start()
+
+    if os.name == "posix":
+        signal.signal(signal.SIGTERM, told)
+
+
 def runs_commands(fn: Callable[..., Any]) -> Callable[..., Any]:
     """A tool that runs the project's commands, for as long as they take: the same function, except that its client is
     sent progress while it works, and that its commands are stopped when the client gives the call up. The SDK runs a
@@ -137,12 +161,15 @@ def runs_commands(fn: Callable[..., Any]) -> Callable[..., Any]:
 
         def work() -> None:
             t.CALL.set(call)  # in this thread's own copy of the context
+            CALLS.add(call)
             try:
                 outcome["result"] = fn(**kw)
             except t.CallStopped:
                 outcome["error"] = t.ToolError("the call was given up, and its commands were stopped")
             except Exception as e:  # raised again below: the task group would wrap it
                 outcome["error"] = e
+            finally:
+                CALLS.discard(call)
 
         async def report() -> None:
             start = time.monotonic()
@@ -384,6 +411,7 @@ def main(argv: list[str] | None = None) -> None:
         os.environ["PROOFMARK_REPO"] = a.repo
     if a.stdio:
         # Nothing may be printed to stdout here: it carries the protocol.
+        stop_on_sigterm()
         (build_dev_server() if a.stdio == "dev" else build_main_server()).run("stdio")
         return
     import uvicorn

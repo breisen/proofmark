@@ -1054,21 +1054,23 @@ def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo =
     return _revert_proof(base, head, [test_command], repo, timeout, fix_commits)
 
 
-def _first_red(commands: list[str], run: Any) -> tuple[str, Any]:
-    """Run the commands one after another, alone, up to the first that doesn't pass: that one and its result, else the
-    last. What `a && b` does, with a timeout for each and the name of the one that failed."""
+def _first_red(commands: list[str], run: Any, where: str) -> tuple[int, Any]:
+    """Run the commands one after another, alone, up to the first that doesn't pass: its place and its result, else the
+    last's. What `a && b` does, with a timeout for each and the name of the one that failed. A proof runs the same ones
+    in the same order at head, those before the failing one too: a test that failed only for what an earlier one left
+    behind would pass there alone, and prove nothing."""
     for i, c in enumerate(commands):
-        _doing(f"proof: test {i + 1} of {len(commands)} without the change")
+        _doing(f"proof: test {i + 1} of {len(commands)} {where}")
         res = run(c)
         if res["exit"] != 0:
             break
-    return c, res
+    return i, res
 
 
 def _revert_proof(base: str, head: str, commands: list[str], repo: str | None, timeout: int,
                   fix_commits: list[str] | None) -> dict[str, Any]:
     """revert_proof over several commands: with the fix reverted they run up to the first that fails, and that one is
-    the proof, so it alone runs again at head."""
+    the proof, so nothing after it runs again at head."""
     r = resolve_repo(repo)
     b, h = _commit(r, base), _commit(r, head)
     _check_timeout(timeout)
@@ -1140,12 +1142,12 @@ def _revert_proof(base: str, head: str, commands: list[str], repo: str | None, t
                 _unlink_inside(wt, p)
             for p in [p for p in code if p in in_base]:
                 git(wt, "--literal-pathspecs", "checkout", b, "--", p)  # a name is never a pattern
-        test_command, reverted = _first_red(commands, run)
+        at, reverted = _first_red(commands, run, "without the change")
+        test_command = commands[at]
         del whole[:-1]  # the run that counts
         git(wt, "reset", "--hard", h)
         git(wt, "clean", "-fdq")
-        _doing("proof: the test at head")
-        restored = run(test_command)
+        _, restored = _first_red(commands[:at + 1], run, "at head")
     finally:
         with _WORKTREE_LOCK:
             subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=r, capture_output=True)
@@ -1301,6 +1303,13 @@ class Call:
             for p in self._running:
                 _kill_run(p)
 
+    def record(self, fn: Any, *args: Any) -> None:
+        """fn(*args), which records a verdict, unless the call was given up: that is no verdict."""
+        with self._lock:
+            if self.stopped:
+                raise CallStopped
+            fn(*args)
+
 
 CALL: ContextVar[Call | None] = ContextVar("proofmark_call", default=None)
 
@@ -1311,13 +1320,41 @@ def _doing(what: str) -> None:
         call.doing = what
 
 
+def _record(fn: Any, *args: Any) -> None:
+    call = CALL.get()
+    call.record(fn, *args) if call else fn(*args)
+
+
+def _descendants(pid: int) -> list[int]:
+    """The processes pid started, and those they did, on Linux (elsewhere on POSIX none: only the group is known)."""
+    children: dict[int, list[int]] = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            parent = int(stat.read_bytes().rpartition(b")")[2].split()[1])
+        except (OSError, ValueError, IndexError):  # it ended meanwhile
+            continue
+        children.setdefault(parent, []).append(int(stat.parent.name))
+    found, look = [], [pid]
+    while look:
+        look = [c for x in look for c in children.get(x, [])]
+        found += look
+    return found
+
+
 def _kill_run(p: subprocess.Popen) -> None:
-    """Stop a command _run_in started, with its children."""
+    """Stop a command _run_in started, with its children: its process group, and while it still runs those that left
+    the group too (a test's server in a session of its own)."""
     if os.name == "posix":
+        apart = _descendants(p.pid) if p.returncode is None else []
         try:
             os.killpg(p.pid, signal.SIGKILL)
         except OSError:  # no such process: nothing of the run is left
             pass
+        for pid in apart:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
     elif p.poll() is None:
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
         p.kill()
@@ -1337,15 +1374,27 @@ def _run_in(cwd: Path, command: str, timeout: int, keep: int = 1500, whole: bool
     if call:
         call.started(p)
     timed_out = False
+    out = ""
+    end = time.monotonic() + timeout
     try:
-        out, _ = p.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _kill_run(p)
-        try:
-            p.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            pass
+        while True:
+            # In short waits: a child that outlives a stop can hold the output open, and must not hold the call.
+            stopped = call is not None and call.stopped
+            left = end - time.monotonic()
+            try:
+                out, _ = p.communicate(timeout=1 if stopped else min(1, max(left, 0)) if call else timeout)
+                break
+            except subprocess.TimeoutExpired:
+                if stopped:
+                    break
+                if time.monotonic() >= end:
+                    timed_out = True
+                    _kill_run(p)
+                    try:
+                        p.communicate(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    break
     finally:
         if call:
             call.ended(p)
@@ -1381,7 +1430,7 @@ def test_first(base: Annotated[str, Field(
 def _test_first(base: str, head: str, commands: list[tuple[str | None, str]], repo: str | None,
                 timeout: int) -> dict[str, Any]:
     """test_first over several commands, each with its test file: before the code they run up to the first that fails,
-    the tests-only commit's own first, and that one is the proof, so it alone runs again at head."""
+    the tests-only commit's own first, and that one is the proof, so nothing after it runs again at head."""
     r = resolve_repo(repo)
     b, h = _commit(r, base), _commit(r, head)
     _check_timeout(timeout)
@@ -1430,12 +1479,12 @@ def _test_first(base: str, head: str, commands: list[tuple[str | None, str]], re
     try:
         git(r, "worktree", "add", "--detach", str(wt), tests_c)
         ordered = [c for _, c in sorted(commands, key=lambda x: x[0] not in tests_files)]
-        test_command, red = _first_red(ordered, lambda c: _run_in(wt, c, timeout, whole=True))
+        at, red = _first_red(ordered, lambda c: _run_in(wt, c, timeout, whole=True), "without the change")
+        test_command = ordered[at]
         red_output = red.pop("whole")
         git(wt, "reset", "-q", "--hard", h)
         git(wt, "clean", "-fdq")
-        _doing("proof: the test at head")
-        green = _run_in(wt, test_command, timeout)
+        _, green = _first_red(ordered[:at + 1], lambda c: _run_in(wt, c, timeout), "at head")
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=r, capture_output=True)
         subprocess.run(["git", "worktree", "prune"], cwd=r, capture_output=True)
@@ -1486,8 +1535,9 @@ def _read_baseline(path: Path) -> dict[str, Any] | None:
 
 def _side_by_side(wt: Path, commands: list[str], timeout: int, parallel: int) -> list[dict[str, Any]]:
     """Run every command in wt, up to `parallel` at once, each with its own timeout; the results in the commands'
-    order. One that failed while others could run beside it is run again when all are done, alone: the second result
-    counts, and holds the first under "beside_others". With nothing beside it, a failure is a failure."""
+    order. One that failed while others could run beside it is run again when all are done, alone and from the commit's
+    own files, so that nothing another test wrote helps it: the second result counts, and holds the first under
+    "beside_others". With nothing beside it, a failure is a failure."""
     n = min(parallel, len(commands))
     done = failed = 0
     lock = threading.Lock()
@@ -1508,6 +1558,8 @@ def _side_by_side(wt: Path, commands: list[str], timeout: int, parallel: int) ->
         for i, first in enumerate(results):
             if first["exit"] != 0:
                 _doing(f"tests: running `{commands[i]}` again, alone")
+                git(wt, "reset", "-q", "--hard")
+                git(wt, "clean", "-ffdxq")  # ignored files too: they may be what it lacked
                 results[i] = {**_run_in(wt, commands[i], timeout), "beside_others": first}
     return results
 
@@ -1700,12 +1752,12 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
         out["long_check"] = sel["long_check"]
     # The receipt the push gate reads: only for a pass over a non-empty range (base == head proves nothing).
     if verdict == "pass" and b != h:
-        _write_verify_receipt(r, h, b, kind)
+        _record(_write_verify_receipt, r, h, b, kind)
     elif verdict == "pass":
         out["receipt"] = ("none: the range is empty, so this proves nothing and the push gate won't take it; verify "
                           "from the branch point")
     elif verdict == "fail":
-        _remove_verify_receipt(r, h)
+        _record(_remove_verify_receipt, r, h)
     return _noted(out, cfg)
 
 

@@ -34,14 +34,16 @@ def _snapshot(repo: str | None, ctx: Context | None) -> dict[str, Any]:
     snap: dict[str, Any] = {"root": str(cfg.root), "source": str(cfg.source) if cfg.source else None,
                             "hash": cfg.file_hash, "trusted": cfg.trusted, "can_ask": ask.can_ask(ctx),
                             "trust_command": cfg.trust_command if cfg.source else None, "pages": [], "unreadable": None}
-    if cfg.source and not cfg.trusted:
-        found = ask.pages(f"An agent asks you to trust this project's {rc.FILENAME}. Only you can answer.",
-                          f"sha256 {cfg.file_hash}", rc.trust_listing(cfg))
+    if cfg.source and not cfg.trusted and snap["can_ask"]:
+        found = None
+        for changes in (True, False):  # without them when they would make the whole too long to show
+            found = found or ask.pages(f"An agent asks you to trust this project's {rc.FILENAME}. Only you can answer.",
+                                       f"sha256 {cfg.file_hash}", rc.trust_listing(cfg, changes))
         if not ask.plain(str(cfg.root)):
             snap["unreadable"] = "its folder's name has control or invisible characters"
         elif found is None:
             snap["unreadable"] = f"its listing would take more than {ask.MAX_PAGES} pages"
-        elif snap["can_ask"]:
+        else:
             snap["pages"] = found
     return snap
 

@@ -39,6 +39,7 @@ import anyio
 import anyio.to_thread
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
+from mcp.server.request_state import RequestStateSecurity
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from starlette.applications import Starlette
@@ -226,16 +227,21 @@ def _register_workflow_tools(server: MCPServer) -> None:
     add(server, tr.trust_project, ASKS_USER)
 
 
+READING_SECONDS = 3600.0  # how long the person may take over one page of a dialog; the SDK's own limit is 10 minutes
+
+
 def build_main_server() -> MCPServer:
     server = MCPServer(name="proofmark", title="proofmark workflow", version=version(),
-                       instructions=MAIN_INSTRUCTIONS, website_url=homepage())
+                       instructions=MAIN_INSTRUCTIONS, website_url=homepage(),
+                       request_state_security=RequestStateSecurity.ephemeral(ttl=READING_SECONDS))
     _register_workflow_tools(server)
     return server
 
 
 def build_dev_server() -> MCPServer:
     server = MCPServer(name="proofmark-dev", title="proofmark workflow (development)", version=version(),
-                       instructions=DEV_INSTRUCTIONS, website_url=homepage())
+                       instructions=DEV_INSTRUCTIONS, website_url=homepage(),
+                       request_state_security=RequestStateSecurity.ephemeral(ttl=READING_SECONDS))
     _register_workflow_tools(server)
     add(server, t.fixture_repo, WRITES_TMP)
     add(server, t.run_script, WRITES_LOG)

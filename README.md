@@ -215,8 +215,8 @@ shows you the same listing in your client's own dialog, and records the file onl
 agent that only calls tools can start the question but can't answer it. An agent with a shell could still act as its
 own MCP client and answer, as it could run the terminal command itself: the dialog makes your yes the normal path, it
 doesn't lock the store. Nothing is cut off: a line over 240 characters comes in numbered parts, and a long listing in
-numbered pages, each a question of its own; only a yes to every page records the file. When git's history holds the
-version you trusted last, what changed since comes first, and the whole listing still follows. A folder name with
+numbered pages, each a question of its own; only a yes to every page records the file. When git's history holds a
+version you trusted, what changed since the last such one comes first, and the whole listing still follows. A folder name with
 control characters, or a listing of more than 10 pages, gets no dialog: you get the terminal command instead.
 
 **Commit it**, so every worktree, clone and agent gets the same settings.
@@ -613,9 +613,10 @@ them. The command keys are `tests.run_one`, `tests.run_all`, `long_check.command
   plugin is installed. Without a terminal it refuses unless given `--yes`. It is for you to run, not an agent.
 - The `trust_project` tool is the same step for a person without a terminal: the agent calls it, and your client
   shows you the listing and asks. The answer comes from the client's dialog, never from the tool's arguments, and only
-  the hash shown is recorded, after a yes to every page of the listing. A file that changes while you read is shown
-  again from the first page. It is as honest as your client: a client that answered dialogs by itself would answer
-  this one too.
+  the hash shown is recorded, after a yes to every page of the listing. When the file changes
+  while you read, the answers you gave don't count: it is shown again from the first page, or the call ends with
+  nothing recorded. It is as honest as your client: a client that answered dialogs by itself would answer this one
+  too.
 - The store, `~/.config/proofmark/trusted.json` (or `PROOFMARK_TRUST_FILE`), holds the SHA-256 of each approved
   file's content, with the path and time it was approved. Trust follows content: every clone and worktree of the same
   file is trusted, and any edit, pull or rebase that changes it makes it untrusted. A missing or unreadable store

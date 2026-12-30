@@ -2366,7 +2366,7 @@ class TrustProjectTests(unittest.TestCase):
                                        '  tests.run_all: "pytest" -> "pytest -x"')]
         whole = [lines.index(x) for x in ('  tests.run_one = "pytest {files}"', '  tests.run_all = "pytest -x"')]
         self.assertLess(max(at), min(whole))
-        self.assertTrue([ln for ln in lines[:at[0]] if "you trusted on" in ln])
+        self.assertTrue([ln for ln in lines[:at[0]] if "that you trusted (on " in ln])
 
     def since(self, old, new):
         """The dialog for `new` where git's history holds `old`, a version trusted before."""
@@ -2451,7 +2451,7 @@ class TrustProjectTests(unittest.TestCase):
             x.write("# more\n")
         seen: list = []
         self.call(f, self.reader(seen))
-        self.assertNotIn("you trusted on", seen[0])
+        self.assertNotIn("that you trusted", seen[0])
 
     def test_the_trust_command_is_quoted_for_a_shell(self):
         import shlex

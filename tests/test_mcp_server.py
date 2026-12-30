@@ -2334,7 +2334,7 @@ class TrustProjectTests(unittest.TestCase):
         self.assertEqual(int(pages[0].split()[3].strip(".,:")), len(pages))  # every page of the new file was shown
 
     def test_more_pages_than_anyone_reads_go_to_the_terminal(self):
-        f = self.untrusted("[tests]\nrun_one = " + json.dumps("x" * 100_000) + "\n")
+        f = self.untrusted("[tests]\nrun_one = " + json.dumps("x" * 100_000 + " {files}") + "\n")
         seen: list = []
         r = self.call(f, self.reader(seen))
         self.assertEqual((seen, r["recorded"]), ([], False))

@@ -1131,11 +1131,79 @@ def _interactive() -> bool:
         return False
 
 
+def _leaves(d: dict, at: tuple[str, ...] = ()) -> dict[tuple[str, ...], Any]:
+    """Every value of a parsed file by its keys, one key per level: a quoted key with a dot in it stays one."""
+    out: dict[tuple[str, ...], Any] = {}
+    for k, v in d.items():
+        out.update(_leaves(v, (*at, k)) if isinstance(v, dict) and v else {(*at, k): v})
+    return out
+
+
+def _key_text(key: tuple[str, ...]) -> str:
+    return ".".join(k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k) for k in key)
+
+
+def changed_values(old: dict, new: dict) -> list[tuple[tuple[str, ...], str]]:
+    """What differs between two parsed .proofmark.toml files, key by key as they are written, unknown keys too: (the
+    key, "key: old -> new" with each value as JSON), in the keys' order."""
+    a, b = _leaves(old), _leaves(new)
+    # By repr: 1, 1.0 and true are equal in Python and different settings.
+    show = lambda d, k: json.dumps(d[k], default=str) if k in d else "(not set)"  # noqa: E731
+    return [(k, f"{_key_text(k)}: {show(a, k)} -> {show(b, k)}") for k in sorted({*a, *b})
+            if k not in a or k not in b or repr(a[k]) != repr(b[k])]
+
+
+def _git_bytes(root: Path, *args: str) -> bytes | None:
+    try:
+        p = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
+                           **({"creationflags": 0x08000000} if _WINDOWS else {}))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def _parsed(raw: bytes) -> dict | None:
+    try:
+        return tomllib.loads(raw.decode("utf-8-sig"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return None
+
+
+TRUSTED_LOOK_BACK = 200  # how many commits that changed the file are searched for the version last trusted
+
+
+def since_trusted(cfg: Config) -> list[str]:
+    """What changed since the version of this file that was trusted last, for the top of the listing; empty when git's
+    history holds none. The trust store has only hashes, so an old version is found by hashing those in history."""
+    trusted = _read_store()["trusted"]
+    revs = _run_git(cfg.root, "log", "--all", f"-n{TRUSTED_LOOK_BACK}", "--format=%H", "--", FILENAME) if trusted else ""
+    best: tuple[str, str, dict] | None = None
+    for rev in (revs or "").split():
+        raw = _git_bytes(cfg.root, "show", f"{rev}:{FILENAME}")
+        entry = trusted.get(_content_hash(raw)) if raw is not None else None
+        when = str(entry.get("approved") or "") if isinstance(entry, dict) else ""
+        data = _parsed(raw) if when and (best is None or when > best[0]) else None
+        if data is not None:
+            best = (when, _content_hash(raw), data)
+    try:
+        raw = (cfg.root / FILENAME).read_bytes()
+        now = _parsed(raw) if _content_hash(raw) == cfg.file_hash else None  # the content the listing is about
+    except OSError:
+        now = None
+    if best is None or now is None:
+        return []
+    changes = changed_values(best[2], now)
+    return [f"Changed since the version you trusted on {json.dumps(best[0][:10])[1:-1]} (sha256 {best[1]}):",
+            *([f"  {text}" for _, text in changes] or ["  no value, only comments or layout"]),
+            "Every value not named above is as it was. What a yes approves, changed or not, is listed whole below."]
+
+
 def trust_listing(cfg: Config) -> list[str]:
     """What a person approves by trusting the file: its path and hash, every command it sets and the settings trust
     approves besides, each value as JSON (so a newline in one can't pass for a line of this listing), and its
     problems. `trust` prints it; the trust_project tool shows it in the client's dialog."""
     out = [json.dumps(str(cfg.source))[1:-1], f"sha256 {cfg.file_hash}"]  # the path escaped like the values
+    out += [] if cfg.trusted else since_trusted(cfg)
     cmds = cfg.commands
     if cmds:
         out.append("It sets these commands, which proofmark's tools and agents will run without asking once it is "

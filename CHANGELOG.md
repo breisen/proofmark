@@ -35,6 +35,10 @@ version is 0.x, a minor version may break them, and the entry says how.
   the tests. A failing `verify` now withdraws the earlier passes of the same change, and of any head
   with the same files, too. Receipts written before this
   version are never taken over.
+- `trust_project` shows a long settings file in the dialog. One line over 240 characters used to send you to a terminal
+  as if the whole file were too long. Such a line now comes in numbered parts, and a long listing in up to 10 numbered
+  pages; only a yes to every page records the file. What changed since the version you trusted last comes first, with
+  the whole listing after it, in the terminal's `trust` too.
 
 ## 0.14.0 - 2026-12-28
 

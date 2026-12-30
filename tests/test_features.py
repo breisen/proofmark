@@ -440,6 +440,43 @@ class TestFirst(Repo):
         self.assertFalse(r["proved"])
         self.assertIn("tests/check.sh (deleted)", r["line"])
 
+    def test_a_test_that_comes_with_the_code_proves_nothing(self):
+        # It is red before the code only because its file isn't there yet.
+        self.commit("test", tests__other_dot_sh="true\n")
+        self.commit("feature", app_dot_py="def feature():\n    pass\n", tests__check_dot_sh="true\n",
+                    tests__check_dot_py="")
+        for cmd in (CMD, "sh ./tests/check.sh", "sh -c 'sh tests/other.sh && sh tests/check.sh'",
+                    f"{sys.executable} -m tests.check", "pytest tests/check.py::T::test_a"):
+            with self.subTest(cmd):
+                r = self.run_tool(cmd=cmd)
+                self.assertFalse(r["proved"])
+                self.assertIn("comes with the code or after it", r["line"])
+
+    def test_verify_leaves_tests_that_come_with_the_code_out_of_the_proof(self):
+        toml = ("[tests]\nfiles = '^tests/.*\\.sh$'\nrun_one = 'sh {files}'\n[code]\npaths = ['app.py']\n")
+        empty = "true  # for app.py\n"
+        self.write(".proofmark.toml", toml)
+        self.base = self.commit("settings")
+        rc.trust(self.path)
+        tests_c = self.commit("test", tests__check_dot_sh=CHECK)
+        self.commit("feature", app_dot_py="def feature():\n    pass\n", tests__new_dot_sh=empty)
+        r = t.verify(self.base, "HEAD", kind="feature", repo=str(self.path))
+        self.assertIn(f"`sh tests/check.sh` red at {tests_c[:9]}", r["steps"]["proof"]["line"], r)
+        # And with the only real one gone from the start, nothing is left to prove it.
+        self.git("checkout", "-qb", "empty", self.base)
+        self.commit("test", tests__check_dot_sh=empty)
+        self.commit("feature", app_dot_py="def feature():\n    pass\n", tests__new_dot_sh=empty)
+        r = t.verify(self.base, "HEAD", kind="feature", repo=str(self.path))
+        self.assertNotEqual(r["steps"]["proof"]["status"], "pass", r)
+
+    def test_the_test_that_went_red_cant_be_cut_down_wherever_it_was_added(self):
+        self.commit("test", tests__check_dot_sh=CHECK)
+        self.commit("another", tests__other_dot_sh="true\n")
+        self.commit("feature", app_dot_py="def feature():\n    pass\n", tests__check_dot_sh="true\n")
+        r = self.run_tool()
+        self.assertFalse(r["proved"])
+        self.assertIn("tests/check.sh lost lines", r["line"])
+
     def test_a_test_added_to_after_the_code_is_fine(self):
         self.commit("test", tests__check_dot_sh=CHECK)
         self.commit("feature", app_dot_py="def feature():\n    pass\n")

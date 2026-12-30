@@ -241,7 +241,7 @@ def named_by_a_test(path: str, head: str, collected) -> bool:
 def shown(path: str) -> str:
     """A path as the report prints it. One that isn't plain is quoted, and can't hold "weakened:": in a hit's line that
     reads as its reason."""
-    return path if PLAIN.fullmatch(path) else json.dumps(path).replace(":", "\\u003a")
+    return wd.one_line(path) if PLAIN.fullmatch(path) else json.dumps(path).replace(":", "\\u003a")
 
 
 def main() -> int:

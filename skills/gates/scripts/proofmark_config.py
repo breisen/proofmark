@@ -377,7 +377,8 @@ _SELF = Path(__file__).resolve()
 # `git replace` and .git/info/grafts show another object or history here than a push sends. Every git this process
 # starts reads the real one (a grafts file that doesn't exist); the MCP server and the scripts all load this module.
 os.environ.update(GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=str(_SELF.parent / "no-grafts"))
-for _name in ("GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF"):  # they win over the options a diff is read with
+for _name in ("GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
+              "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):  # they win over the options and pathspecs a diff is read with
     os.environ.pop(_name, None)
 
 

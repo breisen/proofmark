@@ -61,7 +61,7 @@ def approve_settings(base: Base, head: Head = "HEAD", repo: Repo = None,
         snapshot = _snapshot(base, head, repo, None)
     change = snapshot["change"]
     out: dict[str, Any] = {"base": snapshot["base"], "head": snapshot["head"], "approved": False, "recorded": False,
-                           "changes": change.get("values", [])}
+                           "changes": [t.shortened(x) for x in change.get("values", [])]}
     if not change["changed"]:
         return {**out, "note": f"{rc.FILENAME} doesn't change in this range; nothing to approve"}
     if change["why_not"]:

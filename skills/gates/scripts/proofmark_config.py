@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 FILENAME = ".proofmark.toml"
+NOT_TOML = "is not valid TOML, so nothing it sets can be shown or used, and it can't be trusted: fix the file first"
 NO_FILE_NOTE = f"no {FILENAME}; using defaults"
 
 # The self-check classes. The ids are stable: metrics, models.json, lean briefs and review rounds use them.
@@ -1098,13 +1099,16 @@ def is_trusted(root: str | os.PathLike | None = None) -> bool:
 def trust(root: str | os.PathLike | None = None, expected_hash: str | None = None) -> dict:
     """Record the .proofmark.toml of the repository holding `root` as trusted: its content hash, with the path and the
     time, for display. `expected_hash` (the hash of the content the user was shown) refuses with ValueError when the
-    file changed since. Returns {"root", "source", "hash", "approved", "commands"}; with no file, records nothing and
+    file changed since, and one that isn't valid TOML is refused the same way. Returns {"root", "source", "hash", "approved", "commands"}; with no file, records nothing and
     returns {"root", "source": None, "hash": None, "note"}."""
     r = find_root(root)
     path = r / FILENAME
     if not path.is_file():
         return {"root": str(r), "source": None, "hash": None, "note": f"no {FILENAME}; nothing to trust"}
-    h = _content_hash(path.read_bytes())
+    raw = path.read_bytes()
+    h = _content_hash(raw)
+    if _parsed(raw) is None:
+        raise ValueError(f"{path} {NOT_TOML}")
     if expected_hash is not None and h != expected_hash:
         raise ValueError(f"{path} changed since it was shown; nothing recorded. Review it again.")
     approved = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
@@ -1392,6 +1396,11 @@ def _git_bytes(root: Path, *args: str, stdin: bytes = b"") -> bytes | None:
     return p.stdout if p.returncode == 0 else None
 
 
+def parses(root: Path) -> bool:
+    """Is the checkout's .proofmark.toml valid TOML."""
+    return _parsed((root / FILENAME).read_bytes()) is not None
+
+
 def _parsed(raw: bytes) -> dict | None:
     try:
         return _toml(raw.decode("utf-8-sig"))
@@ -1482,6 +1491,9 @@ def _trust_cli(cfg: Config, yes: bool) -> int:
     if cfg.trusted:
         print("already trusted")
         return 0
+    if _parsed(cfg.source.read_bytes()) is None:
+        print(f"proofmark_config: {FILENAME} {NOT_TOML}", file=sys.stderr)
+        return 2
     if not yes:
         if not _interactive():
             print("proofmark_config: not trusted: stdin isn't a terminal, so nobody can be asked. Review the commands "

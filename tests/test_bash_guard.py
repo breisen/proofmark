@@ -454,6 +454,44 @@ class PushGateWhatIsPushed(unittest.TestCase):
         rec_file.write_text(json.dumps(rec), encoding="utf-8")
         self.assertIsNone(self.hook("git push origin main"))
 
+    def commit_on(self, name, text):
+        (self.repo / "docs" / "usage.md").write_text(text, encoding="utf-8", newline="\n")
+        git_in(self.repo, "commit", "-qam", name)
+        return git_in(self.repo, "rev-parse", "HEAD")
+
+    def pass_for(self, base, head):
+        r = t.verify(base, head, kind="other", test_command="exit 0", repo=str(self.repo))
+        self.assertEqual(r["verdict"], "pass", r)
+
+    def test_a_base_after_the_branch_point_needs_the_commits_before_it_verified(self):
+        start = git_in(self.repo, "rev-parse", "main")
+        git_in(self.repo, "checkout", "-q", "-b", "feature")
+        first, second, third = (self.commit_on(x, f"# {x}\n") for x in ("first", "second", "third"))
+        for remote in (False, True):
+            with self.subTest(remote=remote):
+                if remote:
+                    git_in(self.repo, "update-ref", "refs/remotes/origin/main", start)
+                shutil.rmtree(self.receipts)
+                self.pass_for(second, third)
+                reason = self.hook("git push origin feature")
+                self.assertIn(second[:12], reason or "")
+                self.assertIn(start[:12], reason)
+                self.assertIsNotNone(self.hook("gh pr create --fill"))
+                self.pass_for(first, second)
+                self.assertIn(first[:12], self.hook("git push origin feature") or "")
+                self.pass_for(start, first)  # each part has its own pass now
+                self.assertIsNone(self.hook("git push origin feature"))
+                shutil.rmtree(self.receipts)
+                self.pass_for(start, third)
+                self.assertIsNone(self.hook("git push origin feature"))
+
+    def test_commits_the_remote_has_need_no_receipt_here(self):
+        git_in(self.repo, "checkout", "-q", "-b", "feature")
+        first, second = (self.commit_on(x, f"# {x}\n") for x in ("first", "second"))
+        self.pass_for(first, second)
+        git_in(self.repo, "update-ref", "refs/remotes/origin/below", first)  # a stacked branch, or an earlier push
+        self.assertIsNone(self.hook("git push origin feature"))
+
     def test_a_later_failing_verify_removes_the_receipt(self):
         self.verify_main()
         self.assertIsNone(self.hook("git push origin main"))

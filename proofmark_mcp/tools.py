@@ -1533,6 +1533,22 @@ def test_first(base: Annotated[str, Field(
     return _test_first(base, head, [(None, test_command)], repo, timeout)
 
 
+def _named_tests(r: Path, cfg: rc.Config, head: str, path: str | None, command: str) -> list[str]:
+    """The test files at head a command runs: the one it was selected for, else each it names, as a path (with a test's
+    name after `::`) or as a Python module."""
+    if path:
+        return [path]
+    words = {w.split("::")[0].replace("\\", "/").removeprefix("./") for w in re.split(r"[\s'\"();|&=]+", command)}
+    words |= {w.replace(".", "/") + ".py" for w in words if re.fullmatch(r"\w+(\.\w+)+", w)}
+    words = {w for w in words if w and _is_test(cfg, w)}
+    return sorted(words - _absent(r, head, sorted(words)))
+
+
+def _absent(r: Path, commit: str, paths: list[str]) -> set[str]:
+    """Which of the paths aren't files in the commit."""
+    return set(paths) - set(git(r, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit).split("\0"))
+
+
 def _test_first(base: str, head: str, commands: list[tuple[str | None, str]], repo: str | None,
                 timeout: int) -> dict[str, Any]:
     """test_first over several commands, each with its test file: before the code they run up to the first that fails,
@@ -1579,6 +1595,17 @@ def _test_first(base: str, head: str, commands: list[tuple[str | None, str]], re
         out["line"] = f"TEST FIRST: not shown ({'; '.join(out['problems'])})"
         return _noted(out, cfg)
     out["tests_commit"], out["test_files"] = tests_c, tests_files
+    # A test file that isn't there yet at the tests-only commit is red for that alone, whatever is in it.
+    named = {c: _named_tests(r, cfg, h, path, c) for path, c in commands}
+    late = _absent(r, tests_c, sorted({p for ps in named.values() for p in ps}))
+    commands = [(p, c) for p, c in commands if not late.intersection(named[c])]
+    if not commands:
+        shown = ", ".join(sorted(late)[:4]) + (" …" if len(late) > 4 else "")
+        out["problems"].append(f"the test comes with the code or after it: {shown} isn't in the tests-only commit "
+                               f"{short(tests_c)}, so it can't have failed there for the missing feature. Put it in that "
+                               "commit")
+        out["line"] = f"TEST FIRST: not shown ({'; '.join(out['problems'])})"
+        return _noted(out, cfg)
 
     tmp = Path(tempfile.mkdtemp(prefix="test-first-"))
     wt = tmp / "wt"
@@ -1599,14 +1626,15 @@ def _test_first(base: str, head: str, commands: list[tuple[str | None, str]], re
     # The test that went red must be the one that goes green: a tests-only file later cut down, replaced or deleted
     # would let head pass a weaker test.
     changed_after = []
+    watched = sorted({*tests_files, *named[test_command]})
     for line in git(r, "--literal-pathspecs", "diff", "--numstat", "--no-renames", "-z", tests_c, h, "--",
-                    *tests_files).split("\0"):
+                    *watched).split("\0"):
         parts = line.split("\t", 2)
         if len(parts) == 3 and parts[1] != "0":
             changed_after.append(parts[2])
     if changed_after:
         gone = set(git(r, "--literal-pathspecs", "diff", "--name-only", "--no-renames", "--diff-filter=D", "-z",
-                       tests_c, h, "--", *tests_files).split("\0"))
+                       tests_c, h, "--", *watched).split("\0"))
         shown = ", ".join(f"{p} (deleted)" if p in gone else p for p in changed_after)
         out["problems"].append(f"the test changed after the code: {shown} lost lines between {short(tests_c)} and "
                                f"head, so head runs a different test from the one that went red. Put the test's "

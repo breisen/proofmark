@@ -1046,7 +1046,8 @@ class AssertionsPerFile(TempRepo):
 
     def test_a_change_to_very_many_test_files(self):
         # Their paths once went through one environment variable, which Linux caps at 128 KiB.
-        names = [f"tests/test_{'behaviour_' * 21}{i}.py" for i in range(620)]
+        # Many rather than longer: Windows takes no path over 260 characters, its temp folder included.
+        names = [f"tests/test_{'behaviour_' * 11}{i}.py" for i in range(1200)]
         self.assertGreater(sum(map(len, names)), 140_000)
         base = self.commit("base", {".proofmark.toml": self.TOML, **{n: "def test_a():\n    assert f()\n" for n in names}})
         self.commit("change", {n: "import os\ndef test_a():\n    assert f()\n" for n in names[1:]} | {names[0]: "\n"})

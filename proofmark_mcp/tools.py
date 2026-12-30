@@ -118,7 +118,41 @@ def receipt_path(repo: Path, head_sha: str) -> Path:
     return receipts_dir() / key / f"{head_sha}.json"
 
 
-def _write_verify_receipt(repo: Path, head_sha: str, base_sha: str, kind: str) -> Path | None:
+def _range_print(repo: Path, b: str, h: str) -> str:
+    """What verify can read of the commits b..h, as a hash: the tree each starts from, and every commit's tree, whole
+    message and parents, a parent in the range by its place and one outside it by its tree. Two ranges with the same
+    one differ only in commit ids, names and dates, and in what came before the base."""
+    # NUL is the one character a message can't hold, so no message can pass for another field or commit.
+    fields = git(repo, "log", "-z", "--no-show-signature", "--reverse", "--topo-order", "--encoding=UTF-8",
+                 "--format=%H%x00%T%x00%P%x00%B", f"{b}..{h}", "--").split("\0")
+    rows = [fields[i:i + 4] for i in range(0, len(fields) - 3, 4)]
+    place = {sha: i for i, (sha, *_) in enumerate(rows)}
+    tree = lambda c: git(repo, "rev-parse", f"{c}^{{tree}}").strip()  # noqa: E731
+    seen = [tree(b)] + [[own, message, [place[p] if p in place else tree(p) for p in parents.split()]]
+                        for _, own, parents, message in rows]
+    return hashlib.sha256(json.dumps(seen).encode("utf-8")).hexdigest()
+
+
+def _runs_print(commands: list[str], timeout: int) -> str:
+    """What was run, as a hash: the commands as this machine runs them, their timeout, and proofmark's version."""
+    return hashlib.sha256(json.dumps([[with_test_python(c) for c in commands], timeout,
+                                      manifests()["plugin"].get("version")]).encode("utf-8")).hexdigest()
+
+
+def _receipts(repo: Path) -> list[dict[str, Any]]:
+    """Every readable passing receipt of this repository, oldest first."""
+    out = []
+    for f in receipt_path(repo, "x").parent.glob("*.json"):
+        try:
+            rec = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and rec.get("status") == "pass" and rec.get("head_sha") == f.stem:
+            out.append(rec)
+    return sorted(out, key=lambda x: str(x.get("ts")))
+
+
+def _write_verify_receipt(repo: Path, head_sha: str, base_sha: str, kind: str, **more: Any) -> Path | None:
     """Record a passing verify receipt outside the repository, keyed by repo common dir and HEAD sha."""
     try:
         common = _repo_common_dir(repo)
@@ -131,6 +165,7 @@ def _write_verify_receipt(repo: Path, head_sha: str, base_sha: str, kind: str) -
             "repo_common_dir": common,
             "status": "pass",
             "ts": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
+            **more,
         }
         fd, tmp = tempfile.mkstemp(prefix=f".receipt-{head_sha[:9]}-", dir=dest.parent)
         try:
@@ -145,10 +180,14 @@ def _write_verify_receipt(repo: Path, head_sha: str, base_sha: str, kind: str) -
         return None
 
 
-def _remove_verify_receipt(repo: Path, head_sha: str) -> None:
-    """A failing verify withdraws an earlier pass for the same commit."""
+def _remove_verify_receipt(repo: Path, head_sha: str, range_print: str) -> None:
+    """A failing verify withdraws an earlier pass for the same commit, and for the same change on another base: kept,
+    that one would pass this commit the next time it is asked."""
     try:
         receipt_path(repo, head_sha).unlink(missing_ok=True)
+        for rec in _receipts(repo):
+            if rec.get("range") == range_print:
+                receipt_path(repo, rec["head_sha"]).unlink(missing_ok=True)
     except (OSError, ToolError):
         pass
 
@@ -1303,12 +1342,12 @@ class Call:
             for p in self._running:
                 _kill_run(p)
 
-    def record(self, fn: Any, *args: Any) -> None:
-        """fn(*args), which records a verdict, unless the call was given up: that is no verdict."""
+    def record(self, fn: Any, *args: Any, **kw: Any) -> None:
+        """fn(*args, **kw), which records a verdict, unless the call was given up: that is no verdict."""
         with self._lock:
             if self.stopped:
                 raise CallStopped
-            fn(*args)
+            fn(*args, **kw)
 
 
 CALL: ContextVar[Call | None] = ContextVar("proofmark_call", default=None)
@@ -1320,9 +1359,9 @@ def _doing(what: str) -> None:
         call.doing = what
 
 
-def _record(fn: Any, *args: Any) -> None:
+def _record(fn: Any, *args: Any, **kw: Any) -> None:
     call = CALL.get()
-    call.record(fn, *args) if call else fn(*args)
+    call.record(fn, *args, **kw) if call else fn(*args, **kw)
 
 
 def _descendants(pid: int) -> list[int]:
@@ -1642,6 +1681,12 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
     # The proof needs one selected test that fails without the change: the tests the change touched go first.
     files = [None] if given else sel["tests"]
     for_proof = sorted(zip(files, commands), key=lambda x: x[0] not in sel["changed"])
+    # The same change on another base commit, a rebase that changed nothing: its runs would read the same files, so a
+    # pass stands for them. Everything else is worked out again. A commit with its own receipt is run when asked again.
+    range_print, runs_print = _range_print(r, b, h), _runs_print(commands, timeout)
+    kept = None if not commands or b == h or receipt_path(r, h).exists() else next(
+        (x for x in reversed(_receipts(r)) if x.get("range") == range_print and x.get("runs") == runs_print
+         and (kind == "other" or (x.get("kind") == kind and x.get("whole") and not fix_commits))), None)
     steps: dict[str, dict[str, Any]] = {}
     briefs: dict[str, str] = {}
     # A gate these settings turn off without a word must not read as a pass.
@@ -1659,6 +1704,9 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
             briefs["tests"] = (f"the project's {rc.FILENAME} isn't trusted, so it gives no test command: show the user "
                                "tests.run_one and run it only with their OK (test_command), or have them trust the "
                                "file with the command in steps.tests.reason")
+    elif kept:
+        steps["tests"] = {"status": "pass", "commands": commands, "files": sel["tests"]}
+        briefs["tests"] = f"not run again: same as {kept['reused_from'][:12]}, on a base with the same files"
     else:
         runs = _run_at(r, h, commands, timeout, cfg.get("tests.parallel"))
         failed = [{"command": c, "exit": x["exit"], "output": x["output"]} for c, x in zip(commands, runs)
@@ -1694,6 +1742,9 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
         steps["proof"] = {"status": "none", "reason": "kind other: no revert proof or test-first"}
     elif not commands:
         steps["proof"] = {"status": "not run", "reason": "no test command (see tests)"}
+    elif kept:
+        steps["proof"] = {"status": "pass", "problems": [],
+                          "line": f"{kept['proof']} (run at {kept['reused_from'][:12]}, the same change)"}
     elif mixed and not fix_commits:
         steps["proof"] = {"status": "incomplete", "reason": (
             f"the range interleaves tasks: {subject(mixed[1])} changes only tests after {subject(mixed[0])} changed "
@@ -1748,16 +1799,21 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
         parts.insert(0, "nothing tested (no test file maps to the change)")
     out: dict[str, Any] = {"verdict": verdict, "summary": f"{verdict.upper()}: " + "; ".join(parts), "steps": steps,
                            "base": b, "head": h, "kind": kind, "unmapped": sel["unmapped"]}
+    if kept:
+        out["reused_from"] = kept["reused_from"]
     if sel.get("long_check"):
         out["long_check"] = sel["long_check"]
     # The receipt the push gate reads: only for a pass over a non-empty range (base == head proves nothing).
     if verdict == "pass" and b != h:
-        _record(_write_verify_receipt, r, h, b, kind)
+        # reused_from: the commit whose tests ran, this one unless it took them over. whole: the proof is the range's.
+        _record(_write_verify_receipt, r, h, b, kind, range=range_print, runs=runs_print, whole=not fix_commits,
+                proof=kept["proof"] if kept else steps["proof"].get("line", ""),
+                reused_from=kept["reused_from"] if kept else h)
     elif verdict == "pass":
         out["receipt"] = ("none: the range is empty, so this proves nothing and the push gate won't take it; verify "
                           "from the branch point")
     elif verdict == "fail":
-        _record(_remove_verify_receipt, r, h)
+        _record(_remove_verify_receipt, r, h, range_print)
     return _noted(out, cfg)
 
 

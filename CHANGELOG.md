@@ -22,10 +22,17 @@ version is 0.x, a minor version may break them, and the entry says how.
   to run them one after another, with no second try.
 - `verify`, `revert_proof`, `revert_proofs` and `test_first` send progress every 15 seconds, so Claude Code no longer
   gives up a long call after 1,800 silent seconds. When a call is given up, or the client leaves, its test processes
-  are stopped and its worktree removed, also when the server is ended with SIGTERM. They used to run on. An earlier passing receipt stays. This is over stdio, as
-  the plugin runs; the HTTP server sends no progress.
+  are stopped and its worktree removed, also when the server is ended with SIGTERM. They used to
+  run on. An earlier passing receipt stays. This is over stdio, as the plugin runs; the HTTP server sends no progress.
 - `verify`'s proof no longer runs every selected test twice more. It runs them without the change up to the first that
-  fails, those the change touched first, and runs no more than those again at head. `timeout` is for each command, not for all.
+  fails, those the change touched first, and runs no more than those again at head. `timeout` is for each
+  command, not for all.
+- `verify` keeps a pass across a rebase that changed nothing. When an earlier pass covered the same change (the same
+  files at the base, and the same files, message and order for every commit) with the same commands, timeout and
+  proofmark version, its test runs and proof are taken over. Test selection and `check_weakened` run again, and the
+  result and the receipt name the commit the tests ran at (`reused_from`). Calling `verify` again for that commit runs
+  the tests. A failing `verify` now withdraws the earlier passes of the same change too. Receipts written before this
+  version are never taken over.
 
 ## 0.14.0 - 2026-12-28
 

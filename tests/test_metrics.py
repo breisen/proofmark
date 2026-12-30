@@ -595,7 +595,8 @@ command_pattern = '(script:|npm )'
         self.assertIn("Test files deleted:\nspec/b.test.js\n", out)
         self.assertNotIn("old_test.py", out)
         self.assertIn("CI lines removed (check each still runs somewhere):\n-    - npm test", out)
-        self.assertIn("More assertions removed than added in the test folders: -2 +0", out)
+        self.assertIn("More assertions removed than added in a test file (a loosened or dropped check?):\n"
+                      "spec/a.test.js: -1 +0\nspec/b.test.js: -1 +0\n", out)
         self.assertEqual(p.stderr, "")
 
     def run_check(self, repo, base):
@@ -640,7 +641,8 @@ command_pattern = '(script:|npm )'
         self.commit(repo, {"test/a.test.js": "it('a', () => {\n})\n"}, delete=["test/b.test.js"])
         out = self.run_check(repo, base).stdout
         self.assertIn("Test files deleted:\ntest/b.test.js\n", out)
-        self.assertIn("More assertions removed than added in the test folders: -2 +0", out)
+        self.assertIn("More assertions removed than added in a test file (a loosened or dropped check?):\n"
+                      "test/a.test.js: -1 +0\ntest/b.test.js: -1 +0\n", out)
 
     @unittest.skipUnless(shutil.which("sh"), "check-weakened is a POSIX shell script")
     def test_broad_catch_pattern(self):

@@ -28,10 +28,12 @@ version is 0.x, a minor version may break them, and the entry says how.
   fails, those the change touched first, and runs no more than those again at head. `timeout` is for each
   command, not for all.
 - `verify` keeps a pass across a rebase that changed nothing. When an earlier pass covered the same change (the same
-  files at the base, and the same files, message and order for every commit) with the same commands, timeout and
-  proofmark version, its test runs and proof are taken over. Test selection and `check_weakened` run again, and the
+  files at the base, and the same files, message and order for every commit) with the same commands, timeout, `PATH`,
+  test Python and proofmark version, ran in the last 24 hours and needed no second try, its test runs and proof are
+  taken over. Test selection and `check_weakened` run again, and the
   result and the receipt name the commit the tests ran at (`reused_from`). Calling `verify` again for that commit runs
-  the tests. A failing `verify` now withdraws the earlier passes of the same change too. Receipts written before this
+  the tests. A failing `verify` now withdraws the earlier passes of the same change, and of any head
+  with the same files, too. Receipts written before this
   version are never taken over.
 
 ## 0.14.0 - 2026-12-28

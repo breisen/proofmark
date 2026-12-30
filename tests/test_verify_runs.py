@@ -374,6 +374,71 @@ class Reuse(Runs):
         self.assertFalse(self.receipt())
         self.assertTrue(self.again(head)[1])
 
+    def test_a_failure_over_another_range_withdraws_them_too(self):
+        # The base and the message are the caller's to choose: a failure must not be hidden by choosing others.
+        for label in ("another base", "another message"):
+            with self.subTest(label):
+                self.passed()
+                if label == "another base":
+                    two = [self.copy(self.head, self.copy(self.base, b, message="between"))
+                           for b in (self.base, self.new_base)]
+                    self.assertEqual(self.again(two[0], base=self.base)[0]["verdict"], "pass")
+                    self.head, head, base = *two, self.new_base
+                    self.assertTrue(self.receipt())
+                    fails = (head, f"{head}^")
+                else:
+                    head, base = self.copy(self.head, self.new_base), self.new_base
+                    fails = (self.copy(self.head, self.new_base, message="reworded"), self.new_base)
+                self.assertEqual(self.again(*fails, test_command="exit 1")[0]["verdict"], "fail")
+                self.assertFalse(self.receipt())
+                r, ran = self.again(head, base=base)
+                self.assertEqual((ran, "reused_from" in r), (True, False), r)
+
+    def test_an_old_pass_is_run_again_however_often_it_was_taken_over(self):
+        # Packages, tools and services change with time, and no receipt says so.
+        self.passed()
+        real = t.dt.datetime
+
+        class Later(real):
+            hours = 0
+
+            @classmethod
+            def now(cls, tz=None):
+                return real.now(tz) + t.dt.timedelta(hours=cls.hours)
+        with mock.patch.object(t.dt, "datetime", Later):
+            Later.hours = 20
+            second = self.copy(self.head, self.new_base)
+            self.assertIn("reused_from", self.again(second)[0])
+            Later.hours = 30
+            third = self.copy(self.head, self.copy(self.base, message="later still"))
+            r, ran = self.again(third, base=f"{third}^")
+            self.assertEqual((ran, "reused_from" in r), (True, False), r)
+
+    def test_other_programs_on_the_path_are_another_run(self):
+        for change in ({"PATH": os.environ["PATH"] + os.pathsep + _DIR}, {t.TEST_PYTHON_ENV: sys.executable}):
+            with self.subTest(sorted(change)):
+                self.passed(test_command="exit 0")
+                with mock.patch.dict(os.environ, change):
+                    r, _ = self.again(self.copy(self.head, self.new_base), test_command="exit 0")
+                self.assertNotIn("reused_from", r)
+
+    def test_a_pass_that_needed_a_second_try_is_run_again(self):
+        self.passed({"a": SideBySide.TOUCHY, "b": SideBySide.SLOW})
+        r, ran = self.again(self.copy(self.head, self.new_base))
+        self.assertEqual((ran, "reused_from" in r), (True, False), r)
+
+    def test_an_interleaved_range_is_never_a_proof_by_reuse(self):
+        self.passed({"a": "sys.path.insert(0, 'src')\nimport app\nassert app.X == 1"}, kind="fix")
+        with mock.patch.object(t, "_interleaved", lambda *a: (self.head, self.head)):  # as other commit dates make it
+            r, _ = self.again(self.copy(self.head, self.new_base), kind="fix")
+        self.assertEqual(r["verdict"], "incomplete", r)
+
+    def test_receipts_that_cannot_be_read_are_none(self):
+        self.passed()
+        with mock.patch.object(Path, "exists", side_effect=PermissionError), \
+                mock.patch.object(Path, "glob", side_effect=PermissionError):
+            self.assertIsNone(t._pass_to_keep(self.repo, self.head, "x", "y", "other", None))
+
     def test_untrusted_settings_reuse_nothing(self):
         self.passed()
         with mock.patch.dict(os.environ, {rc.TRUST_FILE_ENV: os.path.join(_DIR, "none.json")}):

@@ -18,14 +18,14 @@ version is 0.x, a minor version may break them, and the entry says how.
   their place still can't be excused.
 - `verify` runs the selected test files side by side, `tests.parallel` at a time (4 unless set; `PROOFMARK_TESTS_PARALLEL`
   sets it for one machine). They share one worktree, as before. One that fails while others run beside it is run again
-  alone when they are done: that run counts, and the summary and `steps.tests.rerun_alone` say so when it passes. Set 1
+  alone when they are done, from the commit's own files: that run counts, and the summary and `steps.tests.rerun_alone` say so when it passes. Set 1
   to run them one after another, with no second try.
 - `verify`, `revert_proof`, `revert_proofs` and `test_first` send progress every 15 seconds, so Claude Code no longer
   gives up a long call after 1,800 silent seconds. When a call is given up, or the client leaves, its test processes
-  are stopped and its worktree removed. They used to run on. An earlier passing receipt stays. This is over stdio, as
+  are stopped and its worktree removed, also when the server is ended with SIGTERM. They used to run on. An earlier passing receipt stays. This is over stdio, as
   the plugin runs; the HTTP server sends no progress.
 - `verify`'s proof no longer runs every selected test twice more. It runs them without the change up to the first that
-  fails, those the change touched first, and runs that one again at head. `timeout` is for each command, not for all.
+  fails, those the change touched first, and runs no more than those again at head. `timeout` is for each command, not for all.
 
 ## 0.14.0 - 2026-12-28
 

@@ -2,8 +2,10 @@
 sent while it works, and nothing left running when the client gives the call up.
 Run: `python -m unittest tests/test_verify_runs.py`."""
 import asyncio
+import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -163,6 +165,23 @@ class SideBySide(Runs):
         self.assertEqual(self.lines().count("start test_a"), 2)
         self.assertFalse(self.receipt())
 
+    def test_what_the_others_left_does_not_help_the_second_try(self):
+        # Broken code: the second try must see head's tree, not what another test wrote into it, ignored or not.
+        late = "until(lambda: 'end test_a' in (log / 'log').read_text() or (log / 'failed').exists())\n"
+        say = "import atexit\natexit.register(lambda: (log / 'failed').write_text(''))\n"
+        for what, a_body, z_body in (
+                ("a new file", say + "assert Path('built.txt').exists(), 'not built'", late + "Path('built.txt').write_text('')"),
+                ("an ignored file", say + "assert Path('x.out').exists(), 'not built'", late + "Path('x.out').write_text('')"),
+                ("the code itself", say + "assert 'X = 1' in Path('src/app.py').read_text(), 'broken'",
+                 late + "Path('src/app.py').write_text('X = 1\\n')")):
+            with self.subTest(what):
+                a = self.change({"a": a_body, "z": z_body}, code="X = 2\n")
+                a["base"] = self.head
+                a["head"] = self.head = self.commit("again", {"src/app.py": "X = 3\n", ".gitignore": "*.out\n"})
+                r = t.verify(**a, kind="other")
+                self.assertEqual(r["verdict"], "fail", r)
+                self.assertFalse(self.receipt())
+
     def test_a_failure_with_nothing_beside_it_gets_no_second_try(self):
         flaky = "assert (log / 'log').read_text().count('start ' + name) > 1, 'first time'"
         for tests, parallel in (({"a": flaky, "b": ""}, 1), ({"a": flaky}, 4)):
@@ -191,12 +210,53 @@ class Proof(Runs):
         self.assertIn("test_z.py", r["steps"]["proof"]["line"])
         self.assertNotIn("test_a.py", r["steps"]["proof"]["line"])
 
+    # test_z fails only because of what test_a left behind; neither says anything about the change.
+    LEFT = {"a": "until(lambda: (log / 'z').exists())\nPath('left.txt').write_text('')",
+            "z": "import atexit\natexit.register(lambda: (log / 'z').write_text(''))\n"
+                 "assert not Path('left.txt').exists(), 'left over'"}
+
+    def test_a_test_that_fails_for_what_another_left_is_no_proof_of_a_fix(self):
+        r = t.verify(**self.change(self.LEFT), kind="fix")
+        self.assertEqual((r["steps"]["tests"]["status"], r["steps"]["proof"]["status"]), ("pass", "fail"), r)
+        self.assertFalse(self.receipt())
+
+    def test_nor_of_a_feature(self):
+        a = self.change(self.LEFT)
+        self.git("reset", "-q", "--hard", self.base)
+        self.commit("tests", {"tests/test_other.py": "# nothing\n"})
+        a["head"] = self.head = self.commit("code", {"src/app.py": "X = 1\n"})
+        r = t.verify(**a, kind="feature")
+        self.assertEqual((r["steps"]["tests"]["status"], r["steps"]["proof"]["status"]), ("pass", "fail"), r)
+        self.assertFalse(self.receipt())
+
     def test_no_test_that_bites_is_no_proof(self):
         a = self.change({"a": "", "b": ""})
         r = t.verify(**a, kind="fix")
         self.assertEqual((r["verdict"], r["steps"]["proof"]["status"]), ("fail", "fail"), r)
         self.assertIn("doesn't bite", r["summary"])
         self.assertEqual(sorted(set(self.lines())), ["end test_a", "end test_b", "start test_a", "start test_b"])
+
+
+class GivenUp(Runs):
+    def test_a_call_given_up_after_its_last_command_records_nothing(self):
+        real = t.check_weakened
+        for code, before in (("", False), ("assert False", True)):
+            with self.subTest(before=before):
+                a = self.change({"a": code})
+                if before:
+                    t._write_verify_receipt(self.repo, self.head, self.base, "other")
+                call = t.Call()
+
+                def late(*args, **kw):
+                    call.stop()
+                    return real(*args, **kw)
+                token = t.CALL.set(call)
+                try:
+                    with mock.patch.object(t, "check_weakened", late), self.assertRaises(t.CallStopped):
+                        t.verify(**a, kind="other")
+                finally:
+                    t.CALL.reset(token)
+                self.assertEqual(self.receipt(), before)
 
 
 class Calls(Runs):
@@ -277,6 +337,46 @@ class Calls(Runs):
                 r = await c.call_tool("verify", {**a, "kind": "other", "test_command": "exit 0"})
                 return r.structured_content["verdict"]
         self.assertEqual(asyncio.run(asyncio.wait_for(go(), 60)), "pass")
+
+    def test_a_child_in_its_own_session_is_stopped_too(self):
+        # As a test that starts a server may do. It holds the test's output open as well.
+        a = self.change({n: self.STUCK.replace("(120)'])", "(120)'], start_new_session=True)") for n in ("a", "b")})
+
+        async def go():
+            async with Client(self.stdio()) as c:
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(c.call_tool, "verify", {**a, "kind": "other"})
+                    while len(self.pids()) < 4:
+                        await anyio.sleep(0.05)
+                    tg.cancel_scope.cancel()
+                await anyio.to_thread.run_sync(self.stopped)
+        asyncio.run(asyncio.wait_for(go(), 60))
+
+    @unittest.skipIf(os.name == "nt", "Windows ends a process without telling it")
+    def test_a_server_told_to_end_stops_its_tests(self):
+        a = self.change({"a": self.STUCK, "b": self.STUCK})
+        call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "verify", "arguments": {**a, "kind": "other"}}}
+        hello = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}}
+        p = subprocess.Popen([sys.executable, "-m", "proofmark_mcp", "--stdio", "main"], cwd=ROOT, text=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            p.stdin.write(json.dumps(hello) + "\n")
+            p.stdin.flush()
+            p.stdout.readline()
+            for m in ({"jsonrpc": "2.0", "method": "notifications/initialized"}, call):
+                p.stdin.write(json.dumps(m) + "\n")
+            p.stdin.flush()
+            self.assertTrue(until(lambda: len(self.pids()) == 4))
+            p.terminate()
+            self.assertEqual(p.wait(20), -signal.SIGTERM)
+            self.stopped()
+        finally:
+            p.kill()
+            p.wait()
+            p.stdin.close()
+            p.stdout.close()
 
     def test_a_client_that_leaves_stops_its_tests(self):
         a = self.change({"a": self.STUCK, "b": self.STUCK})

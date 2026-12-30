@@ -228,8 +228,11 @@ def _remove_verify_receipt(repo: Path, head_sha: str, range_print: str) -> None:
 
 
 def shortened(text: str, most: int = 300) -> str:
-    """For an answer to an agent: a long text cut short, saying so. Never for what a person approves."""
-    return text if len(text) <= most else f"{text[:most]}… ({len(text):,} characters)"
+    """For an answer to an agent: a long text without its middle, saying so. Never for what a person approves."""
+    if len(text) <= most:
+        return text
+    end = most // 3
+    return f"{text[:most - end]} … {text[-end:]} ({len(text):,} characters)"
 
 
 def resolve_repo(repo: str | None) -> Path:

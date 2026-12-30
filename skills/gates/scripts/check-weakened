@@ -17,10 +17,11 @@
 # printed as "<path>   (weakened: replaced by <successor>: <reason>)", and
 # the file's own assertions are left out of the count.
 #
-# Assertions are compared file by file (check_weakened_asserts.py beside this script). Only the same line, added to
+# Assertions are compared file by file (check_weakened_asserts.py beside this script). Only the same assertion, added to
 # another test file in the same language, makes up for one a file lost, so a port to another language hides nothing.
 # What replaces the assertions a kept file lost is named by the same trailer, with that file's path first; there the
-# successor must be another test file that gained assertions in the range. Its hit is then printed with that reason.
+# successor must have gained an assertion in the range, and may be the file itself (five folded into one loop). Its hit
+# is then printed with that reason and both counts.
 #
 # Run it in the repository. Its settings come from the project's .proofmark.toml, read with proofmark_config.py beside
 # this script (Python 3.11+: $PROOFMARK_PYTHON, else python3, else python): tests.dirs and tests.files (the changed files
@@ -91,18 +92,24 @@ if trailers and files_rx and tests:
         return g.returncode == 0 and subprocess.run(["sh", "-c", "grep -cE -e \"$ASSERT_RE\""], input=g.stdout,
                                                     env={**os.environ, "ASSERT_RE": rx},
                                                     capture_output=True).returncode == 0
+    # A file still there is only ever compared as text, so its path may hold anything that prints.
+    loose = re.compile(r"(.+?) -> (.+?): (.+)", re.S)
     for x in trailers:
+        m = loose.fullmatch(x)
+        if m and m[1] in there and m[2] in at_head and files_rx.search(m[2]) and asserts(m[2]):
+            why = " ".join(m[3].split())
+            if why and why.isprintable():
+                kept.setdefault(m[1], []).append((m[2], why[:300]))
+            continue
         m = shape.fullmatch(x)
         why = " ".join(m[3].split()) if m else ""
-        if (why and why.isprintable() and (m[1] in deleted or m[1] in there) and m[2] in at_head
-                and files_rx.search(m[2]) and asserts(m[2])):
-            if m[1] in deleted:
-                removed.setdefault(m[1], (m[2], why[:300]))
-            else:  # still there: check_weakened_asserts.py takes it for the assertions the file lost
-                kept.setdefault(m[1], []).append((m[2], why[:300]))
+        if (why and why.isprintable() and m[1] in deleted and m[2] in at_head and files_rx.search(m[2])
+                and asserts(m[2])):
+            removed.setdefault(m[1], (m[2], why[:300]))
 out("removed", [f"{p}   (weakened: replaced by {s}: {why})" for p, (s, why) in removed.items()])
-out("removed_json", json.dumps(list(removed)))
-out("kept_json", json.dumps(kept))
+# What check_weakened_asserts.py reads, on its stdin: a list of paths can be too long for an argument.
+out("assert_job", json.dumps({"tests": tests, "files": c.get("tests.files"), "assert": c.get("tests.assert_pattern"),
+                              "removed": list(removed), "kept": kept}))
 code = c.get("code.paths") or (["."] + [":(exclude)" + p for p in c.get("tests.dirs") + c.get("docs.paths")]
                                + [":(exclude,literal)" + p for p in changed])
 out("tests_dirs", tests)
@@ -361,8 +368,7 @@ $ci
 fi
 
 if [ -n "$tests_dirs" ] && [ -n "$assert_re" ]; then
-  fewer=$(CW_TESTS=$tests_dirs CW_ASSERT=$assert_re CW_REMOVED=$removed_json CW_KEPT=$kept_json \
-    "$py" -I "$here/check_weakened_asserts.py" "$base" "$head") || exit 2
+  fewer=$(printf '%s' "$assert_job" | "$py" -I "$here/check_weakened_asserts.py" "$base" "$head") || exit 2
   [ -z "$fewer" ] || say "More assertions removed than added in a test file (a loosened or dropped check?):
 $fewer
 "

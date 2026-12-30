@@ -7,13 +7,15 @@ version is 0.x, a minor version may break them, and the entry says how.
 ## Unreleased
 
 - `check_weakened` compares assertions file by file. It used to compare one total over all test files, so new assertions
-  anywhere, in another language too, hid removed ones. Now only the same line, added to another test file in the same
-  language, makes up for one a file lost. Each file that lost some is its own hit (`tests/test_a.py: -5 +0`). Commenting
-  an assertion out counts as removing it, and a file marked `-diff` or `binary` in `.gitattributes` is still read. A
-  change that rewrites assertions into another file, which passed before, now needs a reason (next line).
+  anywhere, in another language too, hid removed ones. Now only the same assertion, moved to another test file in the
+  same language, makes up for one a file lost, and each file that lost some is its own hit (`tests/test_a.py: -5 +0`).
+  An assertion over several lines is compared whole. Commenting one out loses it, and so does putting it in a string
+  (Python and Rust) or in a file the runner doesn't collect. Rust doc tests are counted apart. A change that rewrites
+  assertions into another file, which passed before, now needs a reason (next entry).
 - `check_weakened`: a `Test-removed: <path> -> <successor>: <reason>` trailer also covers a test file that is still
-  there but lost assertions, when the successor is another test file that gained some in the range. The hit is listed
-  as excused with both counts.
+  there but lost assertions, when the successor gained one in the range. The successor may be the file itself, for
+  assertions folded into a loop. The hit is listed as excused, with both counts. Assertions dropped with nothing in
+  their place still can't be excused.
 
 ## 0.14.0 - 2026-12-28
 

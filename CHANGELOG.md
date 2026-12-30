@@ -6,47 +6,47 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
-- `check_weakened` compares assertions file by file. It used to compare one total over all test files, so new assertions
-  anywhere, in another language too, hid removed ones. Now only the same assertion, moved to another test file in the
-  same language, makes up for one a file lost, and each file that lost some is its own hit (`tests/test_a.py: -5 +0`).
-  An assertion over several lines is compared whole. Commenting one out loses it, and so does putting it in a string
-  (Python and Rust) or in a file the runner doesn't collect. Rust doc tests are counted apart. A change that rewrites
-  assertions into another file, which passed before, now needs a reason (next entry).
+## 0.15.0 - 2026-12-30
+
+- `check_weakened` compares assertions file by file. It used to compare one total over all test files, so new
+  assertions anywhere, in another language too, hid removed ones. Now only the same assertion, moved to another test
+  file in the same language, makes up for one a file lost, and each file that lost some is its own hit
+  (`tests/test_a.py: -5 +0`). An assertion over several lines is compared whole. Commenting one out loses it, and so
+  does putting it in a string (Python and Rust) or in a file the runner doesn't collect. Rust doc tests are counted
+  apart. A change that rewrites assertions into another file, which passed before, now needs a reason (next entry).
 - `check_weakened`: a `Test-removed: <path> -> <successor>: <reason>` trailer also covers a test file that is still
   there but lost assertions, when the successor gained one in the range. The successor may be the file itself, for
   assertions folded into a loop. The hit is listed as excused, with both counts. Assertions dropped with nothing in
   their place still can't be excused.
-- `verify` runs the selected test files side by side, `tests.parallel` at a time (4 unless set; `PROOFMARK_TESTS_PARALLEL`
-  sets it for one machine). They share one worktree, as before. One that fails while others run beside it is run again
-  alone when they are done, from the commit's own files: that run counts, and the summary and `steps.tests.rerun_alone` say so when it passes. Set 1
-  to run them one after another, with no second try.
+- `verify` runs the selected test files side by side, `tests.parallel` at a time (4 unless set;
+  `PROOFMARK_TESTS_PARALLEL` sets it for one machine). They share one worktree, as before. One that fails while others
+  run beside it is run again alone when they are done, from the commit's own files: that run counts, and the summary
+  and `steps.tests.rerun_alone` say so when it passes. Set 1 to run them one after another, with no second try.
 - `verify`, `revert_proof`, `revert_proofs` and `test_first` send progress every 15 seconds, so Claude Code no longer
   gives up a long call after 1,800 silent seconds. When a call is given up, or the client leaves, its test processes
-  are stopped and its worktree removed, also when the server is ended with SIGTERM. They used to
-  run on. An earlier passing receipt stays. This is over stdio, as the plugin runs; the HTTP server sends no progress.
+  are stopped and its worktree removed, also when the server is ended with SIGTERM. They used to run on. An earlier
+  passing receipt stays. This is over stdio, as the plugin runs; the HTTP server sends no progress.
 - `verify`'s proof no longer runs every selected test twice more. It runs them without the change up to the first that
-  fails, those the change touched first, and runs no more than those again at head. `timeout` is for each
-  command, not for all.
+  fails, those the change touched first, and runs no more than those again at head. `timeout` is for each command, not
+  for all.
 - `verify` keeps a pass across a rebase that changed nothing. When an earlier pass covered the same change (the same
   files at the base, and the same files, message and order for every commit) with the same commands, timeout, `PATH`,
   test Python and proofmark version, ran in the last 24 hours and needed no second try, its test runs and proof are
-  taken over. Test selection and `check_weakened` run again, and the
-  result and the receipt name the commit the tests ran at (`reused_from`). Calling `verify` again for that commit runs
-  the tests. A failing `verify` now withdraws the earlier passes of the same change, and of any head
-  with the same files, too. Receipts written before this
-  version are never taken over.
-- `trust_project` shows a long settings file in the dialog. One line over 240 characters used to send you to a terminal
-  as if the whole file were too long. Such a line now comes in numbered parts, and a long listing in up to 10 numbered
-  pages; only a yes to every page records the file. What changed since the last trusted
-  version in git's history comes first, with the whole listing after it, in the terminal's `trust` too. You have an
-  hour for each page.
+  taken over. Test selection and `check_weakened` run again, and the result and the receipt name the commit the tests
+  ran at (`reused_from`). Calling `verify` again for that commit runs the tests. A failing `verify` now withdraws the
+  earlier passes of the same change, and of any head with the same files, too. Receipts written before this version
+  are never taken over.
+- `trust_project` shows a long settings file in the dialog. One line over 240 characters used to send you to a
+  terminal as if the whole file were too long. Such a line now comes in numbered parts, and a long listing in up to 10
+  numbered pages; only a yes to every page records the file. What changed since the last trusted version in git's
+  history comes first, with the whole listing after it, in the terminal's `trust` too. You have an hour for each page.
 - `approve_settings`: the owner approves one exact change to `.proofmark.toml`, in the client's dialog or with
   `proofmark_config.py approve` in a terminal, and `verify` and the push gate accept it. Before, a branch that changed
   the file could never be pushed. The approval holds for the file's exact contents at the base and at the head.
-- `check_weakened` no longer misses hits after a file whose name starts like one of its headings, and reads the objects
-  and history a push sends, not what `git replace` or a grafts file shows.
-- `check_weakened` no longer fails on a change to only `project.description` or `github`'s label and
-  backlog-milestone names, or to comments: it is a notice. Every other key fails, unknown ones too.
+- `check_weakened` no longer misses hits after a file whose name starts like one of its headings, and reads the
+  objects and history a push sends, not what `git replace` or a grafts file shows.
+- `check_weakened` no longer fails on a change to only `project.description` or `github`'s label and backlog-milestone
+  names, or to comments: it is a notice. Every other key fails, unknown ones too.
 
 ## 0.14.0 - 2026-12-28
 

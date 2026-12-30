@@ -39,7 +39,7 @@
 # both read; `proofmark_config.py check` refuses the rest ((?...), \d, \w, \s, and \b in the awk ones). The project's
 # .proofmark.toml is left out of the skip scan: the markers in it are settings.
 set -eu
-export GIT_NO_REPLACE_OBJECTS=1  # read the objects a push sends, not what `git replace` shows instead
+export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/no-grafts  # the objects a push sends, not `git replace`'s or grafts
 [ $# -ge 1 ] || { echo "usage: check-weakened BASE [HEAD]" >&2; exit 2; }
 base=$1 head=${2:-HEAD}
 for ref in "$base" "$head"; do

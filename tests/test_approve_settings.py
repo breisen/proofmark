@@ -4,6 +4,7 @@ Run: `python -m unittest tests/test_approve_settings.py`."""
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -352,6 +353,13 @@ class Approval(Repo):
         self.assertTrue(self.ask(person(seen=seen), base=base)["recorded"])
         self.assertIn('  tests.assert_pattern: (not set) -> "assert"', seen[0].split("\n"))
         self.assertEqual(self.verdict(base=base), "pass")
+
+
+class Report(unittest.TestCase):
+    def test_every_heading_is_the_scripts_own(self):
+        text = (SCRIPT.parent / "check-weakened").read_text(encoding="utf-8")
+        said = set(re.findall(r'(?:say|printf \'%s\\n\') "([^"\n]+:)$', text, re.M))
+        self.assertEqual(said, t.HEADINGS)
 
 
 class NeverApproved(Repo):

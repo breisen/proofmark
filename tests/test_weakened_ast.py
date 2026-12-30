@@ -1044,10 +1044,9 @@ class AssertionsPerFile(TempRepo):
                 self.assertEqual((r["unexcused"], len(r["excused"])), ([], 1), r)
                 shutil.rmtree(self.repo / "crates")
 
-    # weakened: git's command line there holds 32 KiB, and check-weakened refuses a change whose test paths are longer
-    @unittest.skipIf(os.name == "nt", "check-weakened refuses it on Windows")  # weakened: as the line above says
     def test_a_change_to_very_many_test_files(self):
-        # Their paths once went through one environment variable, which Linux caps at 128 KiB.
+        # Their paths once went through one environment variable, which Linux caps at 128 KiB, and to git as arguments,
+        # which Windows caps at 32 KiB.
         names = [f"tests/test_{'behaviour_' * 11}{i}.py" for i in range(1200)]
         self.assertGreater(sum(map(len, names)), 140_000)
         base = self.commit("base", {".proofmark.toml": self.TOML, **{n: "def test_a():\n    assert f()\n" for n in names}})
@@ -1061,6 +1060,78 @@ class AssertionsPerFile(TempRepo):
         self.commit("lose one", {odd: self.py(100)})
         r = self.check(base)
         self.assertEqual((len(r["unexcused"]), r["excused"]), (1, []), r)
+
+
+class NothingHidesALine(TempRepo):
+    """What the scans read is the whole change, whatever a file, .gitattributes or git's settings say about showing it."""
+    TOML = ("[tests]\ndirs = ['tests']\nfiles = '^tests/'\nskip_patterns = ['it\\.skip']\nassert_pattern = 'assert'\n"
+            "[ci]\npaths = ['ci']\ncommand_pattern = 'run:'\n[code]\npaths = ['src']\nbroad_catch_pattern = 'except Exception'\n")
+    BASE = {".proofmark.toml": TOML, "tests/a.js": "one\n", "ci/x.yml": "run: tests\n", "src/a.py": "x = 1\n"}
+    LOOSE = {"tests/a.js": "one\nit.skip(1)\n", "ci/x.yml": "run: other || true\n",
+             "src/a.py": "try:\n    x = 1\nexcept Exception:\n    pass\n"}
+
+    def heads(self, base):
+        return {x.split(":")[0] for x in self.check(base)["unexcused"]}
+
+    def expect_all(self, base):
+        said = " ".join(self.check(base)["unexcused"])
+        for part in ("it.skip(1)", "|| true", "-run: tests", "except Exception"):
+            self.assertIn(part, said)
+
+    def test_attributes_that_keep_a_file_out_of_diffs(self):
+        for attr in ("-diff", "binary", "diff=none"):
+            with self.subTest(attr):
+                self.git("config", "diff.none.textconv", "true")
+                self.git("config", "diff.none.binary", "true")
+                base = self.commit("base", {**self.BASE, ".gitattributes": "\n"})
+                self.commit("loose", {**self.LOOSE, ".gitattributes": f"* {attr}\n"})
+                self.expect_all(base)
+
+    def test_settings_that_change_how_diffs_look(self):
+        for k, v in (("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("color.ui", "always"),
+                     ("diff.external", "true"), ("diff.interHunkContext", "9")):
+            with self.subTest(k):
+                self.git("config", k, v)
+                base = self.commit("base", self.BASE)
+                self.commit("loose", self.LOOSE)
+                self.expect_all(base)
+                self.assertTrue([x for x in self.check(base)["unexcused"] if x.startswith("tests/a.js: ")])
+                self.git("config", "--unset", k)
+
+    def test_a_line_that_looks_like_a_header_of_the_diff(self):
+        base = self.commit("base", self.BASE)
+        self.commit("loose", {"tests/a.js": "one\n++ i; it.skip(1)\n++ b/tests/other.js\nit.skip(2)\n",
+                              "ci/x.yml": "-- run: tests\n"})
+        said = self.check(base)["unexcused"]
+        self.assertIn("tests/a.js: ++ i; it.skip(1)", said)
+        self.assertIn("tests/a.js: it.skip(2)", said)
+
+    def test_a_zero_byte_does_not_make_a_file_unreadable(self):
+        base = self.commit("base", self.BASE)
+        self.commit("loose", {"tests/a.js": b"one\n// \0\nit.skip(1)\n"})
+        self.assertIn("tests/a.js: it.skip(1)", self.check(base)["unexcused"])
+
+    def test_a_long_list_of_tests_is_scanned_as_a_short_one_is(self):
+        many = {f"tests/{'long_name_' * 12}{i}.js": "assert 1\n" for i in range(400)}
+        moved = "src/" + "moved.py"
+        base = self.commit("base", {**self.BASE, **many, "tests/old.py": "try:\n    f()\nexcept Exception:\n    pass\n" * 3})
+        names = list(many)
+        self.commit("loose", {**self.LOOSE, **{n: "assert 1\n//\n" for n in names[1:]},
+                              moved: "try:\n    f()\nexcept Exception:\n    pass\n" * 3},
+                    delete=(names[0], "tests/old.py"))
+        self.expect_all(base)
+        said = " ".join(self.check(base)["unexcused"])
+        self.assertIn(names[0], said)  # deleted
+        self.assertIn(moved + ": except Exception", said)  # a test file moved into the source is new there
+
+    @unittest.skipIf(os.name == "nt", "a symlink needs a privilege on Windows")  # weakened: can't be made there
+    def test_a_settings_file_that_is_a_link_is_a_hit(self):
+        self.write("real.toml", self.TOML)
+        (self.repo / ".proofmark.toml").symlink_to("real.toml")
+        base = self.commit("base", {"tests/a.js": "one\n"})
+        self.commit("loosen it", {"real.toml": "[tests]\nskip_patterns = []\n"})
+        r = self.check(base)
+        self.assertIn("regular file", " ".join(r["unexcused"]), r)
 
 
 if __name__ == "__main__":

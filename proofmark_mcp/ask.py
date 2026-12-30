@@ -23,7 +23,9 @@ PART = 200  # characters of a long line in each of its parts
 
 
 class ReadPage(BaseModel):
-    read: bool = Field(title="I have read this page: show the next", description="No: stop, and nothing is recorded.")
+    # strict: "yes" or 1 isn't an answer to this form
+    read: bool = Field(strict=True, title="I have read this page: show the next",
+                       description="No: stop, and nothing is recorded.")
 
 
 def can_ask(ctx: Context | None) -> bool:

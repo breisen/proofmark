@@ -6,6 +6,11 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+- `check_weakened` reads every changed line. A `.gitattributes` line such as `*.py -diff`, a zero byte in the file, a line
+  that starts with `++ `, or a git setting such as `color.ui=always` or `diff.external` used to hide new skips, broad
+  catches and removed CI lines from it. It also takes a change to very many test files on Windows.
+- `check_weakened` fails while `.proofmark.toml` is a symlink: a change to the file it points to can't be seen.
+
 ## 0.15.0 - 2026-12-30
 
 - `check_weakened` compares assertions file by file. It used to compare one total over all test files, so new

@@ -118,6 +118,9 @@ def receipt_path(repo: Path, head_sha: str) -> Path:
     return receipts_dir() / key / f"{head_sha}.json"
 
 
+KEEP_HOURS = 24  # how old a run verify may take over: packages, tools and services change, and no receipt says so
+
+
 def _range_print(repo: Path, b: str, h: str) -> str:
     """What verify can read of the commits b..h, as a hash: the tree each starts from, and every commit's tree, whole
     message and parents, a parent in the range by its place and one outside it by its tree. Two ranges with the same
@@ -127,16 +130,38 @@ def _range_print(repo: Path, b: str, h: str) -> str:
                  "--format=%H%x00%T%x00%P%x00%B", f"{b}..{h}", "--").split("\0")
     rows = [fields[i:i + 4] for i in range(0, len(fields) - 3, 4)]
     place = {sha: i for i, (sha, *_) in enumerate(rows)}
-    tree = lambda c: git(repo, "rev-parse", f"{c}^{{tree}}").strip()  # noqa: E731
-    seen = [tree(b)] + [[own, message, [place[p] if p in place else tree(p) for p in parents.split()]]
+    seen = [_tree(repo, b)] + [[own, message, [place[p] if p in place else _tree(repo, p) for p in parents.split()]]
                         for _, own, parents, message in rows]
     return hashlib.sha256(json.dumps(seen).encode("utf-8")).hexdigest()
 
 
 def _runs_print(commands: list[str], timeout: int) -> str:
-    """What was run, as a hash: the commands as this machine runs them, their timeout, and proofmark's version."""
-    return hashlib.sha256(json.dumps([[with_test_python(c) for c in commands], timeout,
-                                      manifests()["plugin"].get("version")]).encode("utf-8")).hexdigest()
+    """What was run, as a hash: the commands as this machine runs them, their timeout, where they find their programs
+    (PATH, the test Python), and proofmark's version."""
+    return hashlib.sha256(json.dumps([[with_test_python(c) for c in commands], timeout, test_python(),
+                                      os.environ.get("PATH"), manifests()["plugin"].get("version")]
+                                     ).encode("utf-8")).hexdigest()
+
+
+def _tree(repo: Path, commit: str) -> str:
+    return git(repo, "rev-parse", f"{commit}^{{tree}}").strip()
+
+
+def _pass_to_keep(repo: Path, head_sha: str, range_print: str, runs_print: str, kind: str,
+                  fix_commits: list[str] | None) -> dict[str, Any] | None:
+    """An earlier pass of the same change on another base commit whose runs stand for this one's: the newest, whose
+    tests ran in the last KEEP_HOURS and all passed the first time. None for a commit with its own receipt: asked again,
+    its tests run."""
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=KEEP_HOURS)).isoformat()
+    try:
+        if receipt_path(repo, head_sha).exists():
+            return None
+        return next((x for x in reversed(_receipts(repo))
+                     if x.get("range") == range_print and x.get("runs") == runs_print and not x.get("rerun_alone")
+                     and str(x.get("ran_at") or "") >= since
+                     and (kind == "other" or (x.get("kind") == kind and x.get("whole") and not fix_commits))), None)
+    except OSError:  # no receipt can be read, or written
+        return None
 
 
 def _receipts(repo: Path) -> list[dict[str, Any]]:
@@ -181,12 +206,14 @@ def _write_verify_receipt(repo: Path, head_sha: str, base_sha: str, kind: str, *
 
 
 def _remove_verify_receipt(repo: Path, head_sha: str, range_print: str) -> None:
-    """A failing verify withdraws an earlier pass for the same commit, and for the same change on another base: kept,
-    that one would pass this commit the next time it is asked."""
+    """A failing verify withdraws an earlier pass for the same commit, for the same change on another base, and for any
+    head with the same files: the base and the messages are the caller's to choose, so a pass left standing could be
+    taken over for the commit that failed."""
     try:
         receipt_path(repo, head_sha).unlink(missing_ok=True)
+        tree = _tree(repo, head_sha)
         for rec in _receipts(repo):
-            if rec.get("range") == range_print:
+            if rec.get("range") == range_print or rec.get("tree") == tree:
                 receipt_path(repo, rec["head_sha"]).unlink(missing_ok=True)
     except (OSError, ToolError):
         pass
@@ -1683,10 +1710,11 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
     for_proof = sorted(zip(files, commands), key=lambda x: x[0] not in sel["changed"])
     # The same change on another base commit, a rebase that changed nothing: its runs would read the same files, so a
     # pass stands for them. Everything else is worked out again. A commit with its own receipt is run when asked again.
+    began = dt.datetime.now(dt.timezone.utc).isoformat()
     range_print, runs_print = _range_print(r, b, h), _runs_print(commands, timeout)
-    kept = None if not commands or b == h or receipt_path(r, h).exists() else next(
-        (x for x in reversed(_receipts(r)) if x.get("range") == range_print and x.get("runs") == runs_print
-         and (kind == "other" or (x.get("kind") == kind and x.get("whole") and not fix_commits))), None)
+    mixed = _interleaved(r, cfg, b, h) if kind == "fix" and commands else None  # goes by dates, which no print holds
+    kept = None if not commands or b == h or mixed else \
+        _pass_to_keep(r, h, range_print, runs_print, kind, fix_commits)
     steps: dict[str, dict[str, Any]] = {}
     briefs: dict[str, str] = {}
     # A gate these settings turn off without a word must not read as a pass.
@@ -1737,7 +1765,6 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
             briefs["tests"] += f"; {gap}"
     # Proof
     subject = lambda c: git(r, "log", "-1", "--format=%h %s", c).strip()  # noqa: E731
-    mixed = _interleaved(r, cfg, b, h) if kind == "fix" and commands else None
     if kind == "other":
         steps["proof"] = {"status": "none", "reason": "kind other: no revert proof or test-first"}
     elif not commands:
@@ -1808,7 +1835,8 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
         # reused_from: the commit whose tests ran, this one unless it took them over. whole: the proof is the range's.
         _record(_write_verify_receipt, r, h, b, kind, range=range_print, runs=runs_print, whole=not fix_commits,
                 proof=kept["proof"] if kept else steps["proof"].get("line", ""),
-                reused_from=kept["reused_from"] if kept else h)
+                reused_from=kept["reused_from"] if kept else h, tree=_tree(r, h),
+                ran_at=kept["ran_at"] if kept else began, rerun_alone=len(steps["tests"].get("rerun_alone", [])))
     elif verdict == "pass":
         out["receipt"] = ("none: the range is empty, so this proves nothing and the push gate won't take it; verify "
                           "from the branch point")

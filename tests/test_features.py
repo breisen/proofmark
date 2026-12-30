@@ -477,6 +477,44 @@ class TestFirst(Repo):
                 r = self.run_tool(cmd="sh tests/check.sh " + more)
                 self.assertTrue(r["proved"], r["line"])
 
+    def test_a_new_test_in_a_file_that_was_there_proves_nothing(self):
+        old = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_old(self):\n        pass\n"
+        new = old + "\n    def test_new(self):\n        pass\n"
+        self.commit("test", **{"tests/__init__.py": "", "tests/test_a.py": old + "    # soon\n"})
+        self.commit("feature", app_dot_py="def feature():\n    pass\n", **{"tests/test_a.py": new + "    # soon\n"})
+        py = sys.executable
+        for cmd in (f"{py} -m unittest tests.test_a.T.test_new", f"{py} -m unittest tests.test_a -k test_new",
+                    f"{py} -m unittest discover -s tests -k test_new", "pytest tests/test_a.py::T::test_new",
+                    "pytest 'tests/test_a.py::T::test_new[1-a]'"):
+            with self.subTest(cmd):
+                r = self.run_tool(cmd=cmd)
+                self.assertFalse(r["proved"])
+                self.assertIn("test_new", r["line"])
+                self.assertIn("comes with the code or after it", r["line"])
+
+    def test_more_ways_to_name_a_test_file_that_comes_with_the_code(self):
+        self.commit("test", tests__other_dot_sh="true\n")
+        self.commit("feature", app_dot_py="def feature():\n    pass\n", tests__check_dot_sh="true\n",
+                    **{"tests/LateTest.java": "class LateTest {}\n"})
+        for arg in ("tests/check.sh:12", "'tests/check.sh[1:2]'", "-Dtest=LateTest", "--skip-build tests/check.sh",
+                    "--ignore-engines tests/check.sh", "tests/other.sh,tests/check.sh", "../tests/check.sh",
+                    "$PWD/tests/check.sh", '"$(pwd)/tests/check.sh"', "${PWD}/tests/check.sh"):
+            with self.subTest(arg):
+                r = self.run_tool(cmd=f": {arg}; grep -q feature app.py")  # red, then green, for the runner's part
+                self.assertFalse(r["proved"])
+                self.assertIn("comes with the code or after it", r["line"])
+
+    def test_a_word_that_is_no_test_the_command_runs_refuses_nothing(self):
+        self.commit("test", tests__check_dot_sh=CHECK)
+        self.commit("feature", app_dot_py="def feature():\n    pass\n",
+                    **{"tests/app/test_b.py": "def test_b(): pass\n", "tests/late.sh": "true\n"})
+        for cmd in ("sh tests/check.sh --cov=tests/app", "PYTHONPATH=tests/app sh tests/check.sh",
+                    "sh tests/check.sh --cov tests/app", "sh tests/check.sh --testPathIgnorePatterns tests/late.sh",
+                    "sh tests/check.sh -k 'feature or test_b'", "sh tests/check.sh -k 'not test_b'"):
+            with self.subTest(cmd):
+                r = self.run_tool(cmd=cmd)
+                self.assertTrue(r["proved"], r["line"])
+
     def test_verify_leaves_tests_that_come_with_the_code_out_of_the_proof(self):
         toml = ("[tests]\nfiles = '^tests/.*\\.sh$'\nrun_one = 'sh {files}'\n[code]\npaths = ['app.py']\n")
         empty = "true  # for app.py\n"

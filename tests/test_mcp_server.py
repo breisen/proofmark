@@ -2159,6 +2159,14 @@ def answering(action: str, content: dict | None = None, seen: list | None = None
 class TrustProjectTests(unittest.TestCase):
     """trust_project: the person trusts the file in the client's dialog; the agent can't answer for them."""
 
+    def setUp(self):
+        # A store of its own: other tests trust the fixture's first settings file, which is in every fixture's history.
+        store = tempfile.mkdtemp(prefix="proofmark-store-")
+        self.addCleanup(shutil.rmtree, store, True)
+        env = mock.patch.dict(os.environ, {rc.TRUST_FILE_ENV: os.path.join(store, "trusted.json")})
+        env.start()
+        self.addCleanup(env.stop)
+
     def untrusted(self, toml='[tests]\nrun_one = "pytest -q {files}"\n'):
         # Trust follows content and the store is shared by the module, so each file is made unique.
         import uuid

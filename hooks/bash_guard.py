@@ -744,27 +744,49 @@ def _receipt_problem(root: str, common_dir: str, sha: str) -> str | None:
     return None
 
 
-def _unchecked_before(root: str, common_dir: str, sha: str) -> str | None:
+def _verified_refs(root: str, pr: bool, pr_base: str | None) -> list[str] | None:
+    """The refs whose commits count as verified, or None when git doesn't answer. For a pull request, its base branch
+    on a remote (--base, else git.pr_base, else the default branch): its own branch being there shows nothing. For a
+    push, or when no remote has that branch, everything on a remote: it got there by a push this gate saw, or someone
+    else made. Without a remote, the default branch here."""
+    def refs(*patterns: str) -> list[str] | None:
+        rc, out = _run_git(root, "for-each-ref", "--format=%(refname)", *patterns)
+        return out.split() if rc == 0 else None
+
+    remote = refs("refs/remotes")
+    if remote is None:
+        return None
+    if not remote:
+        return refs(*(f"refs/heads/{b}" for b in dict.fromkeys(["main", "master", _pr_base(root)]) if b))
+    if pr:
+        names = [(b,) for b in (pr_base, _pr_base(root)) if b and not re.search(r"[*?\[\\]", b)]
+        for wanted in [*names, ("HEAD",), ("main", "master")]:
+            found = [r for r in remote if r.split("/", 3)[3:] and r.split("/", 3)[3] in wanted]
+            if found:
+                return found
+    return remote
+
+
+def _unchecked_before(root: str, common_dir: str, sha: str, pr: bool, pr_base: str | None) -> str | None:
     """The base of `sha`'s receipt (which _receipt_problem accepted) when commits before it were never verified, else
-    None. Those that count as verified: any on the remote, which got there by a push this gate saw or someone else made;
-    without a remote, any on the default branch; and any a chain of receipts covers, each up to the next one's base. When
-    git doesn't answer, None."""
-    rc, remote = _run_git(root, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes")
+    None. Verified are those _verified_refs has, and any a chain of receipts covers, each up to the next one's base. A
+    commit without a parent counts too: no range can include it. When git doesn't answer, None."""
+    refs = _verified_refs(root, pr, pr_base)
+    if not refs:
+        return None  # git didn't answer, or there is no branch to have left
+    rc, out = _run_git(root, "rev-list", "--parents", sha, "--not", *(["--remotes"] if len(refs) > 50 else refs))
     if rc != 0:
         return None
-    where = ["refs/remotes"] if remote.strip() else \
-        [f"refs/heads/{b}" for b in dict.fromkeys(["main", "master", _pr_base(root)]) if b]
-    if not remote.strip() and not _run_git(root, "for-each-ref", "--count=1", *where)[1].strip():
-        return None  # no branch to have left
-    for _ in range(100):
+    new = {ln.split()[0]: ln.split()[1:] for ln in out.splitlines()}
+    seen = {sha}
+    while True:
         base = _receipt(common_dir, sha)["base"]
-        rc, found = _run_git(root, "for-each-ref", "--count=1", "--format=%(refname)", f"--contains={base}", *where)
-        if rc != 0 or found.strip():
+        if not new.get(base):
             return None
-        if _receipt_problem(root, common_dir, base):
+        if base in seen or _receipt_problem(root, common_dir, base):
             return base
+        seen.add(base)
         sha = base
-    return None
 
 
 def _check_push_gate(cwd: str, action: str, push_args: list[str] | None = None,
@@ -812,7 +834,7 @@ def _check_push_gate(cwd: str, action: str, push_args: list[str] | None = None,
 
     for what, sha, _ in targets:
         problem = _receipt_problem(root, common_dir, sha)
-        if not problem and (base := _unchecked_before(root, common_dir, sha)):
+        if not problem and (base := _unchecked_before(root, common_dir, sha, push_args is None, pr_base)):
             problem = f"has a `verify` receipt from {base[:12]} on, and the branch's commits up to there have none"
         if problem:
             sent = "HEAD" if what == "HEAD" else f"`{what}`"

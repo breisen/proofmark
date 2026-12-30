@@ -2173,6 +2173,10 @@ class ArgumentsThatCantBeRight(unittest.TestCase):
         self.assertIn("5,017 characters", said)
         self.assertLess(len(said), 2050)
         self.assertEqual(t.shortened("x" * 300), "x" * 300)
+        said = t.shortened("a" * 3000 + "  # weakened: the reason " + "b" * 3000, 2000, "weakened:")
+        self.assertIn("# weakened: the reason bbb", said)
+        self.assertTrue(said.startswith("aaa"))
+        self.assertLess(len(said), 2050)
 
     def test_a_very_long_value_is_shortened_in_the_answer(self):
         f = configured(self, "fix", None)

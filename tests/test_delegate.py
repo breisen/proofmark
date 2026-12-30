@@ -372,8 +372,9 @@ class Delegate(unittest.TestCase):
     def test_read_paths_must_stay_in_the_repo_its_worktrees_the_jobs_folder_or_temp(self):
         os.environ["FAKE_AGY_MODE"] = "review"
         outside = ROOT / "README.md"  # this checkout: not the job's repository, and not under temp
-        self.assertFalse(str(outside.resolve()).lower().startswith(str(Path(tempfile.gettempdir()).resolve()).lower()))
-        for bad in (outside, ROOT, Path.home(), self.tmp / ".." / ".." / ".." / ".." / ".." / ".." / ".."):
+        if outside.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()):  # a worktree made there
+            outside = Path(sys.executable).resolve()
+        for bad in (outside, outside.parent, Path.home(), self.tmp / ".." / ".." / ".." / ".." / ".." / ".." / ".."):
             if not bad.exists():
                 continue
             with self.assertRaises(t.ToolError, msg=str(bad)) as cm:

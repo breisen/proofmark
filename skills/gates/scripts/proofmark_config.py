@@ -384,6 +384,23 @@ def _run_git(cwd: Path | str, *args: str) -> str | None:
     return p.stdout.strip() if p.returncode == 0 else None
 
 
+def _toml(text: str) -> dict:
+    """Parsed TOML. A whole number beyond 64 bits is an error, as TOML allows: Python can't even print a very long one."""
+    def check(v: Any) -> None:
+        if isinstance(v, int) and not -2 ** 63 <= v < 2 ** 63:
+            raise tomllib.TOMLDecodeError("a number is beyond 64 bits")
+        for x in v.values() if isinstance(v, dict) else v if isinstance(v, list) else ():
+            check(x)
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        raise
+    except (ValueError, RecursionError) as e:  # thousands of digits, or of brackets
+        raise tomllib.TOMLDecodeError(str(e)) from e
+    check(data)
+    return data
+
+
 def values_at(root: str | os.PathLike, rev: str) -> dict:
     """The settings a commit's .proofmark.toml gives: the defaults merged with it, or the defaults alone when the
     commit has no such file or it doesn't parse. For comparing values (check-weakened); nothing here is trusted or
@@ -392,7 +409,7 @@ def values_at(root: str | os.PathLike, rev: str) -> dict:
     data: dict = {}
     if text:
         try:
-            data = tomllib.loads(text.lstrip("﻿"))
+            data = _toml(text.lstrip("﻿"))
         except tomllib.TOMLDecodeError:
             data = {}
     return validate(data)[0]
@@ -976,7 +993,7 @@ def load(repo: str | os.PathLike | None = None) -> Config:
                 raise read_error or OSError("unreadable")
             if raw.startswith(b"\xef\xbb\xbf"):  # a byte-order mark, as Windows PowerShell 5.1 and some editors write
                 notes.append(f"a byte-order mark at the start of {FILENAME} was ignored")
-            data = tomllib.loads(raw.decode("utf-8-sig"))
+            data = _toml(raw.decode("utf-8-sig"))
         except tomllib.TOMLDecodeError as e:
             problems.append(f"{FILENAME} is not valid TOML ({e}); using defaults")
         except (OSError, UnicodeDecodeError) as e:
@@ -1144,17 +1161,13 @@ def _key_text(key: tuple[str, ...]) -> str:
 
 
 def _value_text(v: Any) -> str:
-    """A TOML value as one line of ASCII. A date doesn't look like the string of its digits, nor 1 like 1.0 or
-    true."""
-    def shown(x: Any) -> Any:
-        if isinstance(x, dict):
-            return {k: shown(y) for k, y in x.items()}
-        if isinstance(x, list):
-            return [shown(y) for y in x]
-        if isinstance(x, int) and x.bit_length() > 1000:  # Python refuses to write out a very long one in decimal
-            return {"number": hex(x)}
-        return x
-    return json.dumps(shown(v), default=lambda x: {"date or time": str(x)})
+    """A TOML value as one line of ASCII. No two different values look the same: a date isn't written as a string, nor
+    1 as 1.0 or true."""
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{json.dumps(k)}: {_value_text(x)}" for k, x in v.items()) + "}"
+    if isinstance(v, list):
+        return "[" + ", ".join(map(_value_text, v)) + "]"
+    return json.dumps(v) if isinstance(v, (str, int, float)) else f"{type(v).__name__}({v})"
 
 
 def changed_values(old: dict, new: dict) -> list[tuple[tuple[str, ...], str]]:
@@ -1170,8 +1183,11 @@ def changed_values(old: dict, new: dict) -> list[tuple[tuple[str, ...], str]]:
     told = {text for _, text in out}
     used = [{tuple(k.split(".")): _get(values, k) for k in SCHEMA} for values in (validate(old)[0], validate(new)[0])]
     for k, x, y in differ(*used):
-        # A key set for the first time, or taken out, goes from or to its default: its own line above says enough.
-        own = {f"{_key_text(k)}: {p} -> {q}" for p in (x, "(not set)") for q in (y, "(not set)")}
+        # Its own line says enough when it names both values. "(not set)" there names only the default: a key taken out
+        # can also leave the setting to another line.
+        default = _value_text(_get(DEFAULTS, ".".join(k)))
+        own = {f"{_key_text(k)}: {p} -> {q}" for p in (x, *["(not set)"] * (x == default))
+               for q in (y, *["(not set)"] * (y == default))}
         if not own & told:
             out.append((k, f"{_key_text(k)}, as used: {x} -> {y}"))
     return out
@@ -1188,7 +1204,7 @@ def _git_bytes(root: Path, *args: str, stdin: bytes = b"") -> bytes | None:
 
 def _parsed(raw: bytes) -> dict | None:
     try:
-        return tomllib.loads(raw.decode("utf-8-sig"))
+        return _toml(raw.decode("utf-8-sig"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
         return None
 
@@ -1199,8 +1215,10 @@ LARGEST_LOOKED_AT = 256 * 1024  # bytes: a larger old version isn't read
 
 def _old_versions(root: Path) -> list[bytes]:
     """The file's contents in git's history, each once."""
-    log = _git_bytes(root, "log", "--all", f"-n{TRUSTED_LOOK_BACK}", "--no-show-signature", "--no-renames", "--raw",
-                     "--no-abbrev", "--format=", "--", FILENAME) or b""
+    # A version may be only in a merge or in the first commit, which a plain log of changes leaves out.
+    log = _git_bytes(root, "-c", "log.showRoot=true", "-c", "log.diffMerges=separate", "log", "--all", "-m",
+                     f"-n{TRUSTED_LOOK_BACK}", "--no-show-signature", "--no-renames", "--raw", "--no-abbrev",
+                     "--format=", "--", FILENAME) or b""
     shas = dict.fromkeys(m[1] for m in re.finditer(rb"^:\d+ \d+ [0-9a-f]+ ([0-9a-f]{40,64}) ", log, re.M))
     ask = b"".join(x + b"\n" for x in shas if x.strip(b"0"))
     sizes = [x.split() for x in (_git_bytes(root, "cat-file", "--batch-check", stdin=ask) or b"").splitlines()]

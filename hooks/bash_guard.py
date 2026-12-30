@@ -801,7 +801,8 @@ def _approves(cmd: str, seg: list[str]) -> bool:
     terminal, which an agent could fake (`script`); this is the plain refusal, not a lock."""
     if cmd in ("git", "gh", "echo", "printf", "cat", "less", "head", "tail", "ls", "wc", "grep", "rg", "sed", "awk", "diff"):
         return False
-    script = next((i for i, x in enumerate(seg) if re.search(r"(^|[/\\])proofmark_config(\.py)?$", x)), None)
+    # By its end: a Windows path without quotes has lost its backslashes here.
+    script = next((i for i, x in enumerate(seg) if x.endswith(("proofmark_config.py", "proofmark_config"))), None)
     if script is not None and "approve" in (x.strip("$'\"") for x in seg[script + 1:]):
         return True
     # A command inside an argument: only for what runs one, since others' arguments are often prose about it.

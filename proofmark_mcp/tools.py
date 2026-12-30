@@ -227,12 +227,18 @@ def _remove_verify_receipt(repo: Path, head_sha: str, range_print: str) -> None:
         pass
 
 
-def shortened(text: str, most: int = 300) -> str:
-    """For an answer to an agent: a long text without its middle, saying so. Never for what a person approves."""
+def shortened(text: str, most: int = 300, keep: str = "") -> str:
+    """For an answer to an agent: a long text without its middle, saying so; from `keep` on where it holds that, instead of
+    its end. Never for what a person approves."""
     if len(text) <= most:
         return text
     end = most // 3
-    return f"{text[:most - end]} … {text[-end:]} ({len(text):,} characters)"
+    at = text.rfind(keep) if keep else -1
+    if at < most - end or at > len(text) - end:
+        tail = text[-end:]
+    else:
+        tail = text[max(at - 5, 0):][:end]
+    return f"{text[:most - end]} … {tail} ({len(text):,} characters)"
 
 
 def resolve_repo(repo: str | None) -> Path:
@@ -881,7 +887,7 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
     return _noted({
         "exit": res["exit"] if res["exit"] else (0 if clean else 1), "clean": clean,
         "unexcused": [shortened(x, 2000) for x in unexcused],
-        "excused": [shortened(x, 2000) for x in excused[:EXCUSED_LISTED]], "excused_count": len(excused), **more, "output": output,
+        "excused": [shortened(x, 2000, "weakened:") for x in excused[:EXCUSED_LISTED]], "excused_count": len(excused), **more, "output": output,
         **({"removed_tests": removed_tests} if removed_tests else {}), **({"notices": notices} if notices else {}),
         "verdict": "clean" if clean else ("all hits excused" if not unexcused else f"{len(unexcused)} hit(s) need a reason"),
     }, _cfg(r))

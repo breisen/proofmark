@@ -482,7 +482,8 @@ class Hook(unittest.TestCase):
         return bool(p.stdout.strip()) and "approve" in p.stdout
 
     def test_an_agent_is_refused_the_approve_command(self):
-        for c in (f"python3 {SCRIPT} approve --base main", f"cd /tmp && {SCRIPT} approve",
+        for c in ("python D:\\a\\scripts\\proofmark_config.py approve --base main",
+                  "python 'D:\\a\\scripts\\proofmark_config.py' approve", f"python3 {SCRIPT} approve --base main", f"cd /tmp && {SCRIPT} approve",
                   f"X=1 python {SCRIPT} approve --repo .", f"python {SCRIPT} $'approve'",
                   f"python3 -c \"import pty; pty.spawn(['python', '{SCRIPT}', 'approve'])\"",
                   f"expect -c 'spawn python {SCRIPT} approve --base main'", f"tmux new -d 'python {SCRIPT} approve'",

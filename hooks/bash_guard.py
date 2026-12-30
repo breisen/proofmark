@@ -37,7 +37,8 @@ import sys
 import time
 from pathlib import Path
 
-os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"  # read the objects a push sends, not what `git replace` shows instead
+# Read the objects and history a push sends, not what `git replace` or a grafts file (here one that doesn't exist) shows.
+os.environ.update(GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=str(Path(__file__).resolve().parent / "no-grafts"))
 
 RECEIPTS_DIR_ENV = "PROOFMARK_RECEIPTS_DIR"
 CONFIG = Path(__file__).resolve().parent.parent / "skills" / "gates" / "scripts" / "proofmark_config.py"
@@ -801,10 +802,13 @@ def _approves(cmd: str, seg: list[str]) -> bool:
     if cmd in ("git", "gh", "echo", "printf", "cat", "less", "head", "tail", "ls", "wc", "grep", "rg", "sed", "awk", "diff"):
         return False
     script = next((i for i, x in enumerate(seg) if re.search(r"(^|[/\\])proofmark_config(\.py)?$", x)), None)
-    if script is not None and "approve" in seg[script + 1:]:
+    if script is not None and "approve" in (x.strip("$'\"") for x in seg[script + 1:]):
         return True
-    return cmd in ("sh", "bash", "zsh", "dash", "ksh", "script", "eval") and any(
-        re.search(r"proofmark_config(\.py)?\b.*\bapprove\b", x, re.S) for x in [*seg, " ".join(seg)])
+    # A command inside an argument: only for what runs one, since others' arguments are often prose about it.
+    runs = cmd in ("sh", "bash", "zsh", "dash", "ksh", "script", "eval", "expect", "unbuffer", "tmux", "screen", "su",
+                   "ssh", "xargs", "watch") or (
+        re.match(r"(python|py$|pypy|perl|ruby|node)", cmd) and any(x in ("-c", "-e") for x in seg))
+    return bool(runs) and re.search(r"proofmark_config(\.py)?\b.*\bapprove\b", " ".join(seg), re.S) is not None
 
 
 def inspect_command(event: dict, off: set[str]) -> str | None:

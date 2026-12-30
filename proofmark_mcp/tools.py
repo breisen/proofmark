@@ -81,11 +81,17 @@ NA_REASONS = {
 PROPERTY_TEST = re.compile(r"hypothesis|@given|for .* in .*(cases|samples|inputs)|random|roundtrip|round_trip|twice|never_raises|"
                            r"malformed|fuzz|proptest|prop_assert|quickcheck", re.I)
 
-# The lines check-weakened prints above each group of hits.
-HEADERS = re.compile(r"^(Skips or suppressions added|CI commands whose failure is ignored|Broad excepts added|Test files deleted|"
-                     r"More assertions removed than added|CI lines removed|Coverage ratchet loosened|Python AST checks|"
-                     r"Python files the AST checks could not scan|"
-                     r"check-weakened: nothing found)")
+# The lines check-weakened prints above each group of hits, each after a blank line or at the top. Compared whole: a hit
+# starts with a path or a setting anyone may name, so one could begin like a heading and hide what follows it.
+SKIPPED_HEADING = "Python files the AST checks could not scan (a notice, not a hit; check them by hand):"
+COVERAGE_HEADING = "Coverage ratchet loosened (baseline lowered, moved or deleted, or its settings changed):"
+TEST_LOSS_HEADINGS = ("Test files deleted:", "More assertions removed than added in a test file (a loosened or dropped "
+                      "check?):")
+HEADINGS = {SKIPPED_HEADING, COVERAGE_HEADING, *TEST_LOSS_HEADINGS,
+            "Skips or suppressions added:", "CI commands whose failure is ignored (|| true):",
+            "Broad excepts added in source paths (each must refuse, or say why carrying on is safe):",
+            "CI lines removed (check each still runs somewhere):",
+            "Python AST checks (tautological assertions, early test returns, mocking modified code, swallowed excepts):"}
 MAX_OUTPUT = 4000  # what a tool shows of a script's output; what it parses is always the whole text
 EXCUSED_LISTED = 50  # check_weakened lists this many excused hits and counts the rest; it lists every unexcused one
 
@@ -479,11 +485,13 @@ def _run_script(name: str, args: list[str] | None, repo: Repo, timeout: int) -> 
                                 "files its records under that project's name")
             cwd = PLUGIN_ROOT
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout,
                            env={**os.environ, "PROOFMARK_PYTHON": sys.executable})
     except subprocess.TimeoutExpired:
         raise ToolError(f"{name} didn't finish in {timeout}s")
-    return {"script": name, "args": args, "exit": r.returncode, "stdout": r.stdout, "stderr": r.stderr}
+    # Not text=True: it makes a line break of a lone "\r", which a hit may quote.
+    out, err = (x.decode("utf-8", "replace").replace("\r\n", "\n") for x in (r.stdout, r.stderr))
+    return {"script": name, "args": args, "exit": r.returncode, "stdout": out, "stderr": err}
 
 
 # --------------------------------------------------------------------------------------------------------------- Config
@@ -779,22 +787,25 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
     res = _run_script("check-weakened", [base, head], str(r), 300)
     if res["exit"] not in (0, 1):
         raise ToolError(_tail((res["stderr"] or res["stdout"]).strip()) or f"check-weakened exited {res['exit']}")
-    hits, excused, notices, removed_tests, coverage, section = [], [], [], [], [], ""
-    for ln in res["stdout"].splitlines():
-        if HEADERS.match(ln):
+    excused, unexcused, notices, removed_tests, coverage, section, last = [], [], [], [], [], "", ""
+    # Only at "\n": splitlines() also splits inside a hit, at a character its file may hold, such as U+2028.
+    for ln in res["stdout"].split("\n"):
+        before, last = last, ln
+        if ln in HEADINGS and not before:
             section = ln
-        elif ln.strip() and section.startswith("Python files the AST checks could not scan"):
+        elif not ln.strip() or (res["exit"] == 0 and ln.startswith("check-weakened: nothing found in ")):
+            continue
+        elif section == SKIPPED_HEADING:
             notices.append(ln)  # shown, never a hit: a file newer syntax or a fixture makes unparseable
-        elif ln.strip():
-            hits.append(ln)
-            # A coverage hit quotes a setting or a number, never a comment: its reason goes in the report.
-            if section.startswith("Coverage ratchet loosened"):
+        # A coverage hit quotes a setting or a number, never a comment: its reason goes in the report.
+        elif section != COVERAGE_HEADING and re.search(r"weakened:\s*\S", ln):
+            excused.append(ln)
+            if section in TEST_LOSS_HEADINGS:
+                removed_tests.append(ln)
+        else:
+            unexcused.append(ln)
+            if section == COVERAGE_HEADING:
                 coverage.append(ln)
-            elif re.search(r"weakened:\s*\S", ln):
-                excused.append(ln)
-                if section.startswith(("Test files deleted", "More assertions removed")):
-                    removed_tests.append(ln)
-    unexcused = [h for h in hits if h not in excused]
     output = _tail(res["stdout"].rstrip())
     # The settings file sets the commands and the checks' own patterns, so a change to it is the owner's to review
     # and merge; no line comment can excuse it. Every kind of change counts (renames as a delete and an add, a type
@@ -817,7 +828,7 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
             # Each expected line excuses one hit, so nothing that only looks like one passes with it.
             was, now = (rc.values_at(r, _commit(r, x))["coverage"] for x in (base, head))
             for x in rc.coverage_loosened(was, now, True):
-                if x in coverage and x in unexcused:
+                if x in coverage:
                     coverage.remove(x)
                     unexcused.remove(x)
                     excused.append(f"{x} ({when})")

@@ -373,10 +373,10 @@ TRUST_FILE_ENV = "PROOFMARK_TRUST_FILE"
 
 _MISSING = object()
 _WINDOWS = os.name == "nt"
-# `git replace` shows another object here than the one a push sends. Every git this process starts reads the real one;
-# the MCP server and the scripts all load this module.
-os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
 _SELF = Path(__file__).resolve()
+# `git replace` and .git/info/grafts show another object or history here than a push sends. Every git this process
+# starts reads the real one (a grafts file that doesn't exist); the MCP server and the scripts all load this module.
+os.environ.update(GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=str(_SELF.parent / "no-grafts"))
 
 
 def _run_git(cwd: Path | str, *args: str) -> str | None:

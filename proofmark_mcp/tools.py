@@ -573,7 +573,8 @@ def _diff_lines(repo: Path, base: str, head: str, path: str | None = None) -> tu
     """Added and removed lines per file in base..head (each file's name as _changed gives it). A hunk's lines are read
     as lines, so a removed "-- comment" is never taken for a file header. The names come from the ---/+++ lines, each
     checked against git's own -z list; should one not match, every file is read on its own, under its listed name."""
-    fixed = ["--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"]  # the user's diff config aside
+    # The user's diff settings aside, and any .gitattributes line that keeps a file's lines out of a diff.
+    fixed = ["--text", "--no-textconv", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"]
     names = set(_changed(repo, base, head, "ACDMRTUXB"))
 
     def parse(text: str, only: str | None = None) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
@@ -815,6 +816,10 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
         change = rc.settings_change(r, _commit(r, base), _commit(r, head))
     except ValueError as e:
         raise ToolError(str(e)) from e
+    # A link's target can change without the file being in the diff.
+    if not change["changed"] and (why := rc.committed_file(r, _commit(r, head))[1]):
+        settings_hits.append(f"{rc.FILENAME} at {head[:12]}: {why}, so a change to what it says can't be seen. Make it "
+                             "a regular file")
     if change["changed"]:
         said = f"{rc.FILENAME} changed: "
         if change["why_not"]:

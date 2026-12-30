@@ -1134,7 +1134,7 @@ def _read_approvals() -> dict:
     return found if isinstance(found, dict) else {}
 
 
-def _committed_file(root: Path, rev: str) -> tuple[bytes | None, str]:
+def committed_file(root: Path, rev: str) -> tuple[bytes | None, str]:
     """The .proofmark.toml of a commit: (its bytes, ""), (None, "") when it has none, or (None, why it can't be read)."""
     raw = _git_bytes(root, "ls-tree", "-z", "--full-tree", rev, "--", FILENAME)
     if raw is None:
@@ -1162,7 +1162,7 @@ def settings_change(root: str | os.PathLike, base: str, head: str) -> dict:
         return {"changed": False}
     out: dict[str, Any] = {"changed": True, "values": [], "problems": [], "why_not": None, "harmless": False, "approved": None,
                            "id": None}
-    (old, old_why), (new, new_why) = _committed_file(r, base), _committed_file(r, head)
+    (old, old_why), (new, new_why) = committed_file(r, base), committed_file(r, head)
     data = _parsed(new) if new is not None else None
     if touched != {FILENAME}:
         out["why_not"] = f"another file's name differs from {FILENAME} only in case"

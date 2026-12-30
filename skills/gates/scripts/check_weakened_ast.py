@@ -76,7 +76,8 @@ def _added_line_numbers(base: str, head: str, paths: list[str]) -> dict[str, set
     if not paths:
         return {}
     rc_code, diff = _git(
-        "diff", "-U0", "-M", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, head,
+        "diff", "-U0", "-M", "--text", "--no-textconv", "--no-color", "--no-ext-diff",
+        "--src-prefix=a/", "--dst-prefix=b/", base, head,
     )
     if rc_code != 0:
         return {}

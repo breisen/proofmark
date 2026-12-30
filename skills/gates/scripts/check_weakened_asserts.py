@@ -36,6 +36,10 @@ import sys
 import tokenize
 from collections import Counter
 from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I leaves the script's own folder out
+import check_weakened_diff as wd  # noqa: E402
 
 PLAIN = re.compile(r"[A-Za-z0-9._/+@-]+")
 FAMILY = {x: "js" for x in ("js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts")} | {"pyi": "py", "pyw": "py"}
@@ -71,25 +75,19 @@ def changed(base: str, head: str, job: dict) -> list[tuple[str, str, str]]:
     """Each changed test file as (path to report, its blob at base, its blob at head), "" where it has none. A renamed
     file is one file, unless a trailer names its old path, its language changed, or the runner no longer collects it:
     then it is one gone and one new."""
-    fields = git("diff", "--raw", "-z", "-M", "--no-abbrev", "--no-ext-diff", base, head, "--", *job["tests"]) \
-        .decode("utf-8", "surrogateescape").split("\0")
     removed, collected = set(job["removed"]), collects(job)
-    out, i = [], 0
-    while i < len(fields) and fields[i].startswith(":"):
-        old_mode, new_mode, old, new, status = fields[i][1:].split(" ")
-        path = fields[i + 1]
-        old = "" if old_mode in ("000000", "160000") else old  # nothing there, or a submodule
-        new = "" if new_mode in ("000000", "160000") else new
-        if status[0] == "R":
-            to = fields[i + 2]
-            i += 3
+    out = []
+    for f in wd.files(base, head, job["tests"]):
+        path, to = f.old, f.new
+        old = "" if f.old_mode in ("000000", "160000") else f.old_sha  # nothing there, or a submodule
+        new = "" if f.new_mode in ("000000", "160000") else f.new_sha
+        if f.status == "R":
             if path not in removed and language(path) == language(to) and \
                     collected(path) <= collected(to):
                 out.append((to, old, new))
             else:
                 out += [(path, old, ""), (to, "", new)]
         else:
-            i += 2
             out.append((path, old, new))
     return out
 

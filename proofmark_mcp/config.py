@@ -37,6 +37,7 @@ load = _mod.load
 find_root = _mod.find_root
 clear_cache = _mod.clear_cache
 validate = _mod.validate
+coverage_loosened = _mod.coverage_loosened
 Config = _mod.Config
 DEFAULTS = _mod.DEFAULTS
 SCHEMA = _mod.SCHEMA

@@ -779,7 +779,7 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
     res = _run_script("check-weakened", [base, head], str(r), 300)
     if res["exit"] not in (0, 1):
         raise ToolError(_tail((res["stderr"] or res["stdout"]).strip()) or f"check-weakened exited {res['exit']}")
-    hits, excused, notices, removed_tests, section = [], [], [], [], ""
+    hits, excused, notices, removed_tests, coverage, section = [], [], [], [], [], ""
     for ln in res["stdout"].splitlines():
         if HEADERS.match(ln):
             section = ln
@@ -788,7 +788,9 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
         elif ln.strip():
             hits.append(ln)
             # A coverage hit quotes a setting or a number, never a comment: its reason goes in the report.
-            if re.search(r"weakened:\s*\S", ln) and not section.startswith("Coverage ratchet loosened"):
+            if section.startswith("Coverage ratchet loosened"):
+                coverage.append(ln)
+            elif re.search(r"weakened:\s*\S", ln):
                 excused.append(ln)
                 if section.startswith(("Test files deleted", "More assertions removed")):
                     removed_tests.append(ln)
@@ -812,10 +814,13 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
             when = f"approved by the owner on {change['approved']}"
             excused.append(f"{said}{when}, these exact contents")
             # The coverage settings are in what the owner approved; the baseline file's own percentage isn't.
-            covered = [x for x in unexcused if re.match(r"coverage\.(baseline_file|tolerance|command|pattern): ", x)
-                       and x in hits]
-            excused += [f"{x} ({when})" for x in covered]
-            unexcused = [x for x in unexcused if x not in covered]
+            # Each expected line excuses one hit, so nothing that only looks like one passes with it.
+            was, now = (rc.values_at(r, _commit(r, x))["coverage"] for x in (base, head))
+            for x in rc.coverage_loosened(was, now, True):
+                if x in coverage and x in unexcused:
+                    coverage.remove(x)
+                    unexcused.remove(x)
+                    excused.append(f"{x} ({when})")
         else:
             settings_hits.append(f"{said}it sets the project's commands and the checks' patterns, so the owner merges "
                                  "this change themselves, or approves exactly it when you call approve_settings with "

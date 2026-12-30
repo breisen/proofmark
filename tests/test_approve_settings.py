@@ -217,6 +217,19 @@ class Approval(Repo):
         self.assertEqual(self.verdict(), "fail")
         self.assertIn("80.0 -> 10.0", " ".join(self.weakened()["unexcused"]))
 
+    @unittest.skipIf(os.name == "nt", "Windows has no such file names")  # weakened: ":" can't be in a name there
+    def test_a_command_written_like_a_lowered_baseline_does_not_excuse_one(self):
+        # The baseline's own name makes its hit read exactly like the approved command's line.
+        name = "coverage.command: cov -> x"
+        self.toml += self.COVERED
+        self.base = self.commit("coverage", {FILE: self.toml, "a.json": '{"percent": 80.0}\n'})
+        self.git("rm", "-q", "a.json")
+        self.toml = self.toml.replace('"cov"', '"x: percent 80.0 -> 10.0 (moved from a.json)"').replace("a.json\"\n", name + '"\n')
+        self.assertIn(name, self.toml)
+        self.commit("move it", {FILE: self.toml, name: json.dumps({"percent": 10.0})})
+        self.assertTrue(self.ask(person())["recorded"])
+        self.assertEqual(self.verdict(), "fail", self.weakened())
+
     def test_an_approved_move_that_keeps_the_number_passes(self):
         self.moved(80.0)
         self.assertEqual(self.verdict(), "pass", self.weakened())
@@ -262,7 +275,7 @@ class Approval(Repo):
         self.git("checkout", "-q", "-b", "other", self.base)
         other = self.commit("main moved on", {FILE: self.toml.replace('"assert"', '"check"')})
         seen = []
-        self.assertIn("not built on", self.ask(person(seen=seen), base=other, head="main"))
+        self.assertIn("isn't built on", self.ask(person(seen=seen), base=other, head="main"))
         self.assertEqual(seen, [])
 
     def test_an_executable_file_is_a_file(self):

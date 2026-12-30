@@ -28,6 +28,7 @@ def _snapshot(base: str, head: str, repo: str | None, ctx: Context | None) -> di
     """The change as it is when the question is put: commits don't change, and each page names both files' hashes."""
     r = t.resolve_repo(repo)
     b, h = t._commit(r, base), t._commit(r, head)
+    t._built_on(r, b, h, base, head)
     try:
         change = rc.settings_change(r, b, h)
     except ValueError as e:

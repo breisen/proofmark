@@ -706,18 +706,36 @@ def _pr_base(root: str) -> str | None:
         return None
 
 
-def _branch_point(root: str, sha: str, base: str | None = None) -> str:
-    """Where `sha` leaves the branch its pull request goes into: gh pr create's --base, else git.pr_base, else the
-    default branch."""
-    _, upstream = _run_git(root, "rev-parse", "--abbrev-ref", "origin/HEAD")
-    wanted = [b for b in (base, _pr_base(root)) if b and not b.startswith("-")]
-    for ref in [r for b in wanted for r in (f"origin/{b}", b)] + \
-               [upstream.strip()] + ["origin/main", "origin/master", "main", "master"]:
-        if not ref or ref == "origin/HEAD":
-            continue
-        rc, mb = _run_git(root, "merge-base", sha, ref)
-        if rc == 0 and mb.strip() and mb.strip() != sha:
-            return f"{mb.strip()[:12]}, where it leaves {ref}"
+def _base_refs(root: str, base: str | None) -> list[str]:
+    """The branch a pull request goes into, as the refs that may be it: gh pr create's --base, else git.pr_base, else the
+    default branch, which any remote's HEAD, main or master can be (one may be a fork behind, or a branch no longer
+    used). On the remotes; one named that no remote has, or without a remote, here."""
+    rc, out = _run_git(root, "for-each-ref", "--format=%(refname) %(symref)", "refs/remotes", "refs/heads")
+    refs = {p[0]: p[-1] for p in map(str.split, out.splitlines()) if p} if rc == 0 else {}
+    for names in ([base] if base and not _unexpanded(base) else [], [_pr_base(root)], ["HEAD", "main", "master"]):
+        there = [to for r, to in refs.items() if r.startswith("refs/remotes/") and r.split("/", 3)[-1] in names]
+        if there := there or [r for r in refs if r.startswith("refs/heads/") and r.split("/", 2)[2] in names]:
+            return list(dict.fromkeys(there))
+    return []
+
+
+def _points(root: str, sha: str, refs: list[str]) -> list[tuple[str, list[str]]]:
+    """Where `sha` leaves each of the refs: (ref, its merge bases). None for one that has `sha`, or shares nothing."""
+    found = [(ref, _run_git(root, "merge-base", "--all", sha, ref)[1].split()) for ref in refs]
+    return [(ref, at) for ref, at in found if at and sha not in at]
+
+
+def _misses(root: str, base: str, points: list[tuple[str, list[str]]]) -> str | None:
+    """The first branch point that isn't in `base`'s history (of a ref with several, one is enough), or None."""
+    return next((at[0] for _, at in points
+                 if all(_run_git(root, "merge-base", "--is-ancestor", x, base)[0] == 1 for x in at)), None)
+
+
+def _branch_point(root: str, points: list[tuple[str, list[str]]]) -> str:
+    """The branch point to verify from, in words: the latest of them."""
+    for ref, at in points:
+        if not _misses(root, at[0], points):
+            return f"{at[0][:12]}, where it leaves {ref.split('/', 2)[2]}"
     return "where the branch leaves the default branch: `git merge-base <commit> origin/main`"
 
 
@@ -744,47 +762,38 @@ def _receipt_problem(root: str, common_dir: str, sha: str) -> str | None:
     return None
 
 
-def _verified_refs(root: str, pr: bool, pr_base: str | None) -> list[str] | None:
-    """The refs whose commits count as verified, or None when git doesn't answer. For a pull request, its base branch
-    on a remote (--base, else git.pr_base, else the default branch): its own branch being there shows nothing. For a
-    push, or when no remote has that branch, everything on a remote: it got there by a push this gate saw, or someone
-    else made. Without a remote, the default branch here."""
-    def refs(*patterns: str) -> list[str] | None:
-        rc, out = _run_git(root, "for-each-ref", "--format=%(refname)", *patterns)
-        return out.split() if rc == 0 else None
+def _unchecked_before(root: str, common_dir: str, sha: str, points: list[tuple[str, list[str]]],
+                      only: list[str]) -> str | None:
+    """Why the passes leading to `sha` (whose own receipt _receipt_problem accepted) leave part of its branch unchecked,
+    or None: also when git doesn't answer.
 
-    remote = refs("refs/remotes")
-    if remote is None:
-        return None
-    if not remote:
-        return refs(*(f"refs/heads/{b}" for b in dict.fromkeys(["main", "master", _pr_base(root)]) if b))
-    if pr:
-        names = [(b,) for b in (pr_base, _pr_base(root)) if b and not re.search(r"[*?\[\\]", b)]
-        for wanted in [*names, ("HEAD",), ("main", "master")]:
-            found = [r for r in remote if r.split("/", 3)[3:] and r.split("/", 3)[3] in wanted]
-            if found:
-                return found
-    return remote
-
-
-def _unchecked_before(root: str, common_dir: str, sha: str, pr: bool, pr_base: str | None) -> str | None:
-    """The base of `sha`'s receipt (which _receipt_problem accepted) when commits before it were never verified, else
-    None. Verified are those _verified_refs has, and any a chain of receipts covers, each up to the next one's base. A
-    commit without a parent counts too: no range can include it. When git doesn't answer, None."""
-    refs = _verified_refs(root, pr, pr_base)
-    if not refs:
-        return None  # git didn't answer, or there is no branch to have left
-    rc, out = _run_git(root, "rev-list", "--parents", sha, "--not", *(["--remotes"] if len(refs) > 50 else refs))
+    A receipt's base must have the branch point in its history: from an earlier or an unrelated one, what the base
+    branch gained since isn't in the range, nor that the branch takes it away again. And the commits up to that base
+    must be verified: by a receipt of their own, up to the next base, or by being on a remote, where a push this gate saw
+    or someone else put them. `only`: the refs that count for that, for a pull request its base branch, since its own
+    branch being there shows nothing; empty for any on a remote, or without one the default branch here. A commit without
+    a parent counts too: no range can include it."""
+    if not only:
+        rc, out = _run_git(root, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes")
+        if rc != 0:
+            return None
+        only = ["--remotes"] if out.strip() else _base_refs(root, None)
+        if not only:
+            return None  # no branch to have left
+    rc, out = _run_git(root, "rev-list", "--parents", sha, "--not", *only)
     if rc != 0:
         return None
     new = {ln.split()[0]: ln.split()[1:] for ln in out.splitlines()}
     seen = {sha}
     while True:
         base = _receipt(common_dir, sha)["base"]
+        if missed := _misses(root, base, points):
+            return (f"has a `verify` receipt from {base[:12]} on, which doesn't have {missed[:12]}, where the branch "
+                    "leaves its base: what the base branch gained by then is in no range checked")
         if not new.get(base):
             return None
         if base in seen or _receipt_problem(root, common_dir, base):
-            return base
+            return f"has a `verify` receipt from {base[:12]} on, and the branch's commits up to there have none"
         seen.add(base)
         sha = base
 
@@ -832,15 +841,16 @@ def _check_push_gate(cwd: str, action: str, push_args: list[str] | None = None,
                     "commits, and `verify` proves a commit: commit the edits (and run `verify` on the new commit) "
                     "or revert them, then try again." + GATE_TAIL)
 
+    refs = _base_refs(root, pr_base)
+    only = [r for r in refs if r.startswith("refs/remotes/")] if push_args is None and not _substituted(pr_base or "") else []
     for what, sha, _ in targets:
-        problem = _receipt_problem(root, common_dir, sha)
-        if not problem and (base := _unchecked_before(root, common_dir, sha, push_args is None, pr_base)):
-            problem = f"has a `verify` receipt from {base[:12]} on, and the branch's commits up to there have none"
+        points = _points(root, sha, refs)
+        problem = _receipt_problem(root, common_dir, sha) or _unchecked_before(root, common_dir, sha, points, only)
         if problem:
             sent = "HEAD" if what == "HEAD" else f"`{what}`"
             return (f"proofmark push gate: refusing `{action}`: it sends commit {sha[:12]} ({sent}), which {problem}. "
                     f"Call proofmark's `verify` with head {sha[:12]} and base the branch point "
-                    f"({_branch_point(root, sha, pr_base)}); kind \"other\" is enough for this gate, though the gates skill "
+                    f"({_branch_point(root, points)}); kind \"other\" is enough for this gate, though the gates skill "
                     "asks for fix or feature where they apply. Run it last, on the final commit, before pushing or "
                     "opening a pull request: every new commit needs it again." + GATE_TAIL)
     return None

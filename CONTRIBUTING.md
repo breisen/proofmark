@@ -64,6 +64,7 @@ Run them with the `.venv` Python from the repository root:
 |---|---|
 | `test_config.py` | Loading and checking `.proofmark.toml`, the trust store and the `trust` CLI, the coverage keys. |
 | `test_mcp_server.py` | The tools against fixture repositories with different settings, both endpoints over HTTP, the git-ref guard, tool annotations. About a minute and a half. |
+| `test_verify_runs.py` | How `verify` runs tests: side by side, a failure again alone, progress, and stopping when the call is given up. |
 | `test_features.py` | `test_first`, `check_coverage`, and check-weakened's coverage-baseline hit. |
 | `test_server_security.py` | The bearer token, the Host and Origin checks, and refusing a non-loopback bind without a token. |
 | `test_bootstrap.py` | The configs setup writes, `init`, `trust`, and the plugin's `.mcp.json`. Two stdio-launch tests skip without uv or a `.venv`. |

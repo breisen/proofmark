@@ -53,7 +53,8 @@ DERIVED_KEYS = ("project.name", "project.github_repo", "project.default_branch")
 # separated by os.pathsep (":", ";" on Windows); an int key's must be a whole number in range, or it is ignored.
 ENV_OVERRIDES = {"deploy.dev_command": "PROOFMARK_DEV_DEPLOY", "deploy.dev_url": "PROOFMARK_DEV_URL",
                  "metrics.transcripts": "PROOFMARK_TRANSCRIPTS",
-                 # how many parts this machine runs at once is the machine's, not a project rule
+                 # how many parts or tests this machine runs at once is the machine's, not a project rule
+                 "tests.parallel": "PROOFMARK_TESTS_PARALLEL",
                  "long_check.parallel": "PROOFMARK_LONG_CHECK_PARALLEL"}
 
 # The longest a delegated job may run, in minutes (delegate.timeout_minutes and delegate_start's argument).
@@ -105,6 +106,7 @@ DEFAULTS: dict[str, Any] = {
         "skip_patterns": ["@skip", "pytest.mark.skip", r"\.skip\(", "xfail"],
         "property_paths": INPUT_PATHS,
         "build_failure_pattern": "",
+        "parallel": 4,
     },
     "long_check": {
         "command": "",
@@ -255,6 +257,7 @@ SCHEMA: dict[str, str] = {
     "tests.skip_patterns": "list[ere-awk]",
     "tests.property_paths": "regex",
     "tests.build_failure_pattern": "regex",
+    "tests.parallel": "int>=1",
     "long_check.command": "str",
     "long_check.list_parts": "str",
     "long_check.parallel": "int>=1",

@@ -96,6 +96,10 @@
 # build_failure_pattern = '^error(\[E\d+\])?: (?!(doc)?test failed|\d+ targets? failed)'
 # or have the project's own test command print a line of its own when the build fails, and match that.
 #build_failure_pattern = ""
+# How many of the selected test files verify runs at once, in one worktree. One that fails beside others is run again
+# alone, and that run counts. 1 for tests that can't share a folder, a port or a database. PROOFMARK_TESTS_PARALLEL sets
+# it for one machine.
+#parallel = 4
 # Which tests cover a source file: `source` is a regex with a (?P<name>...) group, `tests` a glob with {name}.
 # Add one [[tests.map]] block per rule. The default maps only Python files; other languages need their own, e.g.
 # source = '^src/(.*/)?(?P<name>\w+)\.[jt]s$' and tests = "test/**/{name}.test.[jt]s".

@@ -509,6 +509,76 @@ class PushGateWhatIsPushed(unittest.TestCase):
         self.pass_for(start, first)
         self.assertIsNone(self.hook("gh pr create --base main"))
 
+    def remote(self, name, sha):
+        git_in(self.repo, "update-ref", f"refs/remotes/{name}", sha)
+
+    def test_a_pass_from_before_the_branch_point_is_none(self):
+        # What the base branch gained since isn't in that range, so nothing said the branch takes it away again.
+        before = git_in(self.repo, "rev-parse", "main")
+        point = self.commit_on("gained", "# gained\n")
+        self.remote("origin/main", point)
+        git_in(self.repo, "checkout", "-q", "-b", "feature")
+        self.pass_for(before, self.commit_on("drops it", "# old again\n"))
+        for cmd in ("git push origin feature", "gh pr create --fill", "gh pr create --base main"):
+            with self.subTest(cmd):
+                self.assertIn(point[:12], self.hook(cmd) or "")
+        self.pass_for(point, "HEAD")
+        self.assertIsNone(self.hook("git push origin feature"))
+
+    def test_a_merge_that_drops_what_the_base_branch_gained_needs_its_own_pass(self):
+        start = git_in(self.repo, "rev-parse", "main")
+        gained = self.commit_on("gained", "# gained\n")
+        self.remote("origin/main", gained)
+        git_in(self.repo, "checkout", "-q", "-b", "feature", start)
+        mine = self.commit_on("mine", "# mine\n")
+        self.pass_for(start, mine)
+        git_in(self.repo, "merge", "-q", "-s", "ours", "-m", "merge", "origin/main")
+        self.commit_on("more", "# more\n")
+        self.pass_for(mine, "HEAD")
+        self.assertIn(gained[:12], self.hook("git push origin feature") or "")
+        self.pass_for(gained, "HEAD")
+        self.assertIsNone(self.hook("git push origin feature"))
+
+    def test_an_unrelated_first_commit_merged_in_is_no_base(self):
+        point = git_in(self.repo, "rev-parse", "main")
+        self.remote("origin/main", point)
+        git_in(self.repo, "checkout", "-q", "-b", "feature")
+        self.commit_on("cut down", "# cut down\n")
+        orphan = git_in(self.repo, "commit-tree", "HEAD^{tree}", "-m", "orphan")
+        git_in(self.repo, "merge", "-q", "--allow-unrelated-histories", "-s", "ours", "-m", "merge", orphan)
+        self.commit_on("more", "# more\n")
+        self.pass_for(orphan, "HEAD")
+        for cmd in ("git push origin feature", "gh pr create --fill"):
+            self.assertIn(point[:12], self.hook(cmd) or "", cmd)
+
+    def test_an_old_default_branch_or_a_fork_behind_is_not_the_base(self):
+        old = git_in(self.repo, "rev-parse", "main")
+        point = self.commit_on("newer", "# newer\n")
+        git_in(self.repo, "checkout", "-q", "-b", "feature")
+        head = self.commit_on("mine", "# mine\n")
+        for stale, real in (("origin/master", "origin/main"), ("origin/main", "upstream/main")):
+            with self.subTest(real):
+                shutil.rmtree(self.receipts, ignore_errors=True)
+                self.remote(stale, old)
+                self.remote(real, point)
+                git_in(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/{stale}")
+                self.assertIn(f"{point[:12]}, where it leaves {real}", self.hook("gh pr create --fill") or "")
+                self.pass_for(point, head)
+                self.assertIsNone(self.hook("gh pr create --fill"))
+                self.assertIsNone(self.hook("git push origin feature"))
+                for ref in (stale, real):
+                    git_in(self.repo, "update-ref", "--no-deref", "-d", f"refs/remotes/{ref}")
+
+    def test_a_base_the_shell_fills_in_counts_every_remote_branch(self):
+        self.remote("origin/main", git_in(self.repo, "rev-parse", "main"))
+        git_in(self.repo, "checkout", "-q", "-b", "feature")
+        point = self.commit_on("develop", "# develop\n")
+        self.remote("origin/develop", point)
+        self.pass_for(point, self.commit_on("mine", "# mine\n"))
+        self.assertIsNone(self.hook("gh pr create --base develop"))
+        self.assertIsNone(self.hook('gh pr create --base "$BASE"'))
+        self.assertIsNotNone(self.hook("gh pr create --base main"))
+
     def test_a_first_commit_has_nothing_before_it_to_verify(self):
         root = git_in(self.repo, "rev-list", "--max-parents=0", "HEAD")
         git_in(self.repo, "checkout", "-q", "-b", "feature")

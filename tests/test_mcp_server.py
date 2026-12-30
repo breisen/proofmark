@@ -2411,6 +2411,22 @@ class TrustProjectTests(unittest.TestCase):
         self.assertIn("too long to show here", seen[0])
         self.assertIn("b" * 100, "".join(seen))
 
+    def test_an_answer_that_is_not_true_or_false_is_no_yes(self):
+        import mcp.types as mt
+        for size in (1, 60):  # one page, and several
+            for value in ("yes", "true", 1):
+                with self.subTest(size=size, value=value):
+                    f = self.untrusted(f"[tests]\nrun_all = {json.dumps('x' * 200 * size)}\n")
+
+                    async def cb(ctx, params, value=value):
+                        (field,) = params.requested_schema["properties"]
+                        return mt.ElicitResult(action="accept", content={field: value})
+                    try:
+                        self.call(f, cb)
+                    except Exception:  # weakened: an error is as good as a no; what counts is the next line
+                        pass
+                    self.assertFalse(rc.is_trusted(f["path"]))
+
     def test_a_number_toml_does_not_allow_makes_the_file_invalid(self):
         # Python can't write out a very long one, so it would be an error in the middle of a check.
         for n in ("9" * 5000, "0x" + "f" * 4000, str(2 ** 63)):

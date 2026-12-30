@@ -1114,12 +1114,17 @@ class NothingHidesALine(TempRepo):
     def test_the_environment_of_the_check_does_not_change_what_it_reads(self):
         around = "".join(f"# {n}\n" for n in range(9))  # lines -u5 would show beside the changed ones
         padded = lambda files: {p: around + s + around for p, s in files.items()}  # noqa: E731
-        base = self.commit("base", {**padded(self.BASE), ".proofmark.toml": self.TOML})
-        self.commit("loose", padded(self.LOOSE))
+        toml = self.TOML.replace("'^tests/'", "'^(tests|more)/'")
+        base = self.commit("base", {**padded(self.BASE), ".proofmark.toml": toml, "more/gone.js": "assert 1\n",
+                                    "more/fewer.js": "assert 1\nassert 2\n"})
+        self.commit("loose", {**padded(self.LOOSE), "more/fewer.js": "assert 1\n"}, delete=("more/gone.js",))
         plain = self.check(base)["unexcused"]
         self.expect_all(base)
-        for k, v in (("GIT_DIFF_OPTS", "-u5"), ("GIT_DIFF_OPTS", "--unified=5"), ("GIT_EXTERNAL_DIFF", "true")):
-            with self.subTest(v):
+        self.assertIn("more/gone.js", plain)
+        self.assertTrue([x for x in plain if x.startswith("more/fewer.js: -1")], plain)
+        for k, v in (("GIT_DIFF_OPTS", "-u5"), ("GIT_DIFF_OPTS", "--unified=5"), ("GIT_EXTERNAL_DIFF", "true"),
+                     ("GIT_LITERAL_PATHSPECS", "1"), ("GIT_ICASE_PATHSPECS", "1")):
+            with self.subTest(k + v):
                 # A process of its own: what it is started with is what counts, not what an import here did to it.
                 r = subprocess.run(["sh", str(ROOT / "skills/gates/scripts/check-weakened"), base], cwd=self.repo,
                                    env={**os.environ, k: v, "PROOFMARK_PYTHON": sys.executable},
@@ -1142,6 +1147,19 @@ class NothingHidesALine(TempRepo):
                               "tests/weakened: ok/test_a.py": "def test_a():\n    assert True\n"})
         r = self.check(base)
         self.assertEqual((len(r["unexcused"]), r["excused"]), (2, []), r)
+
+    def test_a_file_called_weakened_does_not_excuse_its_hits(self):
+        toml = self.TOML + "[docs]\npaths = []\n"
+        base = self.commit("base", {**self.BASE, ".proofmark.toml": toml, "tests/weakened": "assert 1\nassert 2\n",
+                                    "src/weakened": "x\n"})
+        self.commit("loose", {"tests/weakened": "it.skip(1)\n", "src/weakened": "x\nexcept Exception: pass\n"})
+        r = self.check(base)
+        self.assertEqual((len(r["unexcused"]), r["excused"]), (3, []), r)
+
+    def test_a_byte_order_mark_does_not_keep_a_file_from_the_python_checks(self):
+        base = self.commit("base", self.BASE)
+        self.commit("lazy", {"tests/test_z.py": b"\xef\xbb\xbfdef test_z():\n    assert True\n"})
+        self.assertEqual(len([x for x in self.check(base)["unexcused"] if "assert True" in x]), 1)
 
     def test_a_submodule_moved_out_of_a_long_list_is_no_error(self):
         many = {f"tests/{'long_name_' * 12}{i}.js": "assert 1\n" for i in range(400)}

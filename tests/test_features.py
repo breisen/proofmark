@@ -283,7 +283,7 @@ class WeakenedBaseline(Repo):
         self.write(".proofmark.toml", '[coverage]\nbaseline_file = "other.json"\ntolerance = 100\n')
         self.commit("move")
         self.assertEqual(self.check()["unexcused"], [
-            ".proofmark-coverage.json: deleted (the baseline was 85.0%)",
+            "other.json: percent 85.0 -> 10.0 (moved from .proofmark-coverage.json)",
             "coverage.baseline_file: .proofmark-coverage.json -> other.json",
             "coverage.tolerance: 0.1 -> 100 points"])
 

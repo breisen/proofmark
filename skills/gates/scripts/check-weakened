@@ -39,6 +39,7 @@
 # both read; `proofmark_config.py check` refuses the rest ((?...), \d, \w, \s, and \b in the awk ones). The project's
 # .proofmark.toml is left out of the skip scan: the markers in it are settings.
 set -eu
+export GIT_NO_REPLACE_OBJECTS=1  # read the objects a push sends, not what `git replace` shows instead
 [ $# -ge 1 ] || { echo "usage: check-weakened BASE [HEAD]" >&2; exit 2; }
 base=$1 head=${2:-HEAD}
 for ref in "$base" "$head"; do
@@ -137,32 +138,25 @@ def pct(rev, bf):
 cb = rc.values_at(".", sys.argv[3])["coverage"]
 ch = rc.values_at(".", sys.argv[4])["coverage"]
 cov = []
+old_bf, new_bf = cb["baseline_file"], ch["baseline_file"]
 for bf in dict.fromkeys([cb["baseline_file"], ch["baseline_file"], c.get("coverage.baseline_file")]):
     was, had = pct(sys.argv[3], bf)
-    now, has = pct(sys.argv[4], bf)
     if was is None:
         continue
+    if bf == old_bf != new_bf:  # moved: the number to keep is in the new file now
+        now, has = pct(sys.argv[4], new_bf)
+        if now is None or now < was:
+            what = now if now is not None else "no readable percent" if has else "no such file"
+            cov.append(f"{new_bf}: percent {was} -> {what} (moved from {bf})")
+        continue
+    now, has = pct(sys.argv[4], bf)
     if not has:
         cov.append(f"{bf}: deleted (the baseline was {was}%)")
     elif now is None:
         cov.append(f"{bf}: no readable percent (the baseline was {was}%)")
     elif now < was:
         cov.append(f"{bf}: percent {was} -> {now}")
-old_bf, new_bf = cb["baseline_file"], ch["baseline_file"]
-old_tol, new_tol = cb["tolerance"], ch["tolerance"]
-old_cmd, new_cmd = cb["command"], ch["command"]
-old_pat, new_pat = cb["pattern"], ch["pattern"]
-if old_cmd or pct(sys.argv[3], old_bf)[1]:
-    if new_bf != old_bf:
-        cov.append(f"coverage.baseline_file: {old_bf} -> {new_bf}")
-    if new_tol > old_tol:
-        cov.append(f"coverage.tolerance: {old_tol} -> {new_tol} points")
-if old_cmd:
-    if new_cmd != old_cmd:
-        cov.append(f"coverage.command: {old_cmd} -> {new_cmd}" if new_cmd
-                   else f"coverage.command: {old_cmd} -> (empty: the ratchet is off)")
-    if new_pat != old_pat:
-        cov.append(f"coverage.pattern: {old_pat} -> {new_pat}")
+cov += rc.coverage_loosened(cb, ch, pct(sys.argv[3], old_bf)[1])
 out("cov_hits", [" ".join(h.split()) for h in cov])  # one line each, whatever a setting holds
 for p in c.problems:
     print("echo " + shlex.quote("check-weakened: .proofmark.toml: " + p) + " >&2")

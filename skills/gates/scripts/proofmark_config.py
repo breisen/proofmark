@@ -366,13 +366,16 @@ TRUST_SETTING_NOTES = {
     "coverage.baseline_file": "the file check_coverage update=True writes",
 }
 # Settings no gate reads: a change to these alone needs no approval. Every other key does, one nobody knows included.
-HARMLESS_KEYS = ("project.description", "git.pr_base", "github.backlog_milestone", "github.bug_label",
-                 "github.backlog_labels", "github.severity_labels")
+HARMLESS_KEYS = ("project.description", "github.backlog_milestone", "github.bug_label", "github.backlog_labels",
+                 "github.severity_labels")
 GITHUB_SLUG = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$")
 TRUST_FILE_ENV = "PROOFMARK_TRUST_FILE"
 
 _MISSING = object()
 _WINDOWS = os.name == "nt"
+# `git replace` shows another object here than the one a push sends. Every git this process starts reads the real one;
+# the MCP server and the scripts all load this module.
+os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
 _SELF = Path(__file__).resolve()
 
 
@@ -416,6 +419,24 @@ def values_at(root: str | os.PathLike, rev: str) -> dict:
         except tomllib.TOMLDecodeError:
             data = {}
     return validate(data)[0]
+
+
+def coverage_loosened(old: dict, new: dict, had_baseline: bool) -> list[str]:
+    """Which changes between two commits' coverage settings loosen the ratchet, one line each whatever a setting holds.
+    `had_baseline`: the earlier commit has the baseline file it names. check-weakened prints these, and an approved
+    settings change excuses exactly these."""
+    out = []
+    if old["command"] or had_baseline:
+        if new["baseline_file"] != old["baseline_file"]:
+            out.append(f"coverage.baseline_file: {old['baseline_file']} -> {new['baseline_file']}")
+        if new["tolerance"] > old["tolerance"]:
+            out.append(f"coverage.tolerance: {old['tolerance']} -> {new['tolerance']} points")
+    if old["command"]:
+        if new["command"] != old["command"]:
+            out.append(f"coverage.command: {old['command']} -> {new['command'] or '(empty: the ratchet is off)'}")
+        if new["pattern"] != old["pattern"]:
+            out.append(f"coverage.pattern: {old['pattern']} -> {new['pattern']}")
+    return [" ".join(x.split()) for x in out]
 
 
 def find_root(start: str | os.PathLike | None = None) -> Path:
@@ -1121,7 +1142,7 @@ def _committed_file(root: Path, rev: str) -> tuple[bytes | None, str]:
     if not raw:
         return None, ""
     mode, _, sha = raw.split(b"\t", 1)[0].decode("ascii").split(" ")
-    if mode != "100644":  # a symlink, a submodule or an executable: its content isn't all there is to it
+    if mode not in ("100644", "100755"):  # a symlink or a submodule: its content isn't all there is to it
         return None, "it isn't a plain regular file"
     data = _git_bytes(root, "cat-file", "blob", sha)
     return (data, "") if data is not None else (None, f"git can't read it at {rev[:12]}")
@@ -1129,7 +1150,7 @@ def _committed_file(root: Path, rev: str) -> tuple[bytes | None, str]:
 
 def settings_change(root: str | os.PathLike, base: str, head: str) -> dict:
     """How .proofmark.toml differs between two commits: {"changed"} and, when it does, "values" (changed_values' lines),
-    "why_not" (why it can't be approved here, or None), "harmless" (only HARMLESS_KEYS, comments or layout changed),
+    "problems" (what is wrong with the file at head), "why_not" (why it can't be approved here, or None), "harmless" (only HARMLESS_KEYS, comments or layout changed),
     "approved" (when the owner approved exactly this change, or None) and "id" (what such an approval is for: this
     repository, the file's exact bytes at base and at head). Reads commits only, never the checkout."""
     r = find_root(root)
@@ -1139,7 +1160,7 @@ def settings_change(root: str | os.PathLike, base: str, head: str) -> dict:
     touched = {n for n in names.decode("utf-8", "replace").split("\0") if n.lower() == FILENAME.lower()}
     if not touched:
         return {"changed": False}
-    out: dict[str, Any] = {"changed": True, "values": [], "why_not": None, "harmless": False, "approved": None,
+    out: dict[str, Any] = {"changed": True, "values": [], "problems": [], "why_not": None, "harmless": False, "approved": None,
                            "id": None}
     (old, old_why), (new, new_why) = _committed_file(r, base), _committed_file(r, head)
     data = _parsed(new) if new is not None else None
@@ -1156,12 +1177,17 @@ def settings_change(root: str | os.PathLike, base: str, head: str) -> dict:
     before = _parsed(old) if old is not None else {}
     changes = changed_values(before or {}, data)
     out["values"] = [text for _, text in changes]
+    out["problems"] = validate(data)[1]
     if before is None:
         out["values"].insert(0, "(the earlier file isn't valid TOML, so everything counts as new)")
     else:
-        worse = set(validate(data)[1]) - set(validate(before)[1])
-        out["harmless"] = old is not None and not worse and all(
-            len(k) == 2 and ".".join(k) in HARMLESS_KEYS for k, _ in changes)
+        def harmless(k: tuple[str, ...]) -> bool:
+            if len(k) == 1:  # a known table, empty on one side: what else is in it has lines of its own
+                return any(x.startswith(k[0] + ".") for x in SCHEMA) and all(
+                    isinstance(d.get(k[0], {}), dict) for d in (before, data))
+            return len(k) == 2 and ".".join(k) in HARMLESS_KEYS
+        worse = set(out["problems"]) - set(validate(before)[1])
+        out["harmless"] = old is not None and not worse and all(harmless(k) for k, _ in changes)
     common = _run_git(r, "rev-parse", "--git-common-dir")
     if not common:
         raise ValueError(f"{r} isn't a git checkout")
@@ -1209,7 +1235,10 @@ def approval_listing(root: Path, base: str, head: str, change: dict) -> list[str
             "doesn't",
             "trust the file's commands: that is a question of its own.",
             "These values change (comments and layout aren't shown):",
-            *([f"  {text}" for text in change["values"]] or ["  none"])]
+            *([f"  {text}" for text in change["values"]] or ["  none"]),
+            *(["The new file has problems. Where a value has one, the default is used in its place:"]
+              if change["problems"] else []),
+            *(f"problem: {json.dumps(p)[1:-1]}" for p in change["problems"])]
 
 
 def _approve_cli(root: Path, base: str, head: str) -> int:

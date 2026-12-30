@@ -37,6 +37,8 @@ import sys
 import time
 from pathlib import Path
 
+os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"  # read the objects a push sends, not what `git replace` shows instead
+
 RECEIPTS_DIR_ENV = "PROOFMARK_RECEIPTS_DIR"
 CONFIG = Path(__file__).resolve().parent.parent / "skills" / "gates" / "scripts" / "proofmark_config.py"
 AGY_IMPLEMENTER_TYPES = frozenset({"proofmark:agy-implementer", "agy-implementer"})
@@ -798,7 +800,11 @@ def _approves(cmd: str, seg: list[str]) -> bool:
     terminal, which an agent could fake (`script`); this is the plain refusal, not a lock."""
     if cmd in ("git", "gh", "echo", "printf", "cat", "less", "head", "tail", "ls", "wc", "grep", "rg", "sed", "awk", "diff"):
         return False
-    return re.search(r"proofmark_config(\.py)?\b.*\bapprove\b", " ".join(seg), re.S) is not None
+    script = next((i for i, x in enumerate(seg) if re.search(r"(^|[/\\])proofmark_config(\.py)?$", x)), None)
+    if script is not None and "approve" in seg[script + 1:]:
+        return True
+    return cmd in ("sh", "bash", "zsh", "dash", "ksh", "script", "eval") and any(
+        re.search(r"proofmark_config(\.py)?\b.*\bapprove\b", x, re.S) for x in [*seg, " ".join(seg)])
 
 
 def inspect_command(event: dict, off: set[str]) -> str | None:

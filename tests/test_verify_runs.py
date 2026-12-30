@@ -3,6 +3,7 @@ sent while it works, nothing left running when the client gives the call up, and
 changes nothing.
 Run: `python -m unittest tests/test_verify_runs.py`."""
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -453,12 +454,21 @@ class Calls(Runs):
              "(log / ('pid-' + name)).write_text(str(os.getpid()) + ' ' + str(p.pid))\ntime.sleep(120)")
 
     def tearDown(self):
-        for p in self.pids() if hasattr(self, "log") else []:  # none, unless a test failed
+        for p in self.running() if hasattr(self, "log") else []:  # none, unless a test failed
             if alive(p):
-                os.kill(p, 9)
+                with contextlib.suppress(OSError):  # it ended since
+                    os.kill(p, 9)
 
     def pids(self):
         return [int(x) for f in self.log.glob("pid-*") for x in f.read_text().split()]
+
+    ended = frozenset()
+
+    def running(self):
+        """Those not yet seen to have ended. One that has is never looked at again: Windows gives its number to the next
+        process, which may be another test's."""
+        self.ended |= {p for p in self.pids() if p not in self.ended and not alive(p)}
+        return set(self.pids()) - self.ended
 
     def stdio(self):
         from mcp import StdioServerParameters
@@ -504,7 +514,7 @@ class Calls(Runs):
 
     def stopped(self):
         self.assertEqual(len(self.pids()), 4)  # both ran side by side, each with a child
-        self.assertTrue(until(lambda: not any(alive(p) for p in self.pids())), "still running")
+        self.assertTrue(until(lambda: not self.running()), "still running")
         self.assertTrue(until(lambda: self.worktrees() == 1), self.git("worktree", "list"))
 
     def test_a_call_given_up_stops_its_tests(self):

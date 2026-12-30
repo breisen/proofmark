@@ -15,10 +15,12 @@ revert_proof and test_first work in temporary worktrees, and the metrics tools w
 from __future__ import annotations
 
 import datetime as dt
+import fnmatch
 import hashlib
 import json
 import math
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -1533,20 +1535,42 @@ def test_first(base: Annotated[str, Field(
     return _test_first(base, head, [(None, test_command)], repo, timeout)
 
 
-def _named_tests(r: Path, cfg: rc.Config, head: str, path: str | None, command: str) -> list[str]:
-    """The test files at head a command runs: the one it was selected for, else each it names, as a path (with a test's
-    name after `::`) or as a Python module."""
+_LEFT_OUT = re.compile(r"""--(?:ignore|deselect|exclude|omit|skip)[\w-]*(?:=|\s+)(?:'[^']*'|"[^"]*"|[^\s'"]+)""")
+
+
+def _named_tests(r: Path, cfg: rc.Config, before: str, head: str, path: str | None,
+                 command: str) -> tuple[set[str], set[str]]:
+    """The test files at head a command names one by one, and all those it names that aren't yet at `before`. It is the
+    one the command was selected for, else each it holds as a path (with a test's name after `::`), a folder, a Python
+    module (with its class and test), or the end of a path or a pattern of it, for a runner told the folder apart. A
+    folder, an end or a pattern that fits a test at `before` had one to run there, so it names no late one."""
+    def at(commit: str) -> set[str]:
+        listed = git(r, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit).split("\0")
+        return {p for p in listed if p and _is_test(cfg, p)}
+
+    def fit(files: set[str], one: str) -> set[str]:
+        return {one} & files or {p for p in files if p.startswith(one + "/")} or \
+            {p for p in files if fnmatch.fnmatchcase("/" + p, "*/" + one)}
+
+    there, now = at(before), at(head)
     if path:
-        return [path]
-    words = {w.split("::")[0].replace("\\", "/").removeprefix("./") for w in re.split(r"[\s'\"();|&=]+", command)}
-    words |= {w.replace(".", "/") + ".py" for w in words if re.fullmatch(r"\w+(\.\w+)+", w)}
-    words = {w for w in words if w and _is_test(cfg, w)}
-    return sorted(words - _absent(r, head, sorted(words)))
-
-
-def _absent(r: Path, commit: str, paths: list[str]) -> set[str]:
-    """Which of the paths aren't files in the commit."""
-    return set(paths) - set(git(r, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit).split("\0"))
+        return {path}, {path} & (now - there)
+    named: set[str] = set()
+    late: set[str] = set()
+    for word in re.split(r"[\s'\"();|&=<>`]+", _LEFT_OUT.sub(" ", command)):
+        if not word:
+            continue
+        name = posixpath.normpath(word.split("::")[0].replace("\\", "/"))
+        parts = name.split(".") if re.fullmatch(r"\w+(\.\w+)*", name) else []
+        modules = ["/".join(parts[:n]) + ".py" for n in range(len(parts), 0, -1)]
+        if len(parts) == 1 and not re.search(r"^test_|_test$", name):
+            modules = []  # a plain word, more often an argument than a module
+        for one in (name, *modules):
+            if fits := fit(now, one):
+                named |= fits if len(fits) == 1 else set()
+                late |= fits if one in now - there or not fit(there, one) else set()
+                break
+    return named, late
 
 
 def _test_first(base: str, head: str, commands: list[tuple[str | None, str]], repo: str | None,
@@ -1596,9 +1620,9 @@ def _test_first(base: str, head: str, commands: list[tuple[str | None, str]], re
         return _noted(out, cfg)
     out["tests_commit"], out["test_files"] = tests_c, tests_files
     # A test file that isn't there yet at the tests-only commit is red for that alone, whatever is in it.
-    named = {c: _named_tests(r, cfg, h, path, c) for path, c in commands}
-    late = _absent(r, tests_c, sorted({p for ps in named.values() for p in ps}))
-    commands = [(p, c) for p, c in commands if not late.intersection(named[c])]
+    named = {c: _named_tests(r, cfg, tests_c, h, path, c) for path, c in commands}
+    late = {p for _, ps in named.values() for p in ps}
+    commands = [(p, c) for p, c in commands if not named[c][1]]
     if not commands:
         shown = ", ".join(sorted(late)[:4]) + (" …" if len(late) > 4 else "")
         out["problems"].append(f"the test comes with the code or after it: {shown} isn't in the tests-only commit "
@@ -1626,7 +1650,7 @@ def _test_first(base: str, head: str, commands: list[tuple[str | None, str]], re
     # The test that went red must be the one that goes green: a tests-only file later cut down, replaced or deleted
     # would let head pass a weaker test.
     changed_after = []
-    watched = sorted({*tests_files, *named[test_command]})
+    watched = sorted({*tests_files, *named[test_command][0]})
     for line in git(r, "--literal-pathspecs", "diff", "--numstat", "--no-renames", "-z", tests_c, h, "--",
                     *watched).split("\0"):
         parts = line.split("\t", 2)

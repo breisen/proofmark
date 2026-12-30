@@ -49,6 +49,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from . import approve as ap
 from . import config as rc
 from . import delegate as d
 from . import github as gh
@@ -81,7 +82,7 @@ session's start: ci_status, then project_config. At verification before completi
 select_tests, revert_proof or test_first, and check_weakened (call those alone to look closer; revert_proofs proves a
 batch's fixes at once), then check_coverage and self_check. For a second opinion: models, review_package, then
 delegate_start with kind "review"; read delegate_status once you need the result; delegate_cancel stops it.
-trust_project only when the user asks for the file to be trusted. metrics_escaped logs a bug that got past review;
+trust_project only when the user asks for the file to be trusted; approve_settings for a settings change they want. metrics_escaped logs a bug that got past review;
 github_issues at finishing a branch; metrics_report when the owner asks. Pass `repo` to every repository tool. Only
 delegate_start and check_coverage with update=True change the repository."""
 
@@ -225,6 +226,7 @@ def _register_workflow_tools(server: MCPServer) -> None:
     add(server, gh.ci_status, NETWORK)
     from . import trust as tr  # the person trusts a project's file in the client's dialog
     add(server, tr.trust_project, ASKS_USER)
+    add(server, ap.approve_settings, ASKS_USER)
 
 
 READING_SECONDS = 3600.0  # how long the person may take over one page of a dialog; the SDK's own limit is 10 minutes

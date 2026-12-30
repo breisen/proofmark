@@ -17,9 +17,8 @@ worktree) to every tool.
 `project_config` once: the project's firm rules (`rules.file`, `rules.extra`), its test commands, and whether its
 `.proofmark.toml` is trusted. Tell the owner its `notes`. While it is untrusted, show the user each command it sets
 and run it only with their OK.
-Never trust the file yourself. When the user asks for it to be trusted, call `trust_project`: their client shows them
-every command and asks them, and only their yes there records it; if it returns `trust_command` instead (the client
-can't ask), give them that to run.
+Never trust the file yourself. When the user asks for it to be trusted, call `trust_project`: only their yes in their
+client's dialog records it; if it returns `trust_command` instead, give them that to run.
 
 Dispatch Superpowers' implementer as `subagent_type` `proofmark:sp-implementer` and its reviewers as
 `proofmark:sp-reviewer`. proofmark's routing hook refuses a general-purpose call for those stages, naming the type
@@ -51,7 +50,8 @@ alone only to look closer at a step.
 3. `check_weakened` from the branch point. An unexcused hit blocks: fix it, or give its reason on the line as
    `weakened: <reason>` (or the comment just above a Python hit) and in the report (for a removed CI line, on the run line replacing it:
    `weakened: replaces "<part of the removed line>": <reason>`; a deleted or cut-down test: a commit trailer,
-   `Test-removed: <path> -> <successor test>: <reason>`).
+   `Test-removed: <path> -> <successor test>: <reason>`). A settings-file change the user wants: `approve_settings`,
+   once it is final.
 4. Where the project sets `coverage.command`: `check_coverage`.
 5. `self_check`: answer each class it returns, CLEAR with a file:line or N/A with the reason.
 

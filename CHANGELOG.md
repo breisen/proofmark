@@ -40,6 +40,11 @@ version is 0.x, a minor version may break them, and the entry says how.
   pages; only a yes to every page records the file. What changed since the last trusted
   version in git's history comes first, with the whole listing after it, in the terminal's `trust` too. You have an
   hour for each page.
+- `approve_settings`: the owner approves one exact change to `.proofmark.toml`, in the client's dialog or with
+  `proofmark_config.py approve` in a terminal, and `verify` and the push gate accept it. Before, a branch that changed
+  the file could never be pushed. The approval holds for the file's exact contents at the base and at the head.
+- `check_weakened` no longer fails on a change to only `project.description`, `git.pr_base` or `github`'s label and
+  backlog-milestone names, or to comments: it is a notice. Every other key fails, unknown ones too.
 
 ## 0.14.0 - 2026-12-28
 

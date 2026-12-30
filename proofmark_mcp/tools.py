@@ -762,7 +762,8 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
     """What could turn a check green without fixing anything, in base..head: skips and suppressions added, `|| true` in
     CI, broad catches in source code, deleted test files, a test file that lost assertions, removed CI lines,
     Python AST shortcuts in changed .py files (and any it couldn't parse), a loosened coverage ratchet, and any change
-    to .proofmark.toml (the owner merges those; no reason excuses one). A hit whose line carries `weakened: <reason>`
+    to .proofmark.toml that a check could notice (the owner merges those, or approves one with approve_settings; no
+    reason excuses one). A hit whose line carries `weakened: <reason>`
     is excused (a deleted test, or one that lost assertions: a commit trailer
     `Test-removed: <path> -> <successor test>: <reason>`); every other hit blocks until the report gives its reason."""
     # The settings each scan uses: tests.skip_patterns, ci.paths, code.broad_catch_pattern in code.paths,
@@ -797,10 +798,28 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
     # and merge; no line comment can excuse it. Every kind of change counts (renames as a delete and an add, a type
     # change such as a symlink swap, a name differing only in case, which a case-insensitive checkout would use).
     settings_hits = []
-    names = git(r, "diff", "--name-only", "--no-renames", "-z", base, head).split("\0")
-    if any(n.lower() == rc.FILENAME.lower() for n in names if n):
-        settings_hits.append(f"{rc.FILENAME} changed: it sets the project's commands and the checks' patterns, so the "
-                             "owner reviews and merges this change themselves")
+    try:
+        change = rc.settings_change(r, _commit(r, base), _commit(r, head))
+    except ValueError as e:
+        raise ToolError(str(e)) from e
+    if change["changed"]:
+        said = f"{rc.FILENAME} changed: "
+        if change["why_not"]:
+            settings_hits.append(f"{said}{change['why_not']}, so only the owner can merge this change")
+        elif change["harmless"]:
+            notices.append(f"{said}only settings no check reads, or comments")
+        elif change["approved"]:
+            when = f"approved by the owner on {change['approved']}"
+            excused.append(f"{said}{when}, these exact contents")
+            # The coverage settings are in what the owner approved; the baseline file's own percentage isn't.
+            covered = [x for x in unexcused if re.match(r"coverage\.(baseline_file|tolerance|command|pattern): ", x)
+                       and x in hits]
+            excused += [f"{x} ({when})" for x in covered]
+            unexcused = [x for x in unexcused if x not in covered]
+        else:
+            settings_hits.append(f"{said}it sets the project's commands and the checks' patterns, so the owner merges "
+                                 "this change themselves, or approves exactly it when you call approve_settings with "
+                                 "this base and head")
     # The checks read their patterns from this checkout's file: it must be head's (and head's is base's, or the hit
     # above fires), or an uncommitted edit, or a checkout at another commit, would loosen them quietly.
     shown = subprocess.run(["git", "show", f"{_commit(r, head)}:{rc.FILENAME}"], cwd=r, capture_output=True)
@@ -816,7 +835,7 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
                              "patterns from it, so they ran against settings the owner hasn't merged")
     if settings_hits:
         unexcused += settings_hits
-        output = (output + "\n\n" if output else "") + "Settings file changed (the owner merges it):\n" + \
+        output = (output + "\n\n" if output else "") + "Settings file changed (the owner merges or approves it):\n" + \
             "\n".join(settings_hits)
     clean = res["exit"] == 0 and not unexcused
     # Every unexcused hit is listed; the excused ones past EXCUSED_LISTED are only counted.

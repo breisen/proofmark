@@ -2,7 +2,7 @@
 # check-weakened BASE [HEAD]
 # Lists what a diff does that can turn a check green, or hide a failure, without fixing anything: skips and
 # suppressions added, broad excepts added, test files or CI steps removed, more assertions removed than added in
-# the test folders, the coverage ratchet loosened (the baseline lowered, made unreadable or deleted; its
+# a test file, the coverage ratchet loosened (the baseline lowered, made unreadable or deleted; its
 # baseline_file moved; its tolerance raised; its command or pattern changed). Each hit needs a reason (a comment beside
 # it, or a line in the report), or it is a blocking finding. Exit 1 when there are hits, 0 when none. Local only: no
 # network, no hooks.
@@ -15,8 +15,12 @@
 # (when that is set), and there is a reason, of which the report shows 300 characters. Both paths are compared
 # literally and hold only ASCII letters, digits and . _ / + @ -: any other path excuses nothing. The deletion is then
 # printed as "<path>   (weakened: replaced by <successor>: <reason>)", and
-# the file's own assertions are left out of the count. Assertions other test files gained count as their replacement
-# first, so only what is left over makes up for ones removed from a file that was kept.
+# the file's own assertions are left out of the count.
+#
+# Assertions are compared file by file (check_weakened_asserts.py beside this script). Only the same line, added to
+# another test file in the same language, makes up for one a file lost, so a port to another language hides nothing.
+# What replaces the assertions a kept file lost is named by the same trailer, with that file's path first; there the
+# successor must be another test file that gained assertions in the range. Its hit is then printed with that reason.
 #
 # Run it in the repository. Its settings come from the project's .proofmark.toml, read with proofmark_config.py beside
 # this script (Python 3.11+: $PROOFMARK_PYTHON, else python3, else python): tests.dirs and tests.files (the changed files
@@ -64,7 +68,7 @@ def gitz(*args):
     return g.stdout.split("\0") if g.returncode == 0 else []
 # The Test-removed trailers that count: deleted path -> (successor, reason). The agent being checked writes them, so
 # anything unclear is no match, and a reason is one printable line: a line break in it could forge the report.
-removed = {}
+removed, kept = {}, {}
 trailers = gitz("log", "--no-show-signature", "--encoding=UTF-8",
                 "--format=%(trailers:key=Test-removed,valueonly,unfold,separator=%x00)%x00",
                 sys.argv[3] + ".." + sys.argv[4], "--")
@@ -72,6 +76,8 @@ trailers = [x.strip() for x in trailers if x.strip()]
 if trailers and files_rx and tests:
     deleted = set(gitz("diff", "--diff-filter=D", "--name-only", "--no-renames", "-z", sys.argv[3], sys.argv[4],
                        "--", *tests))
+    there = set(gitz("diff", "--diff-filter=d", "--name-only", "--no-renames", "-z", sys.argv[3], sys.argv[4],
+                     "--", *tests))
     # Regular files only: "<mode> blob <sha><TAB><path>", where a symlink has mode 120000.
     at_head = {x.split("\t", 1)[1] for x in gitz("ls-tree", "-r", "-z", "--full-tree", sys.argv[4])
                if x.startswith("100")}
@@ -88,12 +94,15 @@ if trailers and files_rx and tests:
     for x in trailers:
         m = shape.fullmatch(x)
         why = " ".join(m[3].split()) if m else ""
-        if (why and why.isprintable() and m[1] in deleted and m[2] in at_head and files_rx.search(m[2])
-                and asserts(m[2])):
-            removed.setdefault(m[1], (m[2], why[:300]))
+        if (why and why.isprintable() and (m[1] in deleted or m[1] in there) and m[2] in at_head
+                and files_rx.search(m[2]) and asserts(m[2])):
+            if m[1] in deleted:
+                removed.setdefault(m[1], (m[2], why[:300]))
+            else:  # still there: check_weakened_asserts.py takes it for the assertions the file lost
+                kept.setdefault(m[1], []).append((m[2], why[:300]))
 out("removed", [f"{p}   (weakened: replaced by {s}: {why})" for p, (s, why) in removed.items()])
-out("removed_not", [":(exclude,literal)" + p for p in removed])
-out("removed_only", [":(literal)" + p for p in removed])
+out("removed_json", json.dumps(list(removed)))
+out("kept_json", json.dumps(kept))
 code = c.get("code.paths") or (["."] + [":(exclude)" + p for p in c.get("tests.dirs") + c.get("docs.paths")]
                                + [":(exclude,literal)" + p for p in changed])
 out("tests_dirs", tests)
@@ -352,45 +361,11 @@ $ci
 fi
 
 if [ -n "$tests_dirs" ] && [ -n "$assert_re" ]; then
-  # grep -c exits 1 when it counts nothing; 2 means it couldn't read the pattern, which must not pass as "0".
-  bad_re() { echo "check-weakened: grep -E can't read tests.assert_pattern: $assert_re" >&2; exit 2; }
-  asserts() {  # asserts SIGN PATHSPEC...: the assertion lines the diff adds (+) or removes (-) there
-    sign=$1
-    shift
-    git diff -U0 ${removed:+--no-renames} "$base" "$head" -- "$@" | grep -E "^[$sign][^$sign]" | cut -c2- |
-      grep -cE "$assert_re" || [ $? -eq 1 ] || bad_re
-  }
-  minus=$(asserts - $tests_dirs $removed_not)
-  plus=$(asserts + $tests_dirs $removed_not)
-  if [ -n "$removed" ]; then
-    # What the other test files gained, net per file, replaces the deleted files' assertions first, whichever file the
-    # trailer names; only the rest can offset a loss elsewhere. Each changed line comes as "<file number> <sign>
-    # <text>", its file told by the hunk sizes, so a line that looks like a header moves nothing.
-    own=$(asserts - $removed_only)
-    lines=$(git diff -U0 --inter-hunk-context=0 --no-renames "$base" "$head" -- $tests_dirs $removed_not | awk '
-      left > 0 && /^[-+]/ {
-        left--
-        s = substr($0, 1, 1)
-        if (length($0) > 1 && substr($0, 2, 1) != s) print f, s, substr($0, 2)
-        next
-      }
-      left > 0 { next }
-      /^diff --git / { f++ }
-      /^@@ / {
-        a = split($2, o, ",")
-        b = split($3, n, ",")
-        left = (a > 1 ? o[2] : 1) + (b > 1 ? n[2] : 1)
-      }')
-    at=$(printf '%s\n' "$lines" | cut -d' ' -f3- | grep -anE "$assert_re") || [ $? -eq 1 ] || bad_re
-    gained=$(printf '%s\n' "$at" "" "$lines" | awk '
-      !rest && $0 == "" { rest = 1; next }
-      !rest { is[$0 + 0] = 1; next }
-      { i++; if (i in is) net[$1] += ($2 == "+" ? 1 : -1) }
-      END { for (f in net) if (net[f] > 0) g += net[f]; print g + 0 }')
-    [ "$gained" -le "$own" ] || gained=$own
-    plus=$((plus - gained))
-  fi
-  [ "$minus" -le "$plus" ] || say "More assertions removed than added in the test folders: -$minus +$plus (a loosened or dropped check?)"
+  fewer=$(CW_TESTS=$tests_dirs CW_ASSERT=$assert_re CW_REMOVED=$removed_json CW_KEPT=$kept_json \
+    "$py" -I "$here/check_weakened_asserts.py" "$base" "$head") || exit 2
+  [ -z "$fewer" ] || say "More assertions removed than added in a test file (a loosened or dropped check?):
+$fewer
+"
 fi
 
 [ -z "$cov_hits" ] || say "Coverage ratchet loosened (baseline lowered, moved or deleted, or its settings changed):

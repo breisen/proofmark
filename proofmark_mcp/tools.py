@@ -81,7 +81,7 @@ PROPERTY_TEST = re.compile(r"hypothesis|@given|for .* in .*(cases|samples|inputs
 
 # The lines check-weakened prints above each group of hits.
 HEADERS = re.compile(r"^(Skips or suppressions added|CI commands whose failure is ignored|Broad excepts added|Test files deleted|"
-                     r"CI lines removed|Coverage ratchet loosened|Python AST checks|"
+                     r"More assertions removed than added|CI lines removed|Coverage ratchet loosened|Python AST checks|"
                      r"Python files the AST checks could not scan|"
                      r"check-weakened: nothing found)")
 MAX_OUTPUT = 4000  # what a tool shows of a script's output; what it parses is always the whole text
@@ -692,11 +692,11 @@ def _replace_final(part: str, final: Path) -> None:
 
 def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[str, Any]:
     """What could turn a check green without fixing anything, in base..head: skips and suppressions added, `|| true` in
-    CI, broad catches in source code, deleted test files or more assertions removed than added, removed CI lines,
+    CI, broad catches in source code, deleted test files, a test file that lost assertions, removed CI lines,
     Python AST shortcuts in changed .py files (and any it couldn't parse), a loosened coverage ratchet, and any change
     to .proofmark.toml (the owner merges those; no reason excuses one). A hit whose line carries `weakened: <reason>`
-    is excused (a deleted test: a commit trailer `Test-removed: <path> -> <successor test>: <reason>`); every other
-    hit blocks until the report gives its reason."""
+    is excused (a deleted test, or one that lost assertions: a commit trailer
+    `Test-removed: <path> -> <successor test>: <reason>`); every other hit blocks until the report gives its reason."""
     # The settings each scan uses: tests.skip_patterns, ci.paths, code.broad_catch_pattern in code.paths,
     # tests.assert_pattern in tests.dirs and tests.files. The coverage ratchet counts as loosened when the baseline
     # (coverage.baseline_file) is lowered, made unreadable or deleted while base had one, or base's coverage settings
@@ -721,7 +721,7 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
             # A coverage hit quotes a setting or a number, never a comment: its reason goes in the report.
             if re.search(r"weakened:\s*\S", ln) and not section.startswith("Coverage ratchet loosened"):
                 excused.append(ln)
-                if section.startswith("Test files deleted"):
+                if section.startswith(("Test files deleted", "More assertions removed")):
                     removed_tests.append(ln)
     unexcused = [h for h in hits if h not in excused]
     output = _tail(res["stdout"].rstrip())

@@ -152,7 +152,7 @@ class Approval(Repo):
         self.change()
         self.ask(person())
         self.git("checkout", "-q", "-b", "other", self.base)
-        base = self.commit("another base", {FILE: self.toml.replace("an app", "another app")})
+        base = self.commit("another base", {FILE: self.toml.replace('"assert"', '"nothing"')})
         self.commit("the same head", {FILE: self.toml})
         self.assertEqual(self.verdict(base=base), "fail")
         self.assertIsNone(rc.settings_change(self.repo, base, "HEAD")["approved"])
@@ -315,11 +315,12 @@ class Terminal(Repo):
 
     def test_a_yes_there_records_it(self):
         self.change()
+        script = sys.modules["proofmark_config"]
         args = ["approve", "--repo", str(self.repo), "--base", self.base, "--head", "HEAD"]
         for answer, want in (("n", 1), ("", 1), ("yes", 0)):
-            with mock.patch.object(rc, "_interactive", lambda: True), mock.patch("builtins.input", lambda *_: answer), \
+            with mock.patch.object(script, "_interactive", lambda: True), mock.patch("builtins.input", lambda *_: answer), \
                     mock.patch("sys.stdout"):
-                self.assertEqual(rc.main(args), want)
+                self.assertEqual(script.main(args), want)
         self.assertEqual(self.verdict(), "pass")
 
 

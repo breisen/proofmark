@@ -793,6 +793,14 @@ def _check_push_gate(cwd: str, action: str, push_args: list[str] | None = None,
     return None
 
 
+def _approves(cmd: str, seg: list[str]) -> bool:
+    """Does this command run proofmark_config.py approve, itself or through an interpreter or a shell. It asks at a
+    terminal, which an agent could fake (`script`); this is the plain refusal, not a lock."""
+    if cmd in ("git", "gh", "echo", "printf", "cat", "less", "head", "tail", "ls", "wc", "grep", "rg", "sed", "awk", "diff"):
+        return False
+    return re.search(r"proofmark_config(\.py)?\b.*\bapprove\b", " ".join(seg), re.S) is not None
+
+
 def inspect_command(event: dict, off: set[str]) -> str | None:
     """Return a denial reason if the Bash tool call should be blocked, else None."""
     tool_input = event.get("tool_input")
@@ -821,6 +829,10 @@ def inspect_command(event: dict, off: set[str]) -> str | None:
         if not seg:
             continue
         cmd = _cmd_name(seg[0])
+        if _approves(cmd, seg):
+            return ("proofmark: refusing `proofmark_config.py approve`: only the owner approves a settings change, in "
+                    "their own terminal or in the dialog the `approve_settings` tool opens. Call that tool, or give "
+                    "them the command.")
         if cmd in ("cd", "pushd"):
             target = next((a for a in seg[1:] if not a.startswith("-")), None)
             if target and target != "-" and not any(ch in target for ch in "$*?["):

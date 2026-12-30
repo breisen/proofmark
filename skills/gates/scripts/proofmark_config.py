@@ -365,6 +365,9 @@ TRUST_SETTING_NOTES = {
     "models.file": "the model list agents pick from",
     "coverage.baseline_file": "the file check_coverage update=True writes",
 }
+# Settings no gate reads: a change to these alone needs no approval. Every other key does, one nobody knows included.
+HARMLESS_KEYS = ("project.description", "git.pr_base", "github.backlog_milestone", "github.bug_label",
+                 "github.backlog_labels", "github.severity_labels")
 GITHUB_SLUG = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$")
 TRUST_FILE_ENV = "PROOFMARK_TRUST_FILE"
 
@@ -1095,6 +1098,161 @@ def trust(root: str | os.PathLike | None = None, expected_hash: str | None = Non
             "commands": cfg.commands if cfg.file_hash == h else {}}
 
 
+# ------------------------------------------------------------------------------------------ Approving one settings change
+
+def approvals_file() -> Path:
+    """The settings changes the owner approved, beside the trust store."""
+    return trust_file().with_name("approved-settings.json")
+
+
+def _read_approvals() -> dict:
+    try:
+        found = json.loads(approvals_file().read_text(encoding="utf-8"))["approved"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _committed_file(root: Path, rev: str) -> tuple[bytes | None, str]:
+    """The .proofmark.toml of a commit: (its bytes, ""), (None, "") when it has none, or (None, why it can't be read)."""
+    raw = _git_bytes(root, "ls-tree", "-z", "--full-tree", rev, "--", FILENAME)
+    if raw is None:
+        return None, f"git can't read {rev[:12]}"
+    if not raw:
+        return None, ""
+    mode, _, sha = raw.split(b"\t", 1)[0].decode("ascii").split(" ")
+    if mode != "100644":  # a symlink, a submodule or an executable: its content isn't all there is to it
+        return None, "it isn't a plain regular file"
+    data = _git_bytes(root, "cat-file", "blob", sha)
+    return (data, "") if data is not None else (None, f"git can't read it at {rev[:12]}")
+
+
+def settings_change(root: str | os.PathLike, base: str, head: str) -> dict:
+    """How .proofmark.toml differs between two commits: {"changed"} and, when it does, "values" (changed_values' lines),
+    "why_not" (why it can't be approved here, or None), "harmless" (only HARMLESS_KEYS, comments or layout changed),
+    "approved" (when the owner approved exactly this change, or None) and "id" (what such an approval is for: this
+    repository, the file's exact bytes at base and at head). Reads commits only, never the checkout."""
+    r = find_root(root)
+    names = _git_bytes(r, "diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", base, head)
+    if names is None:
+        raise ValueError(f"git can't compare {base[:12]} and {head[:12]}")
+    touched = {n for n in names.decode("utf-8", "replace").split("\0") if n.lower() == FILENAME.lower()}
+    if not touched:
+        return {"changed": False}
+    out: dict[str, Any] = {"changed": True, "values": [], "why_not": None, "harmless": False, "approved": None,
+                           "id": None}
+    (old, old_why), (new, new_why) = _committed_file(r, base), _committed_file(r, head)
+    data = _parsed(new) if new is not None else None
+    if touched != {FILENAME}:
+        out["why_not"] = f"another file's name differs from {FILENAME} only in case"
+    elif old_why or new_why:
+        out["why_not"] = old_why or new_why
+    elif new is None:
+        out["why_not"] = "the file is deleted"
+    elif data is None:
+        out["why_not"] = "it isn't valid TOML"
+    if out["why_not"]:
+        return out
+    before = _parsed(old) if old is not None else {}
+    changes = changed_values(before or {}, data)
+    out["values"] = [text for _, text in changes]
+    if before is None:
+        out["values"].insert(0, "(the earlier file isn't valid TOML, so everything counts as new)")
+    else:
+        worse = set(validate(data)[1]) - set(validate(before)[1])
+        out["harmless"] = old is not None and not worse and all(
+            len(k) == 2 and ".".join(k) in HARMLESS_KEYS for k, _ in changes)
+    common = _run_git(r, "rev-parse", "--git-common-dir")
+    if not common:
+        raise ValueError(f"{r} isn't a git checkout")
+    what = {"repo": os.path.normcase(os.path.realpath(r / common)),
+            "base": hashlib.sha256(old).hexdigest() if old is not None else "none",
+            "head": hashlib.sha256(new).hexdigest()}
+    out["id"] = what
+    entry = _read_approvals().get(_approval_key(what))
+    if isinstance(entry, dict) and all(entry.get(k) == v for k, v in what.items()) and entry.get("approved"):
+        out["approved"] = str(entry["approved"])
+    return out
+
+
+def _approval_key(what: dict) -> str:
+    return hashlib.sha256(json.dumps([what["repo"], what["base"], what["head"]]).encode("utf-8")).hexdigest()
+
+
+def approve_change(what: dict) -> str:
+    """Record that the owner approved the change with this "id" (settings_change); returns when. Only for a yes a person
+    gave to approval_listing."""
+    when = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+    path = approvals_file()
+    with _store_lock:
+        found = _read_approvals()
+        found[_approval_key(what)] = {**what, "approved": when}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps({"version": 1, "approved": found}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    return when
+
+
+def approve_command(root: Path, base: str, head: str) -> str:
+    import shlex
+    return (f"python {shlex.quote(str(_SELF))} approve --repo {shlex.quote(str(root))} --base {shlex.quote(base)} "
+            f"--head {shlex.quote(head)}")
+
+
+def approval_listing(root: Path, base: str, head: str, change: dict) -> list[str]:
+    """What a person approves: every value that differs, old and new, as JSON (see changed_values)."""
+    what = change["id"]
+    return [json.dumps(str(root / FILENAME))[1:-1],
+            f"before: sha256 {what['base']} (in commit {base[:12]})", f"after:  sha256 {what['head']} (in commit {head[:12]})",
+            "A yes lets verify, and so the push gate, pass with exactly this change. Any later edit needs a new yes. It "
+            "doesn't",
+            "trust the file's commands: that is a question of its own.",
+            "These values change (comments and layout aren't shown):",
+            *([f"  {text}" for text in change["values"]] or ["  none"])]
+
+
+def _approve_cli(root: Path, base: str, head: str) -> int:
+    revs = [_run_git(root, "rev-parse", "--verify", "-q", "--end-of-options", f"{x}^{{commit}}") for x in (base, head)]
+    if not all(revs):
+        print(f"proofmark_config: no such commit: {base if not revs[0] else head}", file=sys.stderr)
+        return 2
+    try:
+        change = settings_change(root, *revs)
+    except ValueError as e:
+        print(f"proofmark_config: {e}", file=sys.stderr)
+        return 2
+    if not change["changed"]:
+        print(f"{FILENAME} doesn't change between {base} and {head}; nothing to approve")
+        return 0
+    if change["why_not"]:
+        print(f"proofmark_config: can't be approved: {change['why_not']}", file=sys.stderr)
+        return 2
+    for line in approval_listing(root, *revs, change):
+        print(line)
+    if change["harmless"] or change["approved"]:
+        print("already approved" if change["approved"] else "no check reads these; no approval needed")
+        return 0
+    if not _interactive():
+        print("proofmark_config: not approved: stdin isn't a terminal, so nobody can be asked. The owner runs this "
+              "themselves.", file=sys.stderr)
+        return 2
+    try:
+        answer = input("Approve this change? [y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        print("not approved")
+        return 1
+    try:
+        when = approve_change(change["id"])
+    except OSError as e:
+        print(f"proofmark_config: {e}", file=sys.stderr)
+        return 2
+    print(f"approved: recorded in {approvals_file()} at {when}")
+    return 0
+
+
 def _flat(d: dict, prefix: str = "") -> list[tuple[str, Any]]:
     out = []
     for k, v in d.items():
@@ -1330,10 +1488,17 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("trust", help="show every command .proofmark.toml sets, then trust the file (records its hash)")
     p.add_argument("--repo")
     p.add_argument("--yes", action="store_true", help="trust without asking (needed when stdin isn't a terminal)")
+    p = sub.add_parser("approve", help="show how .proofmark.toml changes between two commits and ask the owner to "
+                                       "approve exactly that; only at a terminal")
+    p.add_argument("--repo")
+    p.add_argument("--base", required=True, help="the commit the change starts from, as given to verify")
+    p.add_argument("--head", default="HEAD")
     a = ap.parse_args(argv)
     if a.repo and not Path(a.repo).expanduser().is_dir():
         print(f"proofmark_config: --repo {a.repo}: no such folder", file=sys.stderr)
         return 2
+    if a.cmd == "approve":
+        return _approve_cli(find_root(a.repo), a.base, a.head)
     cfg = load(a.repo)
     if a.cmd == "trust":
         return _trust_cli(cfg, a.yes)

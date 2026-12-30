@@ -50,6 +50,7 @@ NEEDS: nothing
 # Apart from the WORKFLOW literal, so another lane's edit to that literal merges without a conflict.
 WORKFLOW |= {"verify"}  # the gates in one call
 WORKFLOW |= {"trust_project"}  # the person trusts a project's file in the client's dialog
+WORKFLOW |= {"approve_settings"}  # and approves one exact change to it
 WORKFLOW |= {"revert_proofs"}  # several revert proofs at once
 WORKFLOW |= {"ci_status"}  # failed scheduled CI runs on the default branch
 

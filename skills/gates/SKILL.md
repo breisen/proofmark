@@ -50,7 +50,7 @@ alone only to look closer at a step.
    `revert_proof` the fix's `fix_commits`, or prove a batch's fixes with one parallel `revert_proofs` call.
 3. `check_weakened` from the branch point. An unexcused hit blocks: fix it, or give its reason on the line as
    `weakened: <reason>` (or the comment just above a Python hit) and in the report (for a removed CI line, on the run line replacing it:
-   `weakened: replaces "<part of the removed line>": <reason>`; a deleted test: a commit trailer,
+   `weakened: replaces "<part of the removed line>": <reason>`; a deleted or cut-down test: a commit trailer,
    `Test-removed: <path> -> <successor test>: <reason>`).
 4. Where the project sets `coverage.command`: `check_coverage`.
 5. `self_check`: answer each class it returns, CLEAR with a file:line or N/A with the reason.

@@ -43,6 +43,8 @@ version is 0.x, a minor version may break them, and the entry says how.
 - `approve_settings`: the owner approves one exact change to `.proofmark.toml`, in the client's dialog or with
   `proofmark_config.py approve` in a terminal, and `verify` and the push gate accept it. Before, a branch that changed
   the file could never be pushed. The approval holds for the file's exact contents at the base and at the head.
+- `check_weakened` no longer misses hits after a file whose name starts like one of its headings, and reads the objects
+  and history a push sends, not what `git replace` or a grafts file shows.
 - `check_weakened` no longer fails on a change to only `project.description` or `github`'s label and
   backlog-milestone names, or to comments: it is a notice. Every other key fails, unknown ones too.
 

@@ -1,6 +1,7 @@
 """Tests for the Python AST pass in check_weakened and its line scans over CI files.
 Run: `python -m unittest tests/test_weakened_ast.py`."""
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -680,7 +681,7 @@ class RemovedTests(TempRepo):
         self.commit("Replace a test", {self.NEW: self.asserts(1, "new")}, [self.OLD])
         r = self.check(base)
         self.assertIn(self.OLD, r["unexcused"])
-        self.assertTrue(any("More assertions removed than added" in h and "-3 +1" in h for h in r["unexcused"]), r)
+        self.assertIn(f"{self.OLD}: -3 +0", r["unexcused"], r)
 
     def test_trailer_excuses_nothing_when(self):
         new = {self.NEW: self.asserts(1, "new")}
@@ -708,7 +709,7 @@ class RemovedTests(TempRepo):
                     self.commit(msg, files, delete)
                 r = self.check(base)
                 self.assertIn(self.OLD, r["unexcused"], r)
-                self.assertTrue(any("More assertions removed" in h for h in r["unexcused"]), r)
+                self.assertTrue(any(": -" in h for h in r["unexcused"]), r)
                 self.assertEqual(r["excused"], [], r)
         with self.subTest(case="the trailer is in a commit outside the range"):
             self.base()
@@ -744,7 +745,7 @@ class RemovedTests(TempRepo):
                     r = self.check(base)
                     self.assertEqual(r["excused"], [], r)
                     self.assertFalse(r["clean"], r)
-                    self.assertTrue(any("More assertions removed" in h for h in r["unexcused"])
+                    self.assertTrue(any(": -" in h for h in r["unexcused"])
                                     or self.OLD in r["unexcused"], r)
                     self.assertFalse(list(self.repo.glob("**/pwned*")))
 
@@ -759,7 +760,7 @@ class RemovedTests(TempRepo):
                 self.commit(self.trailer(why=why), {self.NEW: self.asserts(1, "new") + "    assert True\n",
                                                     self.KEPT: self.asserts(2, "kept")}, [self.OLD])
                 r = self.check(base)
-                self.assertTrue(any("More assertions removed" in h for h in r["unexcused"]), r)
+                self.assertTrue(any(": -" in h for h in r["unexcused"]), r)
                 self.assertTrue(any("assert True" in h or "tautolog" in h.lower() for h in r["unexcused"]), r)
                 self.assertEqual(len(r["excused"]), 1, r)
                 self.assertFalse(list(self.repo.glob("**/pwned*")))
@@ -772,8 +773,7 @@ class RemovedTests(TempRepo):
                 self.commit(self.trailer(), {self.NEW: self.asserts(added, "new") + "    pass\n",
                                              self.KEPT: self.asserts(2, "kept")}, [self.OLD])
                 r = self.check(base)
-                self.assertEqual(r["unexcused"], ["More assertions removed than added in the test folders: -2 +0 "
-                                                  "(a loosened or dropped check?)"], r)
+                self.assertEqual(r["unexcused"], [f"{self.KEPT}: -2 +0"], r)
                 self.assertEqual(len(r["excused"]), 1, r)
 
     def test_what_any_other_test_gains_goes_to_the_deleted_file_first(self):
@@ -791,8 +791,7 @@ class RemovedTests(TempRepo):
                 base = self.base(**{other: self.asserts(1, "other")})
                 self.commit(self.trailer(new=new), {self.KEPT: self.asserts(1, "kept"), **files}, [self.OLD])
                 r = self.check(base)
-                self.assertEqual(r["unexcused"], ["More assertions removed than added in the test folders: -3 +0 "
-                                                  "(a loosened or dropped check?)"], r)
+                self.assertEqual(r["unexcused"], [f"{self.KEPT}: -3 +0"], r)
                 self.assertEqual(len(r["excused"]), 1, r)
 
     def test_a_setting_that_joins_hunks_hides_no_other_files_loss(self):
@@ -805,8 +804,7 @@ class RemovedTests(TempRepo):
                                      self.KEPT: "".join(kept[i] for i in (0, 2, 4, 6, 7))}, [self.OLD])
         self.assertRegex(self.git("diff", "-U0", base, "HEAD", "--", self.KEPT), r"(?m)^ ")  # the setting applies
         r = self.check(base)
-        self.assertEqual(r["unexcused"], ["More assertions removed than added in the test folders: -3 +0 "
-                                          "(a loosened or dropped check?)"], r)
+        self.assertEqual(r["unexcused"], [f"{self.KEPT}: -3 +0"], r)
         self.assertEqual(len(r["excused"]), 1, r)
 
     def test_a_long_reason_is_cut_in_the_report(self):
@@ -829,7 +827,7 @@ class RemovedTests(TempRepo):
         self.assertEqual(self.check(base)["verdict"], "all hits excused")
         self.commit("and lose two", {self.KEPT: self.asserts(2, "kept")})
         r = self.check(base)
-        self.assertTrue(any("More assertions removed" in h and "-2 +0" in h for h in r["unexcused"]), r)
+        self.assertTrue(any("-2 +0" in h for h in r["unexcused"]), r)
 
     def test_a_removal_git_reads_as_a_rename_is_excused_in_sight(self):
         # Alike enough, the pair is a rename to git and no deletion; the assertions it lost still need the trailer.
@@ -848,6 +846,122 @@ class RemovedTests(TempRepo):
         r = self.check(base)
         self.assertEqual(r["excused"], [], r)
         self.assertTrue(any("-2 +0" in h for h in r["unexcused"]), r)
+
+
+class AssertionsPerFile(TempRepo):
+    """Assertions are compared file by file: only the same assertion, moved to another test file of the same language,
+    makes up for one a file lost."""
+    PY, RS = "tests/test_units.py", "crates/units/tests/units.rs"
+    HEADER = "More assertions removed than added in a test file (a loosened or dropped check?):"
+    TOML = ("[tests]\nfiles = '^tests/test_.*\\.py$|^crates/[^/]+/tests/[^/]+\\.rs$'\n"
+            "dirs = ['tests/', 'crates/*/tests/**']\n"
+            "assert_pattern = '(self\\.assert|\\bassert\\b|assert[a-z_]*!)'\n")
+
+    @staticmethod
+    def py(*n, lead=""):
+        return "def test_u(self, f):\n    x = f()\n" + "".join(f"    {lead}self.assertEqual(f({i}), {i})\n" for i in n)
+
+    @staticmethod
+    def rs(*n):
+        return "#[test]\nfn t() {\n" + "".join(f"    assert_eq!(f({i}), {i});\n" for i in n) + "}\n"
+
+    def base(self, **more):
+        for d in ("tests", "crates"):
+            shutil.rmtree(self.repo / d, ignore_errors=True)
+        return self.commit("base", {".proofmark.toml": self.TOML, self.PY: self.py(*range(7)), **more})
+
+    def lost(self, r):
+        return [h for h in r["unexcused"] if re.search(r": -\d+ \+\d+$", h)]
+
+    def test_rust_assertions_hide_no_python_ones(self):
+        base = self.base()
+        self.commit("port", {self.PY: self.py(0, 1), self.RS: self.rs(*range(5))})
+        r = self.check(base)
+        self.assertEqual(r["unexcused"], [f"{self.PY}: -5 +0"], r)
+        self.assertIn(self.HEADER, r["output"])
+        self.assertFalse(r["clean"])
+
+    def test_what_hides_no_loss(self):
+        other = "tests/test_other.py"
+        five = "".join(f"    self.assertTrue(g({i}))\n" for i in range(5))
+        cases = {
+            "new assertions in another file of the language": {self.PY: self.py(0, 1), other: "def test_o(self):\n" + five},
+            "the same text in another language": {self.PY: self.py(0, 1), "crates/u/tests/u.rs": self.py(*range(2, 7))},
+            "the same text in a file outside the tests": {self.PY: self.py(0, 1), "server/x.py": self.py(*range(2, 7))},
+            "the assertions commented out in place": {self.PY: self.py(0, 1) + self.py(*range(2, 7), lead="# ")},
+            "the assertions commented out elsewhere": {self.PY: self.py(0, 1), other: self.py(*range(2, 7), lead="# ")},
+            "git told not to show the file": {self.PY: self.py(0, 1), ".gitattributes": "tests/* -diff\n*.py binary\n"},
+        }
+        for label, files in cases.items():
+            with self.subTest(case=label):
+                (self.repo / ".gitattributes").unlink(missing_ok=True)
+                base = self.base()
+                self.commit("lose five", files)
+                self.assertEqual(self.lost(self.check(base)), [f"{self.PY}: -5 +0"])
+
+    def test_one_moved_assertion_makes_up_for_one_file_only(self):
+        # Two files lose the same line; it turns up once in a third.
+        a, b, c = "tests/test_a.py", "tests/test_b.py", "tests/test_c.py"
+        base = self.base(**{a: self.py(1, 50), b: self.py(1, 60)})
+        self.commit("move one", {a: self.py(50), b: self.py(60), c: self.py(1)})
+        self.assertEqual(len(self.lost(self.check(base))), 1)
+
+    def test_a_file_that_swaps_assertions_gives_none_away(self):
+        # The other file has one assertion the units file lost, but lost one of its own for it.
+        other = "tests/test_other.py"
+        base = self.base(**{other: self.py(70, 71)})
+        self.commit("swap", {self.PY: self.py(*range(6)), other: self.py(70, 6)})
+        self.assertEqual(self.lost(self.check(base)), [f"{self.PY}: -1 +0"])
+
+    def test_moving_or_editing_assertions_is_no_loss(self):
+        cases = {
+            "moved to another file, indented otherwise": {
+                self.PY: self.py(0, 1), "tests/test_new.py": self.py(*range(2, 7)).replace("    self", "        self")},
+            "edited in place": {self.PY: self.py(*range(10, 17))},
+            "reordered": {self.PY: self.py(*reversed(range(7)))},
+            "Windows line endings": {self.PY: self.py(*range(7)).replace("\n", "\r\n")},
+            "a commented-out one removed": {self.PY: self.py(*range(7))},
+        }
+        for label, files in cases.items():
+            with self.subTest(case=label):
+                base = self.base(**({self.PY: self.py(*range(7)) + "    # self.assertEqual(f(9), 9)\n"}
+                                    if label.startswith("a comm") else {}))
+                self.commit("refactor", files)
+                self.assertEqual(self.check(base)["verdict"], "clean")
+
+    def port(self, base_files=None, **head):
+        base = self.base(**(base_files or {}))
+        old, new, why = head.pop("trailer", (self.PY, self.RS, "ported to Rust"))
+        self.commit(f"Port\n\nTest-removed: {old} -> {new}: {why}", head.pop("files"))
+        return self.check(base)
+
+    def test_a_trailer_names_what_replaces_a_kept_files_assertions(self):
+        r = self.port(files={self.PY: self.py(0, 1), self.RS: self.rs(0, 1, 2)})
+        self.assertEqual(r["verdict"], "all hits excused", r)
+        hit = f"{self.PY}: -5 +0   (weakened: replaced by {self.RS} (+3): ported to Rust)"
+        self.assertEqual((r["excused"], r["removed_tests"]), ([hit], [hit]))
+
+    def test_a_kept_files_trailer_excuses_nothing_when(self):
+        cut, new = {self.PY: self.py(0, 1)}, {self.RS: self.rs(0, 1, 2)}
+        cases = {
+            "the successor gained nothing": dict(base_files=new, files=cut),
+            "the successor gained only comments": dict(files={**cut, self.RS: "// assert_eq!(1, 1);\n" + self.rs()}),
+            "the file names itself": dict(files={**cut, **new}, trailer=(self.PY, self.PY, "why")),
+            "the reason is empty": dict(files={**cut, **new}, trailer=(self.PY, self.RS, "")),
+            "another file is named": dict(files={**cut, **new}, trailer=("tests/test_z.py", self.RS, "why")),
+        }
+        for label, kw in cases.items():
+            with self.subTest(case=label):
+                r = self.port(**kw)
+                self.assertEqual((self.lost(r), r["excused"]), ([f"{self.PY}: -5 +0"], []), r)
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such file names")  # weakened: ":" can't be in a name there
+    def test_a_file_name_cant_excuse_itself(self):
+        odd = "tests/test_weakened: moved.py"
+        base = self.base(**{odd: self.py(100, 101)})
+        self.commit("lose one", {odd: self.py(100)})
+        r = self.check(base)
+        self.assertEqual((len(r["unexcused"]), r["excused"]), (1, []), r)
 
 
 if __name__ == "__main__":

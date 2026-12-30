@@ -1,5 +1,6 @@
 """Tests for how verify runs a change's tests: side by side up to tests.parallel, a failure run again alone, progress
-sent while it works, and nothing left running when the client gives the call up.
+sent while it works, nothing left running when the client gives the call up, and a pass kept across a rebase that
+changes nothing.
 Run: `python -m unittest tests/test_verify_runs.py`."""
 import asyncio
 import json
@@ -259,6 +260,125 @@ class GivenUp(Runs):
                 finally:
                     t.CALL.reset(token)
                 self.assertEqual(self.receipt(), before)
+
+
+class Reuse(Runs):
+    """A branch rebased without changing anything takes the runs of the pass it had: same trees, messages and order of
+    commits from base to head, and the same commands."""
+
+    def copy(self, commit, *parents, message=None, tree=None):
+        """The same commit on other parents, as a rebase makes it."""
+        args = [x for p in parents for x in ("-p", p)]
+        return self.git("commit-tree", tree or f"{commit}^{{tree}}", *args, "-m",
+                        message or self.git("log", "-1", "--format=%B", commit))
+
+    def passed(self, tests=None, **kw):
+        a = self.change(tests or {"a": ""})
+        r = t.verify(**a, **{"kind": "other", **kw})
+        self.assertEqual(r["verdict"], "pass", r)
+        self.ran = len(self.lines())
+        self.new_base = self.copy(self.base, message="the base, merged")
+        return a
+
+    def again(self, head, base=None, **kw):
+        r = t.verify(base or self.new_base, head, repo=str(self.repo), **{"kind": "other", **kw})
+        ran, self.ran = len(self.lines()) > self.ran, len(self.lines())
+        return r, ran
+
+    def test_a_rebase_that_changes_nothing_runs_nothing_again(self):
+        self.passed()
+        head = self.copy(self.head, self.new_base)
+        self.assertNotEqual(head, self.head)
+        r, ran = self.again(head)
+        self.assertEqual((r["verdict"], ran), ("pass", False), r)
+        self.assertEqual(r["reused_from"], self.head)
+        self.assertIn(f"not run again: same as {self.head[:12]}", r["summary"])
+        rec = json.loads(t.receipt_path(self.repo, head).read_text())
+        self.assertEqual((rec["head_sha"], rec["base"], rec["reused_from"]), (head, self.new_base, self.head))
+        self.assertEqual(r["steps"]["weakened"]["status"], "pass")
+        # Rebased once more, it still names the commit whose tests ran; asked again for the same commit, they run.
+        third = self.copy(head, self.copy(self.new_base, message="and again"))
+        r, ran = self.again(third, base=f"{third}^")
+        self.assertEqual((r["reused_from"], ran), (self.head, False))
+        r, ran = self.again(third, base=f"{third}^")
+        self.assertEqual((r["verdict"], "reused_from" in r, ran), ("pass", False, True), r)
+
+    def test_a_proof_is_kept_with_its_line(self):
+        bites = "sys.path.insert(0, 'src')\nimport app\nassert app.X == 1"
+        self.passed({"a": bites}, kind="fix")
+        head = self.copy(self.head, self.new_base)
+        r, ran = self.again(head, kind="fix")
+        self.assertEqual((r["verdict"], ran), ("pass", False), r)
+        self.assertIn("REVERT PROOF", r["steps"]["proof"]["line"])
+        self.assertIn(self.head[:12], r["steps"]["proof"]["line"])
+
+    def test_the_tests_run_again_when(self):
+        def new_tree(path, text):
+            """The head's tree with one file changed."""
+            self.git("checkout", "-q", "--detach", self.head)
+            sha = self.commit("x", {path: text})
+            self.git("checkout", "-q", "main")
+            return f"{sha}^{{tree}}"
+
+        def split():
+            """The same ends, with a commit between them that wasn't there."""
+            return self.copy(self.head, self.copy(self.head, self.new_base, message="tests"))
+        cases = {
+            "the head's content differs": lambda: self.copy(self.head, self.new_base, tree=new_tree("notes.txt", "n\n")),
+            "a message differs": lambda: self.copy(self.head, self.new_base, message="change, said otherwise"),
+            "the commits differ": split,
+            "the base's content differs": lambda: self.copy(self.head, self.copy(
+                self.base, message="base", tree=new_tree("src/app.py", "X = 5\n"))),
+        }
+        for label, make in cases.items():
+            with self.subTest(case=label):
+                self.passed()
+                head = make()
+                r, ran = self.again(head, base=self.git("rev-list", "--max-parents=0", head))
+                self.assertEqual((ran, "reused_from" in r), (True, False), r)
+
+    def test_what_was_run_must_be_the_same(self):
+        for label, first, then in (
+                ("the proof wasn't asked for", {}, {"kind": "fix"}),
+                ("another command", {"test_command": "exit 0"}, {}),
+                ("a command given now", {}, {"test_command": "exit 0"})):
+            with self.subTest(case=label):
+                self.passed(**first)
+                r, _ = self.again(self.copy(self.head, self.new_base), **then)
+                self.assertNotIn("reused_from", r)
+        with self.subTest(case="another Python"):
+            self.passed()
+            with mock.patch.object(t, "with_test_python", lambda c: c + " "):
+                self.assertNotIn("reused_from", self.again(self.copy(self.head, self.new_base))[0])
+        with self.subTest(case="another proofmark"):
+            self.passed()
+            with mock.patch.object(t, "manifests", lambda: {"plugin": {"version": "99"}}):
+                self.assertNotIn("reused_from", self.again(self.copy(self.head, self.new_base))[0])
+
+    def test_a_receipt_from_before_is_never_reused(self):
+        self.passed()
+        f = t.receipt_path(self.repo, self.head)
+        rec = json.loads(f.read_text())
+        f.write_text(json.dumps({k: rec[k] for k in ("base", "head_sha", "kind", "repo_common_dir", "status", "ts")}))
+        r, ran = self.again(self.copy(self.head, self.new_base))
+        self.assertEqual((r["verdict"], ran), ("pass", True))
+
+    def test_a_failure_withdraws_the_passes_of_the_same_change(self):
+        # Else a flaky test's failure on the rebased commit would be wiped out by asking again.
+        self.passed()
+        head = self.copy(self.head, self.new_base)
+        self.again(head)
+        r, _ = self.again(head, test_command="exit 1")
+        self.assertEqual(r["verdict"], "fail")
+        self.assertFalse(t.receipt_path(self.repo, head).exists())
+        self.assertFalse(self.receipt())
+        self.assertTrue(self.again(head)[1])
+
+    def test_untrusted_settings_reuse_nothing(self):
+        self.passed()
+        with mock.patch.dict(os.environ, {rc.TRUST_FILE_ENV: os.path.join(_DIR, "none.json")}):
+            r, _ = self.again(self.copy(self.head, self.new_base))
+        self.assertEqual(r["verdict"], "incomplete", r)
 
 
 class Calls(Runs):

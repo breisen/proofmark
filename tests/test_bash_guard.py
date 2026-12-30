@@ -492,6 +492,45 @@ class PushGateWhatIsPushed(unittest.TestCase):
         git_in(self.repo, "update-ref", "refs/remotes/origin/below", first)  # a stacked branch, or an earlier push
         self.assertIsNone(self.hook("git push origin feature"))
 
+    def test_a_pull_request_counts_only_what_its_base_branch_has(self):
+        start = git_in(self.repo, "rev-parse", "main")
+        git_in(self.repo, "checkout", "-q", "-b", "feature")
+        first, second = (self.commit_on(x, f"# {x}\n") for x in ("first", "second"))
+        self.pass_for(first, second)
+        git_in(self.repo, "update-ref", "refs/remotes/origin/main", start)
+        git_in(self.repo, "update-ref", "refs/remotes/origin/feature", first)  # pushed past the gate, by a glob say
+        for cmd in ("gh pr create --fill", "gh pr create --base main", "gh pr create -B main",
+                    "gh pr create --base no-such-branch", "gh pr create --base '*'"):
+            with self.subTest(cmd):
+                self.assertIn(first[:12], self.hook(cmd) or "")
+        git_in(self.repo, "update-ref", "refs/remotes/origin/team/below", first)  # the pull request is stacked on it
+        self.assertIsNone(self.hook("gh pr create --base team/below"))
+        self.assertIsNotNone(self.hook("gh pr create --base main"))
+        self.pass_for(start, first)
+        self.assertIsNone(self.hook("gh pr create --base main"))
+
+    def test_a_first_commit_has_nothing_before_it_to_verify(self):
+        root = git_in(self.repo, "rev-list", "--max-parents=0", "HEAD")
+        git_in(self.repo, "checkout", "-q", "-b", "feature")
+        self.pass_for(root, self.commit_on("first", "# first\n"))
+        tree = git_in(self.repo, "write-tree")
+        git_in(self.repo, "update-ref", "refs/remotes/origin/main", git_in(self.repo, "commit-tree", tree, "-m", "other"))
+        self.assertIsNone(self.hook("git push origin feature"))
+
+    def test_a_long_chain_of_passes_is_followed_to_its_end(self):
+        start = git_in(self.repo, "rev-parse", "main")
+        git_in(self.repo, "checkout", "-q", "-b", "feature")
+        tree = git_in(self.repo, "write-tree")
+        unchecked = last = git_in(self.repo, "commit-tree", tree, "-p", start, "-m", "unchecked")
+        for n in range(105):
+            now = git_in(self.repo, "commit-tree", tree, "-p", last, "-m", str(n))
+            t._write_verify_receipt(self.repo, now, last, "other")
+            last = now
+        git_in(self.repo, "reset", "-q", "--hard", last)
+        self.assertIn(unchecked[:12], self.hook("git push origin feature") or "")
+        t._write_verify_receipt(self.repo, unchecked, start, "other")
+        self.assertIsNone(self.hook("git push origin feature"))
+
     def test_a_later_failing_verify_removes_the_receipt(self):
         self.verify_main()
         self.assertIsNone(self.hook("git push origin main"))

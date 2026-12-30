@@ -1,0 +1,297 @@
+"""Tests for how verify runs a change's tests: side by side up to tests.parallel, a failure run again alone, progress
+sent while it works, and nothing left running when the client gives the call up.
+Run: `python -m unittest tests/test_verify_runs.py`."""
+import asyncio
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import anyio  # noqa: E402
+from mcp import Client  # noqa: E402
+
+from proofmark_mcp import config as rc  # noqa: E402
+from proofmark_mcp import server as srv  # noqa: E402
+from proofmark_mcp import tools as t  # noqa: E402
+
+_ENV = {}
+_DIR = None
+
+
+def setUpModule():
+    global _DIR
+    _DIR = tempfile.mkdtemp(prefix="proofmark-runs-")
+    for k, v in ((rc.TRUST_FILE_ENV, os.path.join(_DIR, "trusted.json")),
+                 (t.RECEIPTS_DIR_ENV, os.path.join(_DIR, "receipts")), (t.TEST_PYTHON_ENV, None),
+                 ("PROOFMARK_TESTS_PARALLEL", None)):
+        _ENV[k] = os.environ.pop(k, None)
+        if v:
+            os.environ[k] = v
+
+
+def tearDownModule():
+    for k, v in _ENV.items():
+        os.environ.pop(k, None)
+        if v is not None:
+            os.environ[k] = v
+    shutil.rmtree(_DIR, ignore_errors=True)
+
+
+def alive(pid):
+    if os.name == "nt":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+        return str(pid) in out
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+    except OSError:
+        return False
+
+
+def until(condition, seconds=15):
+    end = time.monotonic() + seconds
+    while not condition() and time.monotonic() < end:
+        time.sleep(0.05)
+    return condition()
+
+
+class Runs(unittest.TestCase):
+    # Every test file logs "start <name>" and "end <name>" to a folder outside the repository.
+    HEAD = ("import os, sys, time\nfrom pathlib import Path\nlog = Path({log!r})\nname = Path(__file__).stem\n"
+            "def say(what):\n    with open(log / 'log', 'a') as f:\n        f.write(what + ' ' + name + '\\n')\n"
+            "def until(ok):\n    end = time.monotonic() + 20\n    while not ok():\n"
+            "        assert time.monotonic() < end, 'waited too long'\n        time.sleep(0.02)\n"
+            "say('start')\n")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, msg, files):
+        for rel, text in files.items():
+            (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / rel).write_text(text, encoding="utf-8", newline="\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", msg)
+        return self.git("rev-parse", "HEAD")
+
+    def change(self, tests, parallel=4, code="X = 1\n"):
+        """A repository whose head changes src/app.py, which every one of `tests` (name -> body) names."""
+        self.repo = Path(tempfile.mkdtemp(prefix="runs-", dir=_DIR)).resolve()
+        self.log = Path(tempfile.mkdtemp(prefix="log-", dir=_DIR)).resolve()
+        self.git("init", "-q", "-b", "main")
+        for k, v in (("user.email", "tester@example.invalid"), ("user.name", "Tester"), ("core.autocrlf", "false")):
+            self.git("config", k, v)
+        py = Path(sys.executable).as_posix()
+        self.base = self.commit("base", {
+            ".proofmark.toml": f"[tests]\nparallel = {parallel}\nrun_one = '\"{py}\" {{files}}'\n",
+            "src/app.py": "X = 0\n",
+            **{f"tests/test_{n}.py": "# src/app.py\n" + self.HEAD.format(log=str(self.log)) + body + "\nsay('end')\n"
+               for n, body in tests.items()}})
+        rc.trust(str(self.repo))
+        self.head = self.commit("change", {"src/app.py": code})
+        return {"base": self.base, "head": self.head, "repo": str(self.repo)}
+
+    def lines(self):
+        f = self.log / "log"
+        return f.read_text().split("\n")[:-1] if f.exists() else []
+
+    def receipt(self):
+        return t.receipt_path(self.repo, self.head).exists()
+
+    def worktrees(self):
+        return self.git("worktree", "list").count("\n") + 1
+
+
+class SideBySide(Runs):
+    def test_test_files_run_side_by_side(self):
+        # Each waits until the other has started: one after another, the first would never end.
+        both = "until(lambda: (log / 'log').read_text().count('start') == 2)"
+        a = self.change({"a": both, "b": both})
+        r = t.verify(**a, kind="other", timeout=60)
+        self.assertEqual(r["verdict"], "pass", r)
+        self.assertNotIn("rerun_alone", r["steps"]["tests"])
+        self.assertEqual(len(self.lines()), 4)
+
+    def test_no_more_than_the_limit_at_once_and_every_file_runs(self):
+        names = [f"n{i}" for i in range(7)]
+        a = self.change({n: "time.sleep(0.2)" for n in names}, parallel=2)
+        self.assertEqual(t.verify(**a, kind="other")["verdict"], "pass")
+        now = most = 0
+        for ln in self.lines():
+            now += 1 if ln.startswith("start") else -1
+            most = max(most, now)
+        self.assertEqual(most, 2)
+        self.assertEqual(sorted(x for x in self.lines() if x.startswith("start")), [f"start test_{n}" for n in names])
+
+    def test_the_machine_sets_the_limit(self):
+        a = self.change({"a": "", "b": ""}, parallel=1)
+        with mock.patch.dict(os.environ, {"PROOFMARK_TESTS_PARALLEL": "3"}):
+            self.assertEqual(rc.load(a["repo"]).get("tests.parallel"), 3)
+        self.assertEqual(rc.load(a["repo"]).get("tests.parallel"), 1)
+        self.assertEqual(rc.DEFAULTS["tests"]["parallel"], 4)
+
+    # Fails while the other test file is running, as one does that needs a port or a quiet machine.
+    TOUCHY = "until(lambda: 'start test_b' in (log / 'log').read_text())\n" \
+             "assert 'end test_b' in (log / 'log').read_text(), 'not alone'"
+    SLOW = "time.sleep(1.5)"
+
+    def test_a_failure_beside_the_others_is_run_again_alone_and_said(self):
+        a = self.change({"a": self.TOUCHY, "b": self.SLOW})
+        r = t.verify(**a, kind="other")
+        self.assertEqual(r["verdict"], "pass", r)
+        again = r["steps"]["tests"]["rerun_alone"]
+        self.assertEqual(len(again), 1)
+        self.assertIn("test_a.py", again[0]["command"])
+        self.assertEqual(again[0]["exit"], 1)
+        self.assertIn("not alone", again[0]["output"])
+        self.assertIn("rerun_alone", r["summary"])
+        self.assertEqual(self.lines().count("start test_a"), 2)
+        self.assertEqual(self.lines().count("start test_b"), 1)
+
+    def test_one_that_fails_alone_too_fails(self):
+        a = self.change({"a": "assert False, 'broken'", "b": ""})
+        r = t.verify(**a, kind="other")
+        self.assertEqual((r["verdict"], r["steps"]["tests"]["status"]), ("fail", "fail"), r)
+        self.assertIn("broken", r["steps"]["tests"]["failures"][0]["output"])
+        self.assertEqual(self.lines().count("start test_a"), 2)
+        self.assertFalse(self.receipt())
+
+    def test_a_failure_with_nothing_beside_it_gets_no_second_try(self):
+        flaky = "assert (log / 'log').read_text().count('start ' + name) > 1, 'first time'"
+        for tests, parallel in (({"a": flaky, "b": ""}, 1), ({"a": flaky}, 4)):
+            with self.subTest(parallel=parallel):
+                a = self.change(tests, parallel=parallel)
+                self.assertEqual(t.verify(**a, kind="other")["verdict"], "fail")
+                self.assertEqual(self.lines().count("start test_a"), 1)
+
+
+class Proof(Runs):
+    def test_the_proof_runs_the_changed_test_first_and_only_the_one_that_bites_again(self):
+        # Every selected test used to run twice more for the proof, in one command under one timeout.
+        a = self.change({n: "" for n in ("a", "b", "z")})
+        test = (self.repo / "tests/test_z.py").read_text() + "sys.path.insert(0, 'src')\nimport app\nassert app.X == 1\n"
+        a["head"] = self.head = self.commit("test for it", {"tests/test_z.py": test})
+        r = t.verify(**a, kind="fix")
+        self.assertEqual(r["verdict"], "incomplete", r)  # the test came after the code: interleaved
+        self.git("reset", "-q", "--soft", self.base)
+        a["head"] = self.head = self.commit("fix", {})
+        (self.log / "log").unlink()
+        r = t.verify(**a, kind="fix")
+        self.assertEqual(r["verdict"], "pass", r)
+        starts = [x for x in self.lines() if x.startswith("start")]
+        self.assertEqual((starts.count("start test_a"), starts.count("start test_b"), starts.count("start test_z")),
+                         (1, 1, 3), starts)
+        self.assertIn("test_z.py", r["steps"]["proof"]["line"])
+        self.assertNotIn("test_a.py", r["steps"]["proof"]["line"])
+
+    def test_no_test_that_bites_is_no_proof(self):
+        a = self.change({"a": "", "b": ""})
+        r = t.verify(**a, kind="fix")
+        self.assertEqual((r["verdict"], r["steps"]["proof"]["status"]), ("fail", "fail"), r)
+        self.assertIn("doesn't bite", r["summary"])
+        self.assertEqual(sorted(set(self.lines())), ["end test_a", "end test_b", "start test_a", "start test_b"])
+
+
+class Calls(Runs):
+    """Over the protocol, as a client sees it."""
+    # Starts a child that would outlive it, and waits.
+    STUCK = ("import subprocess\np = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+             "(log / ('pid-' + name)).write_text(str(os.getpid()) + ' ' + str(p.pid))\ntime.sleep(120)")
+
+    def tearDown(self):
+        for p in self.pids():  # none, unless a test failed
+            if alive(p):
+                os.kill(p, 9)
+
+    def pids(self):
+        return [int(x) for f in self.log.glob("pid-*") for x in f.read_text().split()]
+
+    def stdio(self):
+        from mcp import StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        env = {**os.environ, "PYTHONPATH": str(ROOT)}
+        return stdio_client(StdioServerParameters(command=sys.executable, args=["-m", "proofmark_mcp", "--stdio", "main"],
+                                                  env=env, cwd=str(ROOT)))
+
+    def test_progress_is_sent_while_tests_run(self):
+        a = self.change({"a": "time.sleep(1)", "b": ""})
+        seen = []
+
+        async def heard(progress, total, message):
+            seen.append((progress, message))
+
+        async def go():
+            with mock.patch.object(srv, "PROGRESS_SECONDS", 0.1):
+                async with Client(srv.build_main_server()) as c:
+                    return await c.call_tool("verify", {**a, "kind": "other"}, progress_callback=heard)
+        r = asyncio.run(go())
+        self.assertEqual(r.structured_content["verdict"], "pass", r.content)
+        self.assertGreater(len(seen), 3)
+        self.assertEqual([p for p, _ in seen], sorted({p for p, _ in seen}))  # each more than the last
+        self.assertTrue(any("1 of 2" in m for _, m in seen), seen)
+
+    def test_progress_comes_well_before_a_client_gives_up(self):
+        self.assertLessEqual(srv.PROGRESS_SECONDS, 60)
+
+    def test_errors_and_schemas_are_the_plain_functions(self):
+        a = self.change({"a": ""})
+
+        async def go():
+            async with Client(srv.build_main_server()) as c:
+                tools = {x.name: x for x in (await c.list_tools()).tools}
+                return tools, await c.call_tool("verify", {**a, "kind": "nonsense"})
+        tools, r = asyncio.run(go())
+        self.assertTrue(r.is_error)
+        self.assertIn("kind must be fix, feature or other", r.content[0].text)
+        self.assertEqual(set(tools["verify"].input_schema["properties"]),
+                         {"base", "head", "kind", "test_command", "repo", "timeout", "fix_commits"})
+        self.assertEqual(tools["verify"].input_schema["required"], ["base"])
+        self.assertTrue(tools["verify"].description.startswith('The gates at Superpowers\''))
+
+    def stopped(self):
+        self.assertEqual(len(self.pids()), 4)  # both ran side by side, each with a child
+        self.assertTrue(until(lambda: not any(alive(p) for p in self.pids())), "still running")
+        self.assertTrue(until(lambda: self.worktrees() == 1), self.git("worktree", "list"))
+
+    def test_a_call_given_up_stops_its_tests(self):
+        a = self.change({"a": self.STUCK, "b": self.STUCK})
+        t._write_verify_receipt(self.repo, self.head, self.base, "other")  # an earlier pass
+
+        async def go():
+            async with Client(self.stdio()) as c:
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(c.call_tool, "verify", {**a, "kind": "other"})
+                    while len(self.pids()) < 4:
+                        await anyio.sleep(0.05)
+                    tg.cancel_scope.cancel()
+                await anyio.to_thread.run_sync(self.stopped)
+                self.assertTrue(self.receipt())  # giving up is no verdict: the pass stands
+                # The server still answers.
+                r = await c.call_tool("verify", {**a, "kind": "other", "test_command": "exit 0"})
+                return r.structured_content["verdict"]
+        self.assertEqual(asyncio.run(asyncio.wait_for(go(), 60)), "pass")
+
+    def test_a_client_that_leaves_stops_its_tests(self):
+        a = self.change({"a": self.STUCK, "b": self.STUCK})
+
+        async def go():
+            async with Client(self.stdio()) as c:
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(c.call_tool, "verify", {**a, "kind": "other"})
+                    while len(self.pids()) < 4:
+                        await anyio.sleep(0.05)
+                    raise KeyError("the client goes away")
+        with self.assertRaises(BaseException):
+            asyncio.run(asyncio.wait_for(go(), 60))
+        self.stopped()
+
+
+if __name__ == "__main__":
+    unittest.main()

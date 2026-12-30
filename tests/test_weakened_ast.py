@@ -50,7 +50,7 @@ class TempRepo(unittest.TestCase):
     def write(self, rel, text):
         p = self.repo / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text, encoding="utf-8", newline="\n")
+        p.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
 
     def commit(self, msg, files, delete=()):
         for rel, text in files.items():
@@ -954,6 +954,103 @@ class AssertionsPerFile(TempRepo):
             with self.subTest(case=label):
                 r = self.port(**kw)
                 self.assertEqual((self.lost(r), r["excused"]), ([f"{self.PY}: -5 +0"], []), r)
+
+    def lose(self, base_files, head_files, delete=(), toml=TOML):
+        """What check_weakened says when head writes `head_files` over `base_files`."""
+        for d in ("tests", "crates", "src"):
+            shutil.rmtree(self.repo / d, ignore_errors=True)
+        base = self.commit("base", {".proofmark.toml": toml, **base_files})
+        self.commit("change", head_files, delete)
+        return self.lost(self.check(base))
+
+    def test_an_assertion_that_no_longer_runs_is_lost(self):
+        five = "".join(f"    assert f({i}) == {i}\n" for i in range(5))
+        head = "def test_u(f):\n    x = 1\n"
+        cases = {
+            "after code on the line": head + five.replace("    assert", "    pass  # assert"),
+            "behind Rust's attribute sign": head + five.replace("    assert", "    #[assert"),
+            "in a string": head + '    """\n' + five + '    """\n',
+            "and Rust ones in a string": head + '    s = """\n' + self.rs(*range(5)) + '    """\n',
+            "in UTF-16": (head + five).encode("utf-16"),
+        }
+        for label, text in cases.items():
+            with self.subTest(case=label):
+                was = {self.PY: head + five}
+                if isinstance(text, bytes):  # the file was UTF-16 all along
+                    was, text = {self.PY: text}, head.encode("utf-16")
+                self.assertEqual(self.lose(was, {self.PY: text}), [f"{self.PY}: -5 +0"])
+
+    def test_a_rust_assertion_that_no_longer_runs_is_lost(self):
+        body = "".join(f"    assert_eq!(f({i}), {i});\n" for i in range(4))
+        text = "#[test]\nfn t<'a>() {\n    let q = '\"'; let u = \"http://x /*\";\n%s}\n"
+        for label, now in {"in a block comment": "/* /* nested */\n" + body + "*/\n",
+                           "after code on the line": body.replace("    assert", "    g(); // assert"),
+                           "in a raw string": 'let s = r#"\n' + body + '"#;\n',
+                           "in a doc comment, which runs no test here": body.replace("    assert", "    /// assert"),
+                           }.items():
+            with self.subTest(case=label):
+                self.assertEqual(self.lose({self.RS: text % body}, {self.RS: text % now}), [f"{self.RS}: -4 +0"])
+        with self.subTest(case="none"):  # what surrounds them is read right
+            self.assertEqual(self.lose({self.RS: text % body}, {self.RS: text % ("    g();\n" + body)}), [])
+
+    def test_a_lost_doc_test_is_told_apart(self):
+        lib, toml = "crates/u/src/lib.rs", self.TOML.replace("'crates/*/tests/**'", "'crates/**'")
+        docs = "/// ```\n" + "".join(f"/// assert_eq!(add({i}, 0), {i});\n" for i in range(4)) + "/// ```\nfn add() {}\n"
+        self.assertEqual(self.lose({lib: docs}, {lib: "fn add() {}\n" + self.rs(1, 2, 3, 4)}, toml=toml),
+                         [f"{lib} (doc tests): -4 +0"])
+
+    def test_a_comment_before_an_assertion_doesnt_hide_it(self):
+        self.assertEqual(self.lose({self.RS: self.rs(1) + "/* a */ assert_eq!(f(9), 9);\n"}, {self.RS: self.rs(1)}),
+                         [f"{self.RS}: -1 +0"])
+
+    def test_an_assertion_over_several_lines_moves_whole(self):
+        long = lambda i: f"    self.assertEqual(\n        f({i}),\n        {i},\n    )\n"  # noqa: E731
+        head, new = "def test_u(self, f):\n    x = 1\n", "tests/test_new.py"
+        three = head + long(1) + long(2) + long(3)
+        self.assertEqual(self.lose({self.PY: three}, {self.PY: head, new: three}), [])
+        self.assertEqual(self.lose({self.PY: three}, {self.PY: head, new: head + long(7) + long(8) + long(9)}),
+                         [f"{self.PY}: -3 +0"])
+        self.assertEqual(self.lose({self.PY: three}, {self.PY: head + long(1) + long(2) + long(4)}), [])
+
+    def test_a_pattern_that_reads_the_indentation(self):
+        toml = self.TOML.replace("(self", "^ +(self").replace("|\\bassert\\b|assert[a-z_]*!)", ")")
+        body = self.py(*range(5))
+        self.assertIn("^ +(self", toml)
+        self.assertEqual(self.lose({self.PY: body}, {
+            self.PY: self.py(), "tests/a0.py": body.replace("    self", "self")}, toml=toml), [f"{self.PY}: -5 +0"])
+
+    def test_a_file_the_runner_no_longer_collects_keeps_nothing(self):
+        body, old = self.py(*range(5)), "tests/units_old.py"
+        self.assertEqual(self.lose({self.PY: body}, {old: body}, [self.PY]), [f"{self.PY}: -5 +0"])
+        self.assertEqual(self.lose({self.PY: body}, {self.PY: self.py(), old: body}), [f"{self.PY}: -5 +0"])
+        # A helper a collected test names is run by it.
+        self.assertEqual(self.lose({self.PY: body}, {
+            self.PY: "from tests.units_checks import check\n" + self.py(), "tests/units_checks.py": body}), [])
+
+    def test_a_trailer_may_say_a_files_assertions_became_fewer_in_place(self):
+        r = self.port(files={self.PY: self.py() + "    for i in range(7):\n        self.assertEqual(f(i), i)\n"},
+                      trailer=(self.PY, self.PY, "one loop"))
+        self.assertEqual(r["excused"], [f"{self.PY}: -7 +1   (weakened: replaced by {self.PY} (+1): one loop)"], r)
+
+    def test_a_trailer_reads_any_printable_path_of_a_kept_file(self):
+        for odd in ("tests/[id].test.ts", "tests/(group)/test a.py", "tests/test_caf\u00e9.py"):
+            with self.subTest(path=odd):
+                toml = self.TOML.replace("'^tests/", "'^tests/.*\\.ts$|^tests/")
+                shutil.rmtree(self.repo / "tests", ignore_errors=True)
+                base = self.commit("base", {".proofmark.toml": toml, odd: self.py(1, 2, 3)})
+                self.commit(f"Port\n\nTest-removed: {odd} -> {self.RS}: ported", {
+                    odd: self.py(), self.RS: self.rs(*range(len(odd)))})
+                r = self.check(base)
+                self.assertEqual((r["unexcused"], len(r["excused"])), ([], 1), r)
+                shutil.rmtree(self.repo / "crates")
+
+    def test_a_change_to_very_many_test_files(self):
+        # Their paths once went through one environment variable, which Linux caps at 128 KiB.
+        names = [f"tests/test_{'behaviour_' * 21}{i}.py" for i in range(620)]
+        self.assertGreater(sum(map(len, names)), 140_000)
+        base = self.commit("base", {".proofmark.toml": self.TOML, **{n: "def test_a():\n    assert f()\n" for n in names}})
+        self.commit("change", {n: "import os\ndef test_a():\n    assert f()\n" for n in names[1:]} | {names[0]: "\n"})
+        self.assertEqual(self.lost(self.check(base)), [f"{names[0]}: -1 +0"])
 
     @unittest.skipIf(os.name == "nt", "Windows has no such file names")  # weakened: ":" can't be in a name there
     def test_a_file_name_cant_excuse_itself(self):

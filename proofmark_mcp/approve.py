@@ -20,7 +20,7 @@ from .params import Base, Head, Repo
 
 
 class ApproveAnswer(BaseModel):
-    approve: bool = Field(title="Approve this change",
+    approve: bool = Field(strict=True, title="Approve this change",
                           description="Yes: verify and the push gate accept exactly the change listed above.")
 
 

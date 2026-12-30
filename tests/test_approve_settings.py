@@ -124,6 +124,7 @@ class Approval(Repo):
         for cb in (person(yes=False), person(action="decline"), person(action="cancel")):
             r = self.ask(cb)
             self.assertFalse(r["approved"] or r["recorded"], r)
+        self.ask(person(yes="yes"))  # not an answer to a yes-or-no form
         r = self.ask(None)  # a client that can't ask
         self.assertFalse(r["approved"] or r["recorded"], r)
         self.assertIn("approve --repo", r["approve_command"])

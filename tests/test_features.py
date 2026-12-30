@@ -452,6 +452,31 @@ class TestFirst(Repo):
                 self.assertFalse(r["proved"])
                 self.assertIn("comes with the code or after it", r["line"])
 
+    def test_a_test_that_comes_with_the_code_is_known_however_the_command_names_it(self):
+        self.commit("test", tests__other_dot_sh="true\n")
+        self.commit("feature", app_dot_py="def feature():\n    pass\n", tests__check_dot_sh="true\n",
+                    **{"tests/test_new.py": "", "tests/new/test_a.py": ""})
+        py = sys.executable
+        for cmd in (f"{py} -m unittest tests.test_new.T.test_x", f"{py} -m unittest tests.test_new.T",
+                    "sh tests//check.sh", "sh tests/../tests/check.sh", "sh <tests/check.sh",
+                    f"{py} -m unittest discover -s tests/new", f"{py} -m pytest tests/new/", "cd tests && sh check.sh",
+                    f"cd tests && {py} test_new.py", f"cd tests && {py} -m unittest test_new.T.test_x",
+                    f"cd tests && {py} -m unittest test_new", f"{py} -m unittest discover -s tests -p test_new.py",
+                    f"{py} -m unittest discover -s tests -p 'test_n*.py'"):
+            with self.subTest(cmd):
+                r = self.run_tool(cmd=cmd)
+                self.assertFalse(r["proved"])
+                self.assertIn("comes with the code or after it", r["line"])
+
+    def test_a_new_test_the_command_leaves_out_is_not_one_it_runs(self):
+        self.commit("test", tests__check_dot_sh=CHECK)
+        self.commit("feature", app_dot_py="def feature():\n    pass\n", tests__new_dot_sh="true\n",
+                    **{"tests/sub/check.sh": "true\n"})
+        for more in ("--ignore=tests/new.sh", "--deselect tests/new.sh::a", "--exclude 'tests/new.sh'", "new", "tests"):
+            with self.subTest(more):
+                r = self.run_tool(cmd="sh tests/check.sh " + more)
+                self.assertTrue(r["proved"], r["line"])
+
     def test_verify_leaves_tests_that_come_with_the_code_out_of_the_proof(self):
         toml = ("[tests]\nfiles = '^tests/.*\\.sh$'\nrun_one = 'sh {files}'\n[code]\npaths = ['app.py']\n")
         empty = "true  # for app.py\n"

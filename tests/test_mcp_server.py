@@ -2157,6 +2157,34 @@ def answering(action: str, content: dict | None = None, seen: list | None = None
     return cb
 
 
+class ArgumentsThatCantBeRight(unittest.TestCase):
+    def test_a_ref_or_a_folder_is_refused_with_a_reason_and_not_repeated_whole(self):
+        f = configured(self, "fix", None)
+        for call in (lambda: t.check_weakened("a\0b", "HEAD", repo=f["path"]), lambda: t.check_weakened("a" * 100_000, "HEAD", repo=f["path"]),
+                     lambda: t.check_weakened("HEAD", "HEAD", repo="a" * 100_000), lambda: t.check_weakened("HEAD", "HEAD", repo="a\0b")):
+            with self.assertRaises(t.ToolError) as cm:
+                call()
+            self.assertLess(len(str(cm.exception)), 1000)
+
+    def test_a_very_long_value_is_shortened_in_the_answer(self):
+        f = configured(self, "fix", None)
+        p = Path(f["path"]) / ".proofmark.toml"
+        for n, c in enumerate("ab"):
+            p.write_text(f"[coverage]\ncommand = '{c * 100_000}'\n", encoding="utf-8")
+            t.git(Path(f["path"]), "add", "-A")
+            t.git(Path(f["path"]), "commit", "-qm", c)
+        r = t.check_weakened("HEAD~1", "HEAD", repo=f["path"])
+        self.assertFalse(r["clean"])
+        self.assertLess(len(json.dumps(r)), 12_000)
+
+        async def ask_it():
+            async with Client(build_main_server()) as c:
+                return (await c.call_tool("approve_settings", {"base": "HEAD~1", "repo": f["path"]})).structured_content
+        r = run(ask_it())
+        self.assertLess(len(json.dumps(r)), 4_000)
+        self.assertIn("characters", " ".join(r["changes"]))
+
+
 class TrustProjectTests(unittest.TestCase):
     """trust_project: the person trusts the file in the client's dialog; the agent can't answer for them."""
 
@@ -2435,6 +2463,21 @@ class TrustProjectTests(unittest.TestCase):
                     except Exception:  # weakened: an error is as good as a no; what counts is the next line
                         pass
                     self.assertFalse(rc.is_trusted(f["path"]))
+
+    def test_a_file_that_does_not_parse_gets_no_yes(self):
+        # Nothing it sets can be shown, and only the defaults would be in use.
+        f = self.untrusted("[tests\nfoo\n")
+        seen: list = []
+        r = self.call(f, self.reader(seen))
+        self.assertEqual((seen, r["trusted"], r["recorded"]), ([], False, False), r)
+        self.assertIn("not valid TOML", r["note"])
+        with self.assertRaises(ValueError):
+            rc.trust(f["path"])
+
+    def test_the_dialog_says_that_copies_are_trusted_too(self):
+        seen: list = []
+        self.call(self.untrusted(), self.reader(seen))
+        self.assertIn("any folder", seen[0])
 
     def test_a_number_toml_does_not_allow_makes_the_file_invalid(self):
         # Python can't write out a very long one, so it would be an error in the middle of a check.

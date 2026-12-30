@@ -1535,15 +1535,21 @@ def test_first(base: Annotated[str, Field(
     return _test_first(base, head, [(None, test_command)], repo, timeout)
 
 
-_LEFT_OUT = re.compile(r"""--(?:ignore|deselect|exclude|omit|skip)[\w-]*(?:=|\s+)(?:'[^']*'|"[^"]*"|[^\s'"]+)""")
+_VALUE = r"""(?:'[^']*'|"[^"]*"|[^\s'"]+)"""
+# An option whose value names what isn't run, or isn't a test.
+_LEFT_OUT = re.compile(r"--(?:(?:ignore|deselect|exclude|omit|skip|cov|testPathIgnore)[\w-]*=|(?:ignore|ignore-glob|"
+                       r"deselect|exclude|exclude-dir|omit|cov|testPathIgnorePatterns)\s+)" + _VALUE)
+# One that picks tests by name.
+_PICKS = re.compile(r"(?<!\S)(?:(?:-k|--?run|-t|-g|--grep|--filter|--tests|--testNamePattern)(?:=|\s+)|-Dtest=)(" + _VALUE + ")")
 
 
 def _named_tests(r: Path, cfg: rc.Config, before: str, head: str, path: str | None,
                  command: str) -> tuple[set[str], set[str]]:
-    """The test files at head a command names one by one, and all those it names that aren't yet at `before`. It is the
-    one the command was selected for, else each it holds as a path (with a test's name after `::`), a folder, a Python
-    module (with its class and test), or the end of a path or a pattern of it, for a runner told the folder apart. A
-    folder, an end or a pattern that fits a test at `before` had one to run there, so it names no late one."""
+    """The test files at head a command names one by one, and all those it names that aren't yet at `before`, with the
+    names of tests that aren't. It is the one the command was selected for, else each it holds as a path (with a line or
+    a test's name after it), a folder, a Python module (with its class and test), or the end of a path or a pattern of
+    it, for a runner told the folder apart. A folder, an end or a pattern that fits a test at `before` had one to run
+    there, so it names no late one. A test's name is late when a test file holds it at head and none did at `before`."""
     def at(commit: str) -> set[str]:
         listed = git(r, "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit).split("\0")
         return {p for p in listed if p and _is_test(cfg, p)}
@@ -1552,23 +1558,49 @@ def _named_tests(r: Path, cfg: rc.Config, before: str, head: str, path: str | No
         return {one} & files or {p for p in files if p.startswith(one + "/")} or \
             {p for p in files if fnmatch.fnmatchcase("/" + p, "*/" + one)}
 
+    def holds(commit: str, files: set[str], name: str) -> bool:
+        p = subprocess.run(["git", "--literal-pathspecs", "grep", "-lzF", "--text", "-e", name, commit], cwd=r,
+                           capture_output=True, text=True, encoding="utf-8", errors="surrogateescape")
+        return any(x.partition(":")[2] in files for x in p.stdout.split("\0"))
+
     there, now = at(before), at(head)
     if path:
         return {path}, {path} & (now - there)
     named: set[str] = set()
     late: set[str] = set()
-    for word in re.split(r"[\s'\"();|&=<>`]+", _LEFT_OUT.sub(" ", command)):
-        if not word:
+
+    def look_for(name: str, files: set[str]) -> None:
+        if name and holds(head, files, name) and not holds(before, files & there, name):
+            late.add(f"{name} in {next(iter(files))}" if len(files) == 1 else name)
+
+    command = _LEFT_OUT.sub(" ", command)
+    for pick in _PICKS.finditer(command):
+        words = re.findall(r"\w+", re.sub(r"\bnot\s+\w+", " ", pick[1]))
+        words = [w for w in words if w not in ("and", "or", "not")]
+        if words and not any(holds(before, there, w) for w in words):
+            for w in words:
+                look_for(w, now)
+    command = re.sub(r"\$\{?PWD\}?/|\$\(pwd\)/|`pwd`/", "", re.sub(r"(?<!\S)-k(?:=|\s+)" + _VALUE, " ", command))
+    for word in re.split(r"[\s'\"();|&<>`,]+", command):
+        variable = re.match(r"\w+=", word)  # its value is a test when it is one's path, no more
+        file, _, test = word.rpartition("=")[2].partition("::")
+        if not file:
             continue
-        name = posixpath.normpath(word.split("::")[0].replace("\\", "/"))
+        file = re.sub(r"(:\d+)+$|\[[\d:]+\]$", "", file.replace("\\", "/"))
+        name = re.sub(r"^(\.\./)+|^/+", "", posixpath.normpath(file))
         parts = name.split(".") if re.fullmatch(r"\w+(\.\w+)*", name) else []
         modules = ["/".join(parts[:n]) + ".py" for n in range(len(parts), 0, -1)]
         if len(parts) == 1 and not re.search(r"^test_|_test$", name):
             modules = []  # a plain word, more often an argument than a module
-        for one in (name, *modules):
-            if fits := fit(now, one):
+        for n, one in enumerate([name] if variable else [name, *modules]):
+            if fits := ({one} & now if variable else fit(now, one)):
                 named |= fits if len(fits) == 1 else set()
-                late |= fits if one in now - there or not fit(there, one) else set()
+                if one in now - there or not fit(there, one):
+                    late |= fits
+                elif len(fits) == 1:  # the file was there: was the test?
+                    picked = re.split(r"::|\[", test.partition("[")[0])[-1] if test else \
+                        parts[-1] if n > 1 else ""
+                    look_for(picked, fits)
                 break
     return named, late
 

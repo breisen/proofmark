@@ -498,7 +498,8 @@ class TestFirst(Repo):
                     **{"tests/LateTest.java": "class LateTest {}\n"})
         for arg in ("tests/check.sh:12", "'tests/check.sh[1:2]'", "-Dtest=LateTest", "--skip-build tests/check.sh",
                     "--ignore-engines tests/check.sh", "tests/other.sh,tests/check.sh", "../tests/check.sh",
-                    "$PWD/tests/check.sh", '"$(pwd)/tests/check.sh"', "${PWD}/tests/check.sh"):
+                    "$PWD/tests/check.sh", '"$(pwd)/tests/check.sh"', "${PWD}/tests/check.sh",
+                    "--run tests/check.sh"):
             with self.subTest(arg):
                 r = self.run_tool(cmd=f": {arg}; grep -q feature app.py")  # red, then green, for the runner's part
                 self.assertFalse(r["proved"])

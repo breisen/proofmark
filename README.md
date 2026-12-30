@@ -309,7 +309,8 @@ flowchart LR
     checked: it asks for a merge). A refspec from a variable or a command substitution (`"$BR"`,
     `"$(git branch --show-current)"`) is checked as `HEAD`. When the gate can't be sure, it lets the call through: a
     glob refspec, a name that isn't a commit here, quoting it can't follow, or a git call that fails or takes over 2
-    seconds. To satisfy it, run
+    seconds. Where the receipt's base comes after the branch point, the commits up to it need to be on the remote
+    already, or to have a pass of their own. To satisfy it, run
     `verify` last, on the final commit, with `base` the branch point (`kind` other is enough for the gate, though
     where `code.paths` is set, code no test covers still needs a test or a `test_command`); every new
     commit needs it again. The refusal says which commit and which base: where the commit leaves the branch its pull
@@ -627,10 +628,9 @@ them. The command keys are `tests.run_one`, `tests.run_all`, `long_check.command
   no `--yes`) shows you every value that changes and records your yes in `approved-settings.json` beside the trust
   store, for this repository and the SHA-256 of the file at both commits. A commit message, a comment or an argument
   saying you agreed counts for nothing. A deleted file, a symlink, a second name that differs only in case, a file
-  that isn't valid TOML, and a checkout whose file isn't the head's still fail. Every check compares only the base
-  and head it is given: with a base after the settings commit, that commit isn't looked at, here or for any other
-  hit. The push gate names the branch point as the base but takes a receipt from any earlier commit of the branch.
-  The Bash hook refuses the terminal command to an agent, but like trust this is no lock: an agent with a shell runs
+  that isn't valid TOML, and a checkout whose file isn't the head's still fail. A check compares only the base
+  and head it is given, so the push gate asks for a pass over every commit since the branch point. The Bash hook
+  refuses the terminal command to an agent, but like trust this is no lock: an agent with a shell runs
   as you and could write the store.
 - While a file is untrusted, `select_tests` lists tests but gives no command, `check_coverage` refuses, and
   delegation and the Antigravity half of `models` are off. Its words (the description, `rules.extra` and

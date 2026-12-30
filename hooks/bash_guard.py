@@ -5,8 +5,8 @@ Claude Code runs it before every Bash call, with the call as JSON on stdin. It e
 - Push / PR gate: in a repository containing `.proofmark.toml`, `git push` and `gh pr create` (or `gh pr new`) need a
   passing `verify` receipt in `$PROOFMARK_RECEIPTS_DIR` (default `~/.cache/proofmark/receipts/`) for each commit they
   send: each refspec's source commit, or HEAD when none is named (`gh pr`: its `--head` branch, else HEAD). The receipt
-  must name this repository, and a base that is an ancestor of that commit and not the commit itself. When HEAD is
-  sent, tracked files must have no uncommitted edits. Not gated: tag pushes, deletes, dry runs, help, a push of a
+  must name this repository, and a base that is an ancestor of that commit and not the commit itself; commits before
+  that base must be on the remote, or have receipts of their own. When HEAD is sent, tracked files must have no uncommitted edits. Not gated: tag pushes, deletes, dry runs, help, a push of a
   branch the remote-tracking ref already has at that commit (a pull request is always checked). A refspec from a
   variable or a command substitution is checked as HEAD. When the gate isn't sure (a glob, a name that isn't a commit,
   a git call that errors or times out) it lets the call through: a wrongful block costs more than a rare wrongful
@@ -721,14 +721,17 @@ def _branch_point(root: str, sha: str, base: str | None = None) -> str:
     return "where the branch leaves the default branch: `git merge-base <commit> origin/main`"
 
 
+def _receipt(common_dir: str, sha: str) -> object:
+    key = hashlib.sha256(os.path.normcase(common_dir).encode("utf-8")).hexdigest()[:16]
+    try:
+        return json.loads((receipts_dir() / key / f"{sha}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 def _receipt_problem(root: str, common_dir: str, sha: str) -> str | None:
     """Why `sha` has no usable receipt, or None when it has one (or git can't say whether its base is an ancestor)."""
-    key = hashlib.sha256(os.path.normcase(common_dir).encode("utf-8")).hexdigest()[:16]
-    rec_file = receipts_dir() / key / f"{sha}.json"
-    try:
-        rec = json.loads(rec_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return "has no passing `verify` receipt"
+    rec = _receipt(common_dir, sha)
     if not (isinstance(rec, dict) and rec.get("status") == "pass" and rec.get("head_sha") == sha
             and os.path.normcase(str(rec.get("repo_common_dir", ""))) == os.path.normcase(common_dir)):
         return "has no passing `verify` receipt"
@@ -738,6 +741,29 @@ def _receipt_problem(root: str, common_dir: str, sha: str) -> str | None:
     # --is-ancestor: 0 yes, 1 no; anything else (an unknown base, a timeout) is git not answering.
     if _run_git(root, "merge-base", "--is-ancestor", base, sha)[0] == 1:
         return f"has a `verify` receipt whose base {base[:12]} isn't in its history"
+    return None
+
+
+def _unchecked_before(root: str, common_dir: str, sha: str) -> str | None:
+    """The base of `sha`'s receipt (which _receipt_problem accepted) when commits before it were never verified, else
+    None. Those that count as verified: any on the remote, which got there by a push this gate saw or someone else made;
+    without a remote, any on the default branch; and any a chain of receipts covers, each up to the next one's base. When
+    git doesn't answer, None."""
+    rc, remote = _run_git(root, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes")
+    if rc != 0:
+        return None
+    where = ["refs/remotes"] if remote.strip() else \
+        [f"refs/heads/{b}" for b in dict.fromkeys(["main", "master", _pr_base(root)]) if b]
+    if not remote.strip() and not _run_git(root, "for-each-ref", "--count=1", *where)[1].strip():
+        return None  # no branch to have left
+    for _ in range(100):
+        base = _receipt(common_dir, sha)["base"]
+        rc, found = _run_git(root, "for-each-ref", "--count=1", "--format=%(refname)", f"--contains={base}", *where)
+        if rc != 0 or found.strip():
+            return None
+        if _receipt_problem(root, common_dir, base):
+            return base
+        sha = base
     return None
 
 
@@ -786,6 +812,8 @@ def _check_push_gate(cwd: str, action: str, push_args: list[str] | None = None,
 
     for what, sha, _ in targets:
         problem = _receipt_problem(root, common_dir, sha)
+        if not problem and (base := _unchecked_before(root, common_dir, sha)):
+            problem = f"has a `verify` receipt from {base[:12]} on, and the branch's commits up to there have none"
         if problem:
             sent = "HEAD" if what == "HEAD" else f"`{what}`"
             return (f"proofmark push gate: refusing `{action}`: it sends commit {sha[:12]} ({sent}), which {problem}. "

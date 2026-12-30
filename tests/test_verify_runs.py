@@ -206,7 +206,7 @@ class Calls(Runs):
              "(log / ('pid-' + name)).write_text(str(os.getpid()) + ' ' + str(p.pid))\ntime.sleep(120)")
 
     def tearDown(self):
-        for p in self.pids():  # none, unless a test failed
+        for p in self.pids() if hasattr(self, "log") else []:  # none, unless a test failed
             if alive(p):
                 os.kill(p, 9)
 

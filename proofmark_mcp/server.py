@@ -24,13 +24,19 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import inspect
 import ipaddress
 import os
 import sys
+import time
+import typing
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, Callable
 
+import anyio
+import anyio.to_thread
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from starlette.applications import Starlette
@@ -118,15 +124,67 @@ def add(server: MCPServer, fn: Callable[..., Any], annotations: ToolAnnotations)
     server.add_tool(fn, description=described(fn), annotations=annotations)
 
 
+PROGRESS_SECONDS = 15.0  # how often a call that runs commands says it is alive; Claude Code gives up after 1800 silent
+
+
+def runs_commands(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """A tool that runs the project's commands, for as long as they take: the same function, except that its client is
+    sent progress while it works, and that its commands are stopped when the client gives the call up. The SDK runs a
+    plain function in a thread it can't stop: the call was dropped and its tests ran on."""
+    async def tool(ctx: Context, **kw: Any) -> Any:
+        call = t.Call()
+        outcome: dict[str, Any] = {}
+
+        def work() -> None:
+            t.CALL.set(call)  # in this thread's own copy of the context
+            try:
+                outcome["result"] = fn(**kw)
+            except t.CallStopped:
+                outcome["error"] = t.ToolError("the call was given up, and its commands were stopped")
+            except Exception as e:  # raised again below: the task group would wrap it
+                outcome["error"] = e
+
+        async def report() -> None:
+            start = time.monotonic()
+            try:
+                while True:
+                    await anyio.sleep(PROGRESS_SECONDS)
+                    try:
+                        await ctx.report_progress(time.monotonic() - start, message=call.doing)
+                    except Exception:  # weakened: progress is a courtesy; the call's own result still goes out
+                        pass
+            finally:
+                # Cancelled: the client gave up, or work() has ended and there is nothing to stop. The thread is
+                # waited for either way, so its worktree is gone before the call is.
+                call.stop()
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(report)
+            await anyio.to_thread.run_sync(work)
+            tg.cancel_scope.cancel()
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["result"]
+
+    sig = inspect.signature(fn)
+    hints = typing.get_type_hints(fn, include_extras=True)
+    params = [p.replace(annotation=hints[n]) for n, p in sig.parameters.items()]
+    ctx = inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context)
+    tool.__signature__ = sig.replace(parameters=[*params, ctx], return_annotation=hints["return"])
+    tool.__annotations__ = {**hints, "ctx": Context}
+    tool.__name__, tool.__qualname__, tool.__doc__ = fn.__name__, fn.__qualname__, fn.__doc__
+    return tool
+
+
 def _register_workflow_tools(server: MCPServer) -> None:
     add(server, t.project_config, READ)
     add(server, t.review_package, WRITES_TMP)  # it writes its review file in the temp folder
     add(server, t.check_weakened, READ)
     add(server, t.select_tests, READ)
-    add(server, t.revert_proof, WRITES_TMP)
-    add(server, t.revert_proofs, WRITES_TMP)
-    add(server, t.test_first, WRITES_TMP)
-    add(server, t.verify, RUNS_PROJECT)
+    add(server, runs_commands(t.revert_proof), WRITES_TMP)
+    add(server, runs_commands(t.revert_proofs), WRITES_TMP)
+    add(server, runs_commands(t.test_first), WRITES_TMP)
+    add(server, runs_commands(t.verify), RUNS_PROJECT)
     add(server, t.check_coverage, RUNS_PROJECT)
     add(server, t.self_check, READ)
     add(server, t.metrics_escaped, WRITES_LOG)

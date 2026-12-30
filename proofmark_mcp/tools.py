@@ -22,6 +22,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,7 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -1046,9 +1048,29 @@ def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo =
     # at head, so pick a head after any later correction to the test; the refusal for overlapping lines names the
     # later commits to those files.
     r = resolve_repo(repo)
-    b, h = _commit(r, base), _commit(r, head)
+    _commit(r, base), _commit(r, head)
     if not isinstance(test_command, str) or not test_command.strip():
         raise ToolError("test_command is empty")
+    return _revert_proof(base, head, [test_command], repo, timeout, fix_commits)
+
+
+def _first_red(commands: list[str], run: Any) -> tuple[str, Any]:
+    """Run the commands one after another, alone, up to the first that doesn't pass: that one and its result, else the
+    last. What `a && b` does, with a timeout for each and the name of the one that failed."""
+    for i, c in enumerate(commands):
+        _doing(f"proof: test {i + 1} of {len(commands)} without the change")
+        res = run(c)
+        if res["exit"] != 0:
+            break
+    return c, res
+
+
+def _revert_proof(base: str, head: str, commands: list[str], repo: str | None, timeout: int,
+                  fix_commits: list[str] | None) -> dict[str, Any]:
+    """revert_proof over several commands: with the fix reverted they run up to the first that fails, and that one is
+    the proof, so it alone runs again at head."""
+    r = resolve_repo(repo)
+    b, h = _commit(r, base), _commit(r, head)
     _check_timeout(timeout)
     _built_on(r, b, h, base, head)
     cfg = _cfg(r)
@@ -1060,16 +1082,15 @@ def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo =
         [p for p in changed if not _is_test(cfg, p)]
     if not code:
         raise ToolError("the diff changes no non-test file, so there is no fix to revert")
-    command = with_test_python(test_command)  # the line shows what ran; _run_in rewrites it the same way
     tmp = Path(tempfile.mkdtemp(prefix="revert-proof-"))
     wt = tmp / "wt"
 
     # Each run's whole output, searched for a failed build or a missing module; the result shows the tail.
     whole: list[str] = []
 
-    def run() -> dict[str, Any]:
+    def run(command: str) -> dict[str, Any]:
         # In its own process group (_run_in), so a timeout stops the test's children too, not only sh.
-        res = _run_in(wt, test_command, timeout, whole=True)
+        res = _run_in(wt, command, timeout, whole=True)
         whole.append(res.pop("whole"))
         return res
 
@@ -1119,16 +1140,19 @@ def revert_proof(base: Base, head: Head, test_command: TestCommand, repo: Repo =
                 _unlink_inside(wt, p)
             for p in [p for p in code if p in in_base]:
                 git(wt, "--literal-pathspecs", "checkout", b, "--", p)  # a name is never a pattern
-        reverted = run()
+        test_command, reverted = _first_red(commands, run)
+        del whole[:-1]  # the run that counts
         git(wt, "reset", "--hard", h)
         git(wt, "clean", "-fdq")
-        restored = run()
+        _doing("proof: the test at head")
+        restored = run(test_command)
     finally:
         with _WORKTREE_LOCK:
             subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=r, capture_output=True)
             subprocess.run(["git", "worktree", "prune"], cwd=r, capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)
 
+    command = with_test_python(test_command)  # the line shows what ran; _run_in rewrites it the same way
     unbuilt = _didnt_build(cfg, reverted, whole[0])
     red = reverted["exit"] not in (0, None) and not unbuilt
     green = restored["exit"] == 0
@@ -1224,7 +1248,7 @@ def revert_proofs(proofs: Annotated[list[dict[str, Any]], Field(
                     "line": f"REVERT PROOF: not shown for `{p['test_command']}` ({msg})"}
 
     with ThreadPoolExecutor(max_workers=n) as pool:
-        results = list(pool.map(one, proofs))
+        results = [x.result() for x in [pool.submit(copy_context().run, one, p) for p in proofs]]
     lines = []
     for res in results:
         res.pop("config", None)
@@ -1247,36 +1271,90 @@ def _unlink_inside(wt: Path, rel: str) -> None:
         target.unlink()
 
 
+class CallStopped(BaseException):
+    """The client gave the call up. Not an Exception, so nothing takes it for a failed run and records a verdict."""
+
+
+class Call:
+    """One tool call that runs commands: what it is doing, for the progress its client is sent, and the commands it
+    has running, so that giving the call up stops them. server.py makes one for each call and sets CALL to it."""
+
+    def __init__(self) -> None:
+        self.doing = "starting"
+        self.stopped = False
+        self._running: set[subprocess.Popen] = set()
+        self._lock = threading.Lock()
+
+    def started(self, p: subprocess.Popen) -> None:
+        with self._lock:
+            self._running.add(p)
+            if self.stopped:
+                _kill_run(p)
+
+    def ended(self, p: subprocess.Popen) -> None:
+        with self._lock:
+            self._running.discard(p)
+
+    def stop(self) -> None:
+        with self._lock:
+            self.stopped = True
+            for p in self._running:
+                _kill_run(p)
+
+
+CALL: ContextVar[Call | None] = ContextVar("proofmark_call", default=None)
+
+
+def _doing(what: str) -> None:
+    call = CALL.get()
+    if call:
+        call.doing = what
+
+
+def _kill_run(p: subprocess.Popen) -> None:
+    """Stop a command _run_in started, with its children."""
+    if os.name == "posix":
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:  # no such process: nothing of the run is left
+            pass
+    elif p.poll() is None:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        p.kill()
+
+
 def _run_in(cwd: Path, command: str, timeout: int, keep: int = 1500, whole: bool = False) -> dict[str, Any]:
     """Run a shell command in cwd: its exit code (None when it timed out) and the tail of its output, plus with
     `whole` the whole output under "whole", for a caller that searches it (and drops it before showing the rest)."""
     # Its own process group (on POSIX), so a timeout, or the command's end, stops its children too, not just sh.
     posix = os.name == "posix"
+    call = CALL.get()
+    if call and call.stopped:
+        raise CallStopped
     p = subprocess.Popen([_sh(), "-c", with_test_python(command)], cwd=cwd, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                          start_new_session=posix, env=test_env())
-
-    def kill_group() -> None:
-        import signal
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except OSError:  # no such process: nothing of the run is left
-            pass
-
+    if call:
+        call.started(p)
+    timed_out = False
     try:
         out, _ = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        if posix:
-            kill_group()
-        else:
-            p.kill()
+        timed_out = True
+        _kill_run(p)
         try:
             p.communicate(timeout=10)
         except subprocess.TimeoutExpired:
             pass
+    finally:
+        if call:
+            call.ended(p)
+    if call and call.stopped:
+        raise CallStopped
+    if timed_out:
         return {"exit": None, "output": f"didn't finish in {timeout}s", **({"whole": ""} if whole else {})}
     if posix:
-        kill_group()  # children left in the background (`sleep 60 &`) end with the run, as on a timeout
+        _kill_run(p)  # children left in the background (`sleep 60 &`) end with the run, as on a timeout
     text = (out or "").strip()
     return {"exit": p.returncode, "output": _tail(text, keep), **({"whole": text} if whole else {})}
 
@@ -1294,9 +1372,18 @@ def test_first(base: Annotated[str, Field(
     # code, so the test that went red is the one that goes green. The problems: no tests-only commit before the code,
     # the test passed or didn't build before the code, the test changed after the code, or it fails at head.
     r = resolve_repo(repo)
-    b, h = _commit(r, base), _commit(r, head)
+    _commit(r, base), _commit(r, head)
     if not test_command.strip():
         raise ToolError("test_command is empty")
+    return _test_first(base, head, [(None, test_command)], repo, timeout)
+
+
+def _test_first(base: str, head: str, commands: list[tuple[str | None, str]], repo: str | None,
+                timeout: int) -> dict[str, Any]:
+    """test_first over several commands, each with its test file: before the code they run up to the first that fails,
+    the tests-only commit's own first, and that one is the proof, so it alone runs again at head."""
+    r = resolve_repo(repo)
+    b, h = _commit(r, base), _commit(r, head)
     _check_timeout(timeout)
     if subprocess.run(["git", "merge-base", "--is-ancestor", b, h], cwd=r, capture_output=True).returncode:
         raise ToolError(f"{base} is not an ancestor of {head}")
@@ -1342,10 +1429,12 @@ def test_first(base: Annotated[str, Field(
     wt = tmp / "wt"
     try:
         git(r, "worktree", "add", "--detach", str(wt), tests_c)
-        red = _run_in(wt, test_command, timeout, whole=True)
+        ordered = [c for _, c in sorted(commands, key=lambda x: x[0] not in tests_files)]
+        test_command, red = _first_red(ordered, lambda c: _run_in(wt, c, timeout, whole=True))
         red_output = red.pop("whole")
         git(wt, "reset", "-q", "--hard", h)
         git(wt, "clean", "-fdq")
+        _doing("proof: the test at head")
         green = _run_in(wt, test_command, timeout)
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=r, capture_output=True)
@@ -1395,14 +1484,41 @@ def _read_baseline(path: Path) -> dict[str, Any] | None:
     return data
 
 
-def _run_at(r: Path, commit: str, commands: list[str], timeout: int) -> list[dict[str, Any]]:
-    """Run shell commands, one after another, in a temporary detached worktree at commit, so the working tree is never
-    touched. Each has its own timeout."""
+def _side_by_side(wt: Path, commands: list[str], timeout: int, parallel: int) -> list[dict[str, Any]]:
+    """Run every command in wt, up to `parallel` at once, each with its own timeout; the results in the commands'
+    order. One that failed while others could run beside it is run again when all are done, alone: the second result
+    counts, and holds the first under "beside_others". With nothing beside it, a failure is a failure."""
+    n = min(parallel, len(commands))
+    done = failed = 0
+    lock = threading.Lock()
+
+    def one(command: str) -> dict[str, Any]:
+        nonlocal done, failed
+        res = _run_in(wt, command, timeout)
+        with lock:
+            done += 1
+            failed += res["exit"] != 0
+            _doing(f"tests: {done} of {len(commands)} done" + (f", {failed} failed" if failed else ""))
+        return res
+
+    _doing(f"tests: 0 of {len(commands)} done")
+    with ThreadPoolExecutor(max_workers=n) as pool:  # each in a copy of the context, which holds CALL
+        results = [x.result() for x in [pool.submit(copy_context().run, one, c) for c in commands]]
+    if n > 1:
+        for i, first in enumerate(results):
+            if first["exit"] != 0:
+                _doing(f"tests: running `{commands[i]}` again, alone")
+                results[i] = {**_run_in(wt, commands[i], timeout), "beside_others": first}
+    return results
+
+
+def _run_at(r: Path, commit: str, commands: list[str], timeout: int, parallel: int = 1) -> list[dict[str, Any]]:
+    """_side_by_side in a temporary detached worktree at commit, so the working tree is never touched."""
     tmp = Path(tempfile.mkdtemp(prefix="proofmark-verify-"))
     wt = tmp / "wt"
     try:
         git(r, "worktree", "add", "--detach", str(wt), commit)
-        return [_run_in(wt, c, timeout) for c in commands]
+        return _side_by_side(wt, commands, timeout, parallel)
     finally:
         git(r, "worktree", "remove", "--force", str(wt), check=False)
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1449,7 +1565,8 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
                description="one fix's commits, for revert_proof; name each fix in its own call, or use revert_proofs. "
                            "A tests-only commit between them leaves the proof incomplete")] = None) -> dict[str, Any]:
     """The gates at Superpowers' "verification before completion" in one call, in temporary worktrees (the working tree
-    is never touched): select_tests and a run of each of its `commands`, the proof for `kind`, and check_weakened.
+    is never touched): select_tests and a run of each of its `commands` (tests.parallel at a time; one that fails
+    beside others is run again alone), the proof for `kind`, and check_weakened.
     Returns `verdict` (pass, fail, or incomplete when a step could not run), a one-line `summary`, and `steps` with each
     step's status and failures. Settings that can't be read are incomplete. Where the project sets code.paths, changed
     code no test maps to is incomplete too (steps.tests.untested) unless test_command is given. A kind "fix" range where
@@ -1470,8 +1587,9 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
     sel = select_tests(b, h, repo=str(r))
     given = (test_command or "").strip()
     commands = [given] if given else list(sel.get("commands") or [])
-    # The proof runs every selected test in one command: red when any fails with the fix reverted.
-    command = given or (commands[0] if len(commands) == 1 else " && ".join(f"( {c} )" for c in commands))
+    # The proof needs one selected test that fails without the change: the tests the change touched go first.
+    files = [None] if given else sel["tests"]
+    for_proof = sorted(zip(files, commands), key=lambda x: x[0] not in sel["changed"])
     steps: dict[str, dict[str, Any]] = {}
     briefs: dict[str, str] = {}
     # A gate these settings turn off without a word must not read as a pass.
@@ -1490,10 +1608,15 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
                                "tests.run_one and run it only with their OK (test_command), or have them trust the "
                                "file with the command in steps.tests.reason")
     else:
-        runs = _run_at(r, h, commands, timeout)
+        runs = _run_at(r, h, commands, timeout, cfg.get("tests.parallel"))
         failed = [{"command": c, "exit": x["exit"], "output": x["output"]} for c, x in zip(commands, runs)
                   if x["exit"] != 0]
         steps["tests"] = {"status": "fail" if failed else "pass", "commands": commands, "files": sel["tests"]}
+        shaky = [{"command": c, **x["beside_others"]} for c, x in zip(commands, runs)
+                 if x["exit"] == 0 and "beside_others" in x]
+        if shaky:
+            steps["tests"]["rerun_alone"] = shaky
+            briefs["tests"] = f"{len(shaky)} failed beside the others and passed alone: steps.tests.rerun_alone"
         if failed:
             steps["tests"]["failures"] = failed
             steps["tests"]["problems"] = [f"`{f['command']}` " + ("timed out" if f["exit"] is None else
@@ -1514,10 +1637,10 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
             briefs["tests"] += f"; {gap}"
     # Proof
     subject = lambda c: git(r, "log", "-1", "--format=%h %s", c).strip()  # noqa: E731
-    mixed = _interleaved(r, cfg, b, h) if kind == "fix" and command else None
+    mixed = _interleaved(r, cfg, b, h) if kind == "fix" and commands else None
     if kind == "other":
         steps["proof"] = {"status": "none", "reason": "kind other: no revert proof or test-first"}
-    elif not command:
+    elif not commands:
         steps["proof"] = {"status": "not run", "reason": "no test command (see tests)"}
     elif mixed and not fix_commits:
         steps["proof"] = {"status": "incomplete", "reason": (
@@ -1526,8 +1649,8 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
             "revert_proof), or prove each fix with revert_proofs")}
     else:
         try:
-            p = revert_proof(b, h, command, repo=str(r), timeout=timeout, fix_commits=fix_commits) \
-                if kind == "fix" else test_first(b, h, command, repo=str(r), timeout=timeout)
+            p = _revert_proof(b, h, [c for _, c in for_proof], str(r), timeout, fix_commits) \
+                if kind == "fix" else _test_first(b, h, for_proof, str(r), timeout)
             steps["proof"] = {"status": "pass" if p["proved"] else "fail", "line": p.get("line", ""),
                               "problems": p.get("problems", [])}
             named = set(p.get("fix_commits") or [])
@@ -1544,6 +1667,7 @@ def verify(base: Base, head: Head = "HEAD", kind: Annotated[str, Field(
         except ToolError as e:
             steps["proof"] = {"status": "fail", "line": "", "problems": [str(e)]}
     # Nothing weakened
+    _doing("check_weakened")
     cw = check_weakened(b, h, repo=str(r))
     steps["weakened"] = {"status": "pass" if not cw["unexcused"] else "fail", "hits": cw["unexcused"],
                          "excused": cw["excused_count"],

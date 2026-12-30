@@ -17,20 +17,15 @@ import operator
 import re
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I leaves the script's own folder out
+import check_weakened_diff as wd  # noqa: E402
 
 # --------------------------------------------------------------------------------------------------------- git helpers
 
-_C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
 _EXCUSE_RE = re.compile(r"weakened:\s*\S")
-
-
-def _git(*args: str) -> tuple[int, str]:
-    r = subprocess.run(
-        ["git", "-c", "core.quotePath=false", *args],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
-    return r.returncode, r.stdout
 
 
 def _git_show(rev: str, path: str) -> str | None:
@@ -40,80 +35,28 @@ def _git_show(rev: str, path: str) -> str | None:
     return r.stdout.decode("utf-8", "replace")
 
 
-def _diff_name(raw: str, prefix: str) -> str | None:
-    if raw.endswith("\t"):
-        raw = raw[:-1]
-    if raw == "/dev/null":
-        return None
-    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
-        out, i, s = bytearray(), 0, raw[1:-1]
-        while i < len(s):
-            if s[i] == "\\" and i + 1 < len(s):
-                if s[i + 1] in _C_ESCAPES:
-                    out.append(_C_ESCAPES[s[i + 1]])
-                    i += 2
-                    continue
-                if s[i + 1:i + 4].isdigit():
-                    out.append(int(s[i + 1:i + 4], 8) & 0xFF)
-                    i += 4
-                    continue
-            out += s[i].encode("utf-8")
-            i += 1
-        raw = out.decode("utf-8", "replace")
-    return raw[len(prefix):] if raw.startswith(prefix) else raw
+def _added_line_numbers(base: str, head: str) -> dict[str, list[int]]:
+    """The lines added to each file, as git numbers them."""
+    added: dict[str, list[int]] = {}
+    for path, n, _ in wd.lines(base, head, []):
+        if n:
+            added.setdefault(path, []).append(n)
+    return added
 
 
-def _changed_files(base: str, head: str, filt: str = "ACMR") -> list[str]:
-    rc_code, out = _git("diff", "--name-only", "-z", "-M", f"--diff-filter={filt}", base, head)
-    if rc_code != 0:
-        return []
-    return [p for p in out.split("\0") if p]
+def _split(src: str) -> list[str]:
+    """The lines Python reads: a lone carriage return ends one too."""
+    return re.split(r"\r\n|\r|\n", src)
 
 
-def _added_line_numbers(base: str, head: str, paths: list[str]) -> dict[str, set[int]]:
-    """Map each path in `paths` to the set of 1-indexed line numbers added/modified in `head`. The diff is of the
-    whole range with rename detection on: a pathspec of new names only would show a renamed file as all added."""
-    if not paths:
-        return {}
-    rc_code, diff = _git(
-        "diff", "-U0", "-M", "--text", "--no-textconv", "--no-color", "--no-ext-diff",
-        "--src-prefix=a/", "--dst-prefix=b/", base, head,
-    )
-    if rc_code != 0:
-        return {}
-    wanted = set(paths)
-    added: dict[str, set[int]] = {}
-    name: str | None = None
-    lineno = 0
-    in_hunk = False
-    for raw in diff.split("\n"):
-        line = raw[:-1] if raw.endswith("\r") else raw
-        if line.startswith("diff --git "):
-            name, in_hunk = None, False
-        elif not in_hunk:
-            if line.startswith("+++ "):
-                name = _diff_name(line[4:], "b/")
-                if name is not None:
-                    added.setdefault(name, set())
-            elif line.startswith("@@") and name is not None:
-                m = re.search(r"\+(\d+)(?:,(\d+))?", line)
-                if m:
-                    lineno = int(m.group(1))
-                    in_hunk = True
-        else:
-            if line.startswith("+"):
-                if name is not None:
-                    added.setdefault(name, set()).add(lineno)
-                lineno += 1
-            elif line.startswith("-"):
-                pass
-            elif line.startswith(" "):
-                lineno += 1
-            elif line.startswith("@@"):
-                m = re.search(r"\+(\d+)(?:,(\d+))?", line)
-                if m:
-                    lineno = int(m.group(1))
-    return {k: v for k, v in added.items() if k in wanted}
+def _python_lines(src: str, added: list[int]) -> set[int]:
+    """Python's numbers for lines git counts by line feeds alone."""
+    starts, at = [], 1
+    for ln in src.replace("\r\n", "\n").split("\n"):
+        starts.append(at)
+        at += 1 + ln.count("\r")
+    starts.append(at)
+    return {n for g in added if g < len(starts) for n in range(starts[g - 1], starts[g])}
 
 
 # ------------------------------------------------------------------------------------------------- path classification
@@ -426,11 +369,11 @@ def _early_returns(body: list[ast.stmt]) -> list[ast.Return]:
 def check_python_ast(cfg: Any, rc_filename: str, base: str, head: str) -> tuple[list[str], list[str]]:
     """(hits, files not scanned). A file that doesn't parse, or is too deep for the parser, is listed, never skipped
     in silence and never a crash."""
-    changed = _changed_files(base, head, "ACMR")
-    py_files = [p for p in changed if p.endswith(".py") and p != rc_filename]
+    py_files = [f.new for f in wd.files(base, head, []) if f.new.endswith(".py") and f.new != rc_filename
+                and f.new_mode not in ("000000", "160000")]
     if not py_files:
         return [], []
-    added_map = _added_line_numbers(base, head, py_files)
+    added_map = _added_line_numbers(base, head)
     non_test_py = [p for p in py_files if not _is_test(cfg, p)]
     mod_map = _module_candidates(non_test_py)
     broad_re_str = cfg.get("code.broad_catch_pattern") or ""
@@ -459,19 +402,20 @@ def check_python_ast(cfg: Any, rc_filename: str, base: str, head: str) -> tuple[
         if src is None:
             continue
         found: list[str] = []
+        shown = wd.one_line(path)
         try:
             tree = ast.parse(src, filename=path)
         except (SyntaxError, ValueError) as e:  # ValueError: a null byte, on older Pythons
             where = f" at line {e.lineno}" if getattr(e, "lineno", None) else ""
-            skipped.append(f"{path}: could not be scanned (it doesn't parse as Python 3: {type(e).__name__}{where})")
+            skipped.append(f"{shown}: could not be scanned (it doesn't parse as Python 3: {type(e).__name__}{where})")
             continue
         except (RecursionError, MemoryError) as e:
-            skipped.append(f"{path}: could not be scanned (too deeply nested for the parser: {type(e).__name__})")
+            skipped.append(f"{shown}: could not be scanned (too deeply nested for the parser: {type(e).__name__})")
             continue
         try:
-            _scan_file(cfg, rc_filename, path, tree, src, added, mod_map, names_of, broad_rx, found)
+            _scan_file(cfg, rc_filename, path, tree, src, _python_lines(src, added), mod_map, names_of, broad_rx, found)
         except (RecursionError, MemoryError) as e:
-            skipped.append(f"{path}: could not be scanned (too deeply nested to check: {type(e).__name__})")
+            skipped.append(f"{shown}: could not be scanned (too deeply nested to check: {type(e).__name__})")
             continue
         hits.extend(found)
     return hits, skipped
@@ -479,7 +423,8 @@ def check_python_ast(cfg: Any, rc_filename: str, base: str, head: str) -> tuple[
 
 def _scan_file(cfg: Any, rc_filename: str, path: str, tree: ast.AST, src: str, added: set[int],
                mod_map: dict[str, str], names_of, broad_rx, hits: list[str]) -> None:
-    src_lines = src.split("\n")
+    src_lines = _split(src)
+    shown = wd.one_line(path)
     is_test_file = _is_test(cfg, path)
     is_code_file = _is_code(cfg, rc_filename, path)
     aliases = _collect_imports(tree) if is_test_file else {}
@@ -508,7 +453,7 @@ def _scan_file(cfg: Any, rc_filename: str, path: str, tree: ast.AST, src: str, a
                                 pass
                 if reason:
                     line = _node_line_with_excuse(src_lines, node.lineno, node.end_lineno)
-                    hits.append(f"{path}:{node.lineno}: {reason} | {line}")
+                    hits.append(f"{shown}:{node.lineno}: {reason} | {line}")
 
             elif isinstance(node, ast.Call) and _overlaps(node, added):
                 chain = _attr_chain(node.func) or ""
@@ -525,7 +470,7 @@ def _scan_file(cfg: Any, rc_filename: str, path: str, tree: ast.AST, src: str, a
                         reason = f"tautological assertion (assertFalse({node.args[0].value!r}))"
                 if reason:
                     line = _node_line_with_excuse(src_lines, node.lineno, node.end_lineno)
-                    hits.append(f"{path}:{node.lineno}: {reason} | {line}")
+                    hits.append(f"{shown}:{node.lineno}: {reason} | {line}")
 
         # 2. Early return inside test_* functions, before any assertion on its own path, short-circuiting later ones.
         for node in ast.walk(tree):
@@ -538,7 +483,7 @@ def _scan_file(cfg: Any, rc_filename: str, path: str, tree: ast.AST, src: str, a
                 for ret in _early_returns(node.body):
                     if ret.lineno in added and ret.lineno < last_assert:
                         line = _node_line_with_excuse(src_lines, ret.lineno, ret.end_lineno)
-                        hits.append(f"{path}:{ret.lineno}: early return in `{node.name}` short-circuits assertions | {line}")
+                        hits.append(f"{shown}:{ret.lineno}: early return in `{node.name}` short-circuits assertions | {line}")
 
         # 3. Newly added patch / monkeypatch.setattr targeting a non-test module modified in the diff.
         if mod_map:
@@ -575,7 +520,7 @@ def _scan_file(cfg: Any, rc_filename: str, path: str, tree: ast.AST, src: str, a
                             kind = f"monkeypatch.setattr({dotted})"
                 if target_mod_path:
                     line = _node_line_with_excuse(src_lines, node.lineno, node.end_lineno)
-                    hits.append(f"{path}:{node.lineno}: {kind} mocks modified module `{target_mod_path}` | {line}")
+                    hits.append(f"{shown}:{node.lineno}: {kind} mocks modified module `{wd.one_line(target_mod_path)}` | {line}")
 
     # 4. Broad/swallowed exception handlers (`except: pass`, `except Exception: pass`/`...`) in source paths, as
     # check-weakened's broad-catch scan (a test's cleanup may swallow). An empty code.broad_catch_pattern turns it off.
@@ -592,7 +537,7 @@ def _scan_file(cfg: Any, rc_filename: str, path: str, tree: ast.AST, src: str, a
             if is_code_file and broad_rx is not None and node.lineno in added and broad_rx.search(header_line):
                 continue
             line = _node_line_with_excuse(src_lines, node.lineno, node.end_lineno)
-            hits.append(f"{path}:{node.lineno}: broad exception swallowed | {line}")
+            hits.append(f"{shown}:{node.lineno}: broad exception swallowed | {line}")
 
 
 def _with_attribute(dotted: str, call: ast.Call, index: int, keyword: str) -> str:

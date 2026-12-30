@@ -1111,6 +1111,54 @@ class NothingHidesALine(TempRepo):
         self.commit("loose", {"tests/a.js": b"one\n// \0\nit.skip(1)\n"})
         self.assertIn("tests/a.js: it.skip(1)", self.check(base)["unexcused"])
 
+    def test_the_environment_of_the_check_does_not_change_what_it_reads(self):
+        around = "".join(f"# {n}\n" for n in range(9))  # lines -u5 would show beside the changed ones
+        padded = lambda files: {p: around + s + around for p, s in files.items()}  # noqa: E731
+        base = self.commit("base", {**padded(self.BASE), ".proofmark.toml": self.TOML})
+        self.commit("loose", padded(self.LOOSE))
+        plain = self.check(base)["unexcused"]
+        self.expect_all(base)
+        for k, v in (("GIT_DIFF_OPTS", "-u5"), ("GIT_DIFF_OPTS", "--unified=5"), ("GIT_EXTERNAL_DIFF", "true")):
+            with self.subTest(v):
+                # A process of its own: what it is started with is what counts, not what an import here did to it.
+                r = subprocess.run(["sh", str(ROOT / "skills/gates/scripts/check-weakened"), base], cwd=self.repo,
+                                   env={**os.environ, k: v, "PROOFMARK_PYTHON": sys.executable},
+                                   capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual([x for x in plain if x not in r.stdout], [], r.stdout + r.stderr)
+
+    def test_a_lone_carriage_return_does_not_shift_the_lines_of_the_python_checks(self):
+        lazy = "def test_z():\n    assert True\n"
+        for start in ("#" + "\r#" * 30 + "\n", '"""\rdiff --git \r"""\n', "x = 1\r" * 3 + "\n", ""):
+            with self.subTest(repr(start[:12])):
+                base = self.commit("base", {**self.BASE, "tests/test_z.py": start + "\n"})
+                self.commit("lazy", {"tests/test_z.py": start + "\n" + lazy})
+                said = self.check(base)["unexcused"]
+                self.assertEqual(len([x for x in said if "assert True" in x]), 1, said)
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such file names")  # weakened: ":" can't be in a name there
+    def test_a_path_is_never_the_reason_for_its_own_hit(self):
+        base = self.commit("base", self.BASE)
+        self.commit("loose", {"tests/weakened: ok/a.js": "it.skip(1)\n",
+                              "tests/weakened: ok/test_a.py": "def test_a():\n    assert True\n"})
+        r = self.check(base)
+        self.assertEqual((len(r["unexcused"]), r["excused"]), (2, []), r)
+
+    def test_a_submodule_moved_out_of_a_long_list_is_no_error(self):
+        many = {f"tests/{'long_name_' * 12}{i}.js": "assert 1\n" for i in range(400)}
+        toml = self.TOML.replace("paths = ['src']", "paths = []")
+        base = self.commit("base", {**self.BASE, **many, ".proofmark.toml": toml})
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},tests/sub")
+        self.git("commit", "-qm", "submodule")
+        base = self.git("rev-parse", "HEAD")
+        for n in many:
+            self.write(n, "assert 1\n//\n")
+        self.git("add", *list(many)[:200])
+        self.git("add", *list(many)[200:])
+        self.git("rm", "-q", "--cached", "tests/sub")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},src/sub")
+        self.git("commit", "-qm", "move")
+        self.assertEqual(self.check(base)["unexcused"], ["tests/sub"])
+
     def test_a_long_list_of_tests_is_scanned_as_a_short_one_is(self):
         many = {f"tests/{'long_name_' * 12}{i}.js": "assert 1\n" for i in range(400)}
         moved = "src/" + "moved.py"

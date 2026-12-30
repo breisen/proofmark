@@ -81,9 +81,9 @@ edit the user's global agent config unless they ask; `connect` writes project-le
   process; proofmark is the gates, the routing hook (`hooks/`) and the metrics (plan: `docs/thin-plan.md`). A
   project's settings are defined once, in `skills/gates/scripts/proofmark_config.py`; `templates/proofmark.toml` lists every key. A key whose value is run
   as a command also goes in `COMMAND_KEYS`.
-- Server code is `proofmark_mcp/`; tests are `.venv` python `-m unittest discover -s tests`
-  from the repository root (`.venv/Scripts/python` on Windows). test_delegate.py starts real processes and takes
-  about three minutes. Tests use a temporary `PROOFMARK_TRUST_FILE` and `PROOFMARK_RECEIPTS_DIR`; never point one at the user's store.
+- Server code is `proofmark_mcp/`; tests are `.venv` python `tests/parallel.py` (under a minute), or
+  `-m unittest discover -s tests` for the same ones in one process, from the repository root (`.venv/Scripts/python`
+  on Windows). Tests use a temporary `PROOFMARK_TRUST_FILE` and `PROOFMARK_RECEIPTS_DIR`; never point one at the user's store.
 - The root `.mcp.json` is the plugin's own file (it uses `${CLAUDE_PLUGIN_ROOT}`). To use your working copy, use
   `python bootstrap.py connect claude --dev` or the HTTP server, not that file.
 - To test the MCP server itself, use the skill `.claude/skills/mcp-test/SKILL.md` and the three `mcp-*` agents in

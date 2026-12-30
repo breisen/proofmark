@@ -56,9 +56,13 @@ Claude Code loads it as a plugin. In this folder, use the installed plugin or `c
 Run them with the `.venv` Python from the repository root:
 
 ```sh
-.venv/bin/python -m unittest discover -s tests
+.venv/bin/python tests/parallel.py                 # every test, several processes at a time
+.venv/bin/python -m unittest discover -s tests     # the same tests in one process: slower
 # on Windows: .venv/Scripts/python
 ```
+
+The one-process run also shows a test that breaks on what another class left behind. CI does it on Linux, and the
+parallel one on Windows.
 
 | File | Covers |
 |---|---|

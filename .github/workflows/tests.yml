@@ -45,4 +45,6 @@ jobs:
         run: |
           py=.venv/bin/python
           [ -x "$py" ] || py=.venv/Scripts/python
-          "$py" -m unittest discover -s tests
+          # Several processes on Windows, where starting one is slow. One process on Linux: it alone shows a test that
+          # another class's leftovers break.
+          if [ "$RUNNER_OS" = Windows ]; then "$py" tests/parallel.py; else "$py" -m unittest discover -s tests; fi

@@ -12,6 +12,9 @@ version is 0.x, a minor version may break them, and the entry says how.
 - `test_first`, and `verify` with kind `feature`, no longer take a test file added with the code for one that came first:
   it is red before the code only because it isn't there, even when it is empty. A test cut down after the code is
   noticed whichever commit it was added in.
+- `trust_project` and `trust` refuse a file that isn't valid TOML, and the dialog says that the same file is then trusted
+  in any folder. A ref or a folder that can't be right is refused with a reason, and long arguments and values are
+  shortened in what an agent gets back. What you approve is still shown whole.
 - The push gate wants a passing `verify` for every commit since the branch point. A `verify` whose base was a later commit
   of the branch used to be enough, though nothing had looked at the commits before it. Commits already on the remote
   (for a pull request, on its base branch there) and ones an earlier pass covers need no new one. A base from before the

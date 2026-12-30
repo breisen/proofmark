@@ -227,6 +227,11 @@ def _remove_verify_receipt(repo: Path, head_sha: str, range_print: str) -> None:
         pass
 
 
+def shortened(text: str, most: int = 300) -> str:
+    """For an answer to an agent: a long text cut short, saying so. Never for what a person approves."""
+    return text if len(text) <= most else f"{text[:most]}… ({len(text):,} characters)"
+
+
 def resolve_repo(repo: str | None) -> Path:
     """The checkout a tool works in: the argument, else (only when it is omitted) $PROOFMARK_REPO. Must be inside a
     git work tree. An empty `repo` is refused: it is a caller's mistake, never a request for the default."""
@@ -237,8 +242,12 @@ def resolve_repo(repo: str | None) -> Path:
     if not raw:
         raise ToolError("no repository: pass `repo` (a checkout or worktree of the project) or set PROOFMARK_REPO")
     p = Path(os.path.expanduser(raw))
-    if not p.is_dir():
-        raise ToolError(f"repo isn't a directory: {raw}")
+    try:
+        there = p.is_dir()
+    except (OSError, ValueError):  # too long for the system, or a zero byte
+        there = False
+    if not there:
+        raise ToolError(f"repo isn't a directory: {shortened(raw)}")
     r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=p, capture_output=True, text=True)
     if r.returncode:
         raise ToolError(f"{raw} isn't inside a git work tree: {r.stderr.strip()}")
@@ -349,8 +358,8 @@ def _commit(repo: Path, ref: str) -> str:
     """The commit a caller's ref names. The tools resolve a caller's ref here before git sees it (the scripts that
     run_script starts check their own): a ref starting with "-" would be read as an option (`--output=<file>` writes
     a file), so it is refused."""
-    if not isinstance(ref, str) or not ref or ref.startswith("-"):
-        raise ToolError(f"not a git ref: {ref!r}")
+    if not isinstance(ref, str) or not ref or ref.startswith("-") or "\0" in ref or len(ref) > 1000:
+        raise ToolError(f"not a git ref: {shortened(repr(ref))}")
     r = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{ref}^{{commit}}"], cwd=repo, capture_output=True, text=True)
     if r.returncode:
         raise ToolError(f"no such commit in {repo}: {ref}")
@@ -867,8 +876,9 @@ def check_weakened(base: Base, head: Head = "HEAD", repo: Repo = None) -> dict[s
                             "hit is listed, and output shows the end of the script's report"} \
         if len(excused) > EXCUSED_LISTED else {}
     return _noted({
-        "exit": res["exit"] if res["exit"] else (0 if clean else 1), "clean": clean, "unexcused": unexcused,
-        "excused": excused[:EXCUSED_LISTED], "excused_count": len(excused), **more, "output": output,
+        "exit": res["exit"] if res["exit"] else (0 if clean else 1), "clean": clean,
+        "unexcused": [shortened(x, 2000) for x in unexcused],
+        "excused": [shortened(x, 2000) for x in excused[:EXCUSED_LISTED]], "excused_count": len(excused), **more, "output": output,
         **({"removed_tests": removed_tests} if removed_tests else {}), **({"notices": notices} if notices else {}),
         "verdict": "clean" if clean else ("all hits excused" if not unexcused else f"{len(unexcused)} hit(s) need a reason"),
     }, _cfg(r))

@@ -201,6 +201,79 @@ class Approval(Repo):
         self.commit("lower", {".proofmark-coverage.json": '{"percent": 70.0}\n'})
         self.assertEqual(self.verdict(), "fail")
 
+    COVERED = '[coverage]\ncommand = "cov"\nbaseline_file = "a.json"\n'
+
+    def moved(self, percent):
+        self.toml += self.COVERED
+        self.base = self.commit("coverage", {FILE: self.toml, "a.json": '{"percent": 80.0}\n'})
+        self.git("rm", "-q", "a.json")
+        self.toml = self.toml.replace("a.json", "b.json")
+        self.commit("move it", {FILE: self.toml, "b.json": json.dumps({"percent": percent})})
+        self.assertEqual(self.verdict(), "fail")
+        self.assertTrue(self.ask(person())["recorded"])
+
+    def test_an_approved_move_of_the_baseline_does_not_hide_a_lower_one(self):
+        self.moved(10.0)
+        self.assertEqual(self.verdict(), "fail")
+        self.assertIn("80.0 -> 10.0", " ".join(self.weakened()["unexcused"]))
+
+    def test_an_approved_move_that_keeps_the_number_passes(self):
+        self.moved(80.0)
+        self.assertEqual(self.verdict(), "pass", self.weakened())
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such folder names")  # weakened: ":" can't be in a name there
+    def test_an_approval_excuses_nothing_the_owner_was_not_shown(self):
+        self.toml += self.COVERED
+        self.base = self.commit("coverage", {FILE: self.toml, "a.json": '{"percent": 80.0}\n'})
+        odd = self.repo / "coverage.command: x"
+        odd.mkdir()
+        (odd / "test_a.py").write_text("import pytest\n@pytest.mark.skip\ndef test_a():\n    assert f()\n")
+        self.change()
+        self.ask(person())
+        self.assertIn("mark.skip", " ".join(self.weakened()["unexcused"]))
+        self.assertEqual(self.verdict(), "fail")
+
+    def test_replaced_objects_are_neither_shown_nor_checked(self):
+        # git replace shows another file here than the one a push sends.
+        self.change()
+        blob = self.git("rev-parse", f"HEAD:{FILE}")
+        mild = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.repo, capture_output=True, check=True,
+                              input=self.toml.replace("true", "echo -n").encode()).stdout.decode().strip()
+        self.git("replace", blob, mild)
+        seen = []
+        self.ask(person(yes=False, seen=seen))
+        self.assertIn('-> "true {files}"', seen[0])
+        self.git("replace", "-d", blob)
+        self.git("replace", self.git("rev-parse", "HEAD^{tree}"), self.git("rev-parse", f"{self.base}^{{tree}}"))
+        self.git("reset", "-q", "--hard")
+        self.assertEqual(self.verdict(), "fail")
+
+    def test_the_listing_says_what_is_wrong_with_the_new_file(self):
+        self.toml += "[coverage]\nbaseline_file = '../a.json'\n[nonsense]\nx = 1\n"
+        self.commit("bad values", {FILE: self.toml})
+        seen = []
+        self.ask(person(seen=seen))
+        problems = [x for x in seen[0].split("\n") if x.startswith("problem: ")]
+        self.assertEqual(len(problems), 2, seen[0])
+        self.assertIn("default", seen[0])
+
+    def test_a_base_the_head_is_not_built_on_is_refused(self):
+        self.change()
+        self.git("checkout", "-q", "-b", "other", self.base)
+        other = self.commit("main moved on", {FILE: self.toml.replace('"assert"', '"check"')})
+        seen = []
+        self.assertIn("not built on", self.ask(person(seen=seen), base=other, head="main"))
+        self.assertEqual(seen, [])
+
+    def test_an_executable_file_is_a_file(self):
+        self.git("update-index", "--chmod=+x", FILE)
+        self.git("commit", "-qm", "mode")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("config", "core.fileMode", "false")
+        self.change()
+        self.assertTrue(self.ask(person())["recorded"])
+        self.assertEqual(self.verdict(), "pass")
+
     def test_a_store_that_cannot_be_read_approves_nothing(self):
         self.change()
         self.ask(person())
@@ -260,7 +333,7 @@ class NeverApproved(Repo):
 
 class Harmless(Repo):
     def test_a_setting_no_check_reads_needs_no_approval(self):
-        for old, new in (('"an app"', '"a better app"'), ('pr_base = "main"', 'pr_base = "dev"'),
+        for old, new in (('"an app"', '"a better app"'), ('[project]\ndescription = "a better app"\n', "[project]\n"),
                          ("[git]\n", '[github]\nbug_label = "defect"\n[git]\n')):
             with self.subTest(new=new):
                 self.change(old, new)
@@ -274,18 +347,25 @@ class Harmless(Repo):
     def test_everything_else_does_including_what_nobody_knows(self):
         head = self.git("rev-parse", "HEAD")
         for more in ("[tests.extra]\nx = 1\n", "[new_table]\nkey = 1\n", "[code]\npaths = ['src/']\n",
-                     "[selfcheck]\nclasses = ['ACC']\n", '[ci]\npaths = []\n', "[github]\nnew_key = 1\n",
+                     "[selfcheck]\nclasses = ['ACC']\n", '[ci]\npaths = []\n', "[github]\nnew_key = 1\n", "[nothing]\n",
                      '["project.description"]\nx = 1\n'):
             with self.subTest(more=more):
                 self.git("reset", "-q", "--hard", head)
                 self.commit("more", {FILE: self.toml + more})
                 self.assertTrue(self.weakened()["unexcused"])
-        for old, new in (('assert_pattern = "assert"\n', ""), ('description = "an app"', "description = ['x']"),
+        for old, new in (('assert_pattern = "assert"\n', ""), ('pr_base = "main"', 'pr_base = "dev"'), ('description = "an app"', "description = ['x']"),
                          ('[project]\ndescription = "an app"\n', "project = 'x'\n")):
             with self.subTest(new=new):
                 self.git("reset", "-q", "--hard", head)
                 self.commit("less", {FILE: self.toml.replace(old, new)})
                 self.assertTrue(self.weakened()["unexcused"])
+
+    def test_the_same_keys_in_another_order_can_be_another_setting(self):
+        # A quoted key with a dot sets the same setting, and the later line wins.
+        one = '"tests.assert_pattern" = "nothing"\n'
+        base = self.commit("two of them", {FILE: "tests.assert_pattern = 'assert'\n" + one})
+        head = self.commit("swapped", {FILE: one + "tests.assert_pattern = 'assert'\n"})
+        self.assertTrue(self.weakened(base=base, head=head)["unexcused"])
 
     def test_every_known_setting_is_harmless_only_by_name(self):
         self.assertLessEqual(set(rc.HARMLESS_KEYS), set(rc.SCHEMA))
@@ -337,7 +417,9 @@ class Hook(unittest.TestCase):
             with self.subTest(c):
                 self.assertTrue(self.denied(c))
         for c in ("git commit -m 'proofmark_config.py approve is new'", f"grep -n approve {SCRIPT}",
-                  f"python3 {SCRIPT} show", "echo proofmark_config.py approve"):
+                  f"python3 {SCRIPT} show", "echo proofmark_config.py approve",
+                  "agy -p 'review what proofmark_config.py approve does'",
+                  "pytest -k 'proofmark_config and approve'"):
             with self.subTest(c):
                 self.assertFalse(self.denied(c))
 

@@ -65,9 +65,11 @@ def until(condition, seconds=15):
 
 
 class Runs(unittest.TestCase):
-    # Every test file logs "start <name>" and "end <name>" to a folder outside the repository.
+    # Every test file says "start <name>" and "end <name>" in a folder outside the repository, each in an empty file of
+    # its own: on Windows, lines that several processes append to one file overwrite each other.
     HEAD = ("import os, sys, time\nfrom pathlib import Path\nlog = Path({log!r})\nname = Path(__file__).stem\n"
-            "def say(what):\n    with open(log / 'log', 'a') as f:\n        f.write(what + ' ' + name + '\\n')\n"
+            "def say(what):\n    (log / f'{{time.time_ns():020}} {{what}} {{name}} {{os.getpid()}}.said').touch()\n"
+            "def said():\n    return [f.name[21:].rsplit(' ', 1)[0] for f in sorted(log.glob('*.said'))]\n"
             "def until(ok):\n    end = time.monotonic() + 20\n    while not ok():\n"
             "        assert time.monotonic() < end, 'waited too long'\n        time.sleep(0.02)\n"
             "say('start')\n")
@@ -101,8 +103,7 @@ class Runs(unittest.TestCase):
         return {"base": self.base, "head": self.head, "repo": str(self.repo)}
 
     def lines(self):
-        f = self.log / "log"
-        return f.read_text().split("\n")[:-1] if f.exists() else []
+        return [f.name[21:].rsplit(" ", 1)[0] for f in sorted(self.log.glob("*.said"))]
 
     def receipt(self):
         return t.receipt_path(self.repo, self.head).exists()
@@ -114,7 +115,7 @@ class Runs(unittest.TestCase):
 class SideBySide(Runs):
     def test_test_files_run_side_by_side(self):
         # Each waits until the other has started: one after another, the first would never end.
-        both = "until(lambda: (log / 'log').read_text().count('start') == 2)"
+        both = "until(lambda: sum(x.startswith('start') for x in said()) == 2)"
         a = self.change({"a": both, "b": both})
         r = t.verify(**a, kind="other", timeout=60)
         self.assertEqual(r["verdict"], "pass", r)
@@ -140,8 +141,8 @@ class SideBySide(Runs):
         self.assertEqual(rc.DEFAULTS["tests"]["parallel"], 4)
 
     # Fails while the other test file is running, as one does that needs a port or a quiet machine.
-    TOUCHY = "until(lambda: 'start test_b' in (log / 'log').read_text())\n" \
-             "assert 'end test_b' in (log / 'log').read_text(), 'not alone'"
+    TOUCHY = "until(lambda: 'start test_b' in said())\n" \
+             "assert 'end test_b' in said(), 'not alone'"
     SLOW = "time.sleep(1.5)"
 
     def test_a_failure_beside_the_others_is_run_again_alone_and_said(self):
@@ -167,7 +168,7 @@ class SideBySide(Runs):
 
     def test_what_the_others_left_does_not_help_the_second_try(self):
         # Broken code: the second try must see head's tree, not what another test wrote into it, ignored or not.
-        late = "until(lambda: 'end test_a' in (log / 'log').read_text() or (log / 'failed').exists())\n"
+        late = "until(lambda: 'end test_a' in said() or (log / 'failed').exists())\n"
         say = "import atexit\natexit.register(lambda: (log / 'failed').write_text(''))\n"
         for what, a_body, z_body in (
                 ("a new file", say + "assert Path('built.txt').exists(), 'not built'", late + "Path('built.txt').write_text('')"),
@@ -183,7 +184,7 @@ class SideBySide(Runs):
                 self.assertFalse(self.receipt())
 
     def test_a_failure_with_nothing_beside_it_gets_no_second_try(self):
-        flaky = "assert (log / 'log').read_text().count('start ' + name) > 1, 'first time'"
+        flaky = "assert said().count('start ' + name) > 1, 'first time'"
         for tests, parallel in (({"a": flaky, "b": ""}, 1), ({"a": flaky}, 4)):
             with self.subTest(parallel=parallel):
                 a = self.change(tests, parallel=parallel)
@@ -201,7 +202,8 @@ class Proof(Runs):
         self.assertEqual(r["verdict"], "incomplete", r)  # the test came after the code: interleaved
         self.git("reset", "-q", "--soft", self.base)
         a["head"] = self.head = self.commit("fix", {})
-        (self.log / "log").unlink()
+        for f in self.log.glob("*.said"):
+            f.unlink()
         r = t.verify(**a, kind="fix")
         self.assertEqual(r["verdict"], "pass", r)
         starts = [x for x in self.lines() if x.startswith("start")]

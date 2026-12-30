@@ -9,6 +9,9 @@ version is 0.x, a minor version may break them, and the entry says how.
 - `check_weakened` reads every changed line. A `.gitattributes` line such as `*.py -diff`, a zero byte in the file, a line
   that starts with `++ `, or a git setting such as `color.ui=always` or `diff.external` used to hide new skips, broad
   catches and removed CI lines from it. It also takes a change to very many test files on Windows.
+- `test_first`, and `verify` with kind `feature`, no longer take a test file added with the code for one that came first:
+  it is red before the code only because it isn't there, even when it is empty. A test cut down after the code is
+  noticed whichever commit it was added in.
 - The push gate wants a passing `verify` for every commit since the branch point. A `verify` whose base was a later commit
   of the branch used to be enough, though nothing had looked at the commits before it. Commits already on the remote
   (for a pull request, on its base branch there) and ones an earlier pass covers need no new one. A base from before the

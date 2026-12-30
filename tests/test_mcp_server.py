@@ -2166,6 +2166,14 @@ class ArgumentsThatCantBeRight(unittest.TestCase):
                 call()
             self.assertLess(len(str(cm.exception)), 1000)
 
+    def test_a_shortened_text_keeps_its_end_and_says_how_long_it_was(self):
+        said = t.shortened("start " + "x" * 5000 + " # noqa end", 2000)
+        self.assertTrue(said.startswith("start xxx"), said[:20])
+        self.assertIn("# noqa end", said)  # what a hit is about is as often at the end of its line
+        self.assertIn("5,017 characters", said)
+        self.assertLess(len(said), 2050)
+        self.assertEqual(t.shortened("x" * 300), "x" * 300)
+
     def test_a_very_long_value_is_shortened_in_the_answer(self):
         f = configured(self, "fix", None)
         p = Path(f["path"]) / ".proofmark.toml"

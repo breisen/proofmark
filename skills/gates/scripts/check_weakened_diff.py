@@ -14,13 +14,17 @@ Exit 0, or 2 when git fails. Python 3.11+, standard library only.
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
 from typing import Iterator, NamedTuple
 
+for _name in ("GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF"):  # they win over the options below
+    os.environ.pop(_name, None)
+
 AS_IT_IS = ("--text", "--no-textconv", "--no-ext-diff", "--no-color", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/",
-            "--inter-hunk-context=0")
+            "--inter-hunk-context=0", "--ignore-submodules=none")
 LONGEST = 24_000  # characters of pathspecs in one command: Windows takes 32,767 for the whole of it
 _C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
 _HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -50,7 +54,7 @@ def text(raw: bytes) -> str:
 
 def _raw(base: str, head: str, specs: list[str], renames: bool) -> list[File]:
     fields = text(git("diff", "--raw", "-z", "-M" if renames else "--no-renames", "--no-abbrev", "--no-relative",
-                      "--no-ext-diff", base, head, "--", *specs)).split("\0")
+                      "--no-ext-diff", "--ignore-submodules=none", base, head, "--", *specs)).split("\0")
     out, i = [], 0
     while i < len(fields) and fields[i].startswith(":"):
         old_mode, new_mode, old, new, status = fields[i][1:].split(" ")
@@ -119,7 +123,7 @@ def lines(base: str, head: str, specs: list[str]) -> Iterator[tuple[str, int, by
     if not _short(specs):
         chosen = files(base, head, specs)
         paired = {f.new for f in _raw(base, head, [], True) if f.status == "R"}
-        whole = {f.new for f in chosen if f.status == "A"} & paired  # renamed from a file the pathspecs don't name
+        whole = {f.new for f in chosen if f.status == "A" and f.new_mode != "160000"} & paired  # renamed from a file the pathspecs don't name
         named = {f.new for f in chosen} - whole
     old = path = None
     minus = plus = at = 0
@@ -134,6 +138,8 @@ def lines(base: str, head: str, specs: list[str]) -> Iterator[tuple[str, int, by
                 if path is not None:
                     yield path, at, ln
                 at += 1
+            elif ln[:1] == b" ":  # a line around the change, should git show one all the same
+                minus, plus, at = minus - 1, plus - 1, at + 1
         elif ln.startswith(b"diff --git "):
             old = path = None
         elif ln.startswith(b"--- "):
@@ -149,8 +155,10 @@ def lines(base: str, head: str, specs: list[str]) -> Iterator[tuple[str, int, by
 
 
 def one_line(path: str) -> str:
-    """A path as the report shows it: a line break or a tab in one can't pass for the report's own."""
-    return re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", path)
+    """A path as the report shows it: a line break or a tab in one can't pass for the report's own, nor "weakened:"
+    for the reason that excuses a hit. A byte that isn't UTF-8 is shown by its number."""
+    path = re.sub(r"[\x00-\x1f\x7f]|(?<=weakened):", lambda m: f"\\x{ord(m[0]):02x}", path)
+    return re.sub(r"[\udc80-\udcff]", lambda m: f"\\x{ord(m[0]) - 0xdc00:02x}", path)
 
 
 def main() -> int:

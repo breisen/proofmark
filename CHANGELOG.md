@@ -6,11 +6,14 @@ version is 0.x, a minor version may break them, and the entry says how.
 
 ## Unreleased
 
+## 0.16.0 - 2026-12-31
+
 - `check_weakened` reads every changed line. A `.gitattributes` line such as `*.py -diff`, a zero byte in the file, a line
   that starts with `++ `, or a git setting such as `color.ui=always` or `diff.external` used to hide new skips, broad
   catches and removed CI lines from it. It also takes a change to very many test files on Windows.
 - `test_first`, and `verify` with kind `feature`, no longer take a test file added with the code for one that came first:
-  it is red before the code only because it isn't there, even when it is empty. A test cut down after the code is
+  it is red before the code only because it isn't there, even when it is empty. Nor do they take a new test in an older
+  file, when the command names that test. A test cut down after the code is
   noticed whichever commit it was added in.
 - `trust_project` and `trust` refuse a file that isn't valid TOML, and the dialog says that the same file is then trusted
   in any folder. A ref or a folder that can't be right is refused with a reason, and long arguments and values are
